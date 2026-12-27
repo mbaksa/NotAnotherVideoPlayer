@@ -427,7 +427,7 @@ fn bitrate_statistics(
         p95_bits_per_second: nearest_rank(95),
         p99_bits_per_second: nearest_rank(99),
         population_std_dev_bits_per_second: variance.sqrt(),
-        peak_to_mean_ratio: (mean > 0.0).then(|| peak / mean),
+        peak_to_mean_ratio: (mean > 0.0).then_some(peak / mean),
     })
 }
 pub(crate) fn scan(path: &Path, stream_index: usize, checkpoint: impl Fn() -> bool) -> anyhow::Result<PacketReport> {

@@ -851,6 +851,68 @@ pub struct SubBitmap {
     pub bgra: Vec<u8>,
 }
 
+/// What shows through a picture's transparent parts (PNGs with alpha,
+/// videos with an alpha channel).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Backdrop {
+    Black,
+    White,
+    /// The default: what video production and 3D renders expect.
+    #[default]
+    Checkerboard,
+    /// `0xRRGGBB`.
+    Color(u32),
+}
+
+impl Backdrop {
+    /// As written in a sequence's file: `black`, `white`, `checkerboard`, `#rrggbb`.
+    pub fn to_text(self) -> String {
+        match self {
+            Self::Black => "black".into(),
+            Self::White => "white".into(),
+            Self::Checkerboard => "checkerboard".into(),
+            Self::Color(c) => format!("#{:06x}", c & 0xff_ffff),
+        }
+    }
+
+    pub fn from_text(s: &str) -> Option<Self> {
+        match s.trim() {
+            "black" => Some(Self::Black),
+            "white" => Some(Self::White),
+            "checkerboard" => Some(Self::Checkerboard),
+            s => parse_hex_color(s).map(Self::Color),
+        }
+    }
+}
+
+/// `#rrggbb` or `rrggbb` (also `#rgb`).
+pub fn parse_hex_color(s: &str) -> Option<u32> {
+    let h = s.trim().trim_start_matches('#');
+    if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match h.len() {
+        6 => u32::from_str_radix(h, 16).ok(),
+        3 => {
+            let v = u32::from_str_radix(h, 16).ok()?;
+            let (r, g, b) = ((v >> 8) & 0xf, (v >> 4) & 0xf, v & 0xf);
+            Some(((r * 17) << 16) | ((g * 17) << 8) | (b * 17))
+        }
+        _ => None,
+    }
+}
+
+/// How pictures in linear light (EXR renders) are made displayable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LinearView {
+    /// Blender's default view transform: highlights roll off and lose
+    /// saturation as on film, so renders look as Blender showed them.
+    #[default]
+    AgX,
+    /// Plain sRGB encoding: anything over 1.0 clips.
+    Standard,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -933,66 +995,4 @@ mod tests {
         assert_eq!(locale_language("C"), None);
         assert_eq!(locale_language("POSIX"), None);
     }
-}
-
-/// What shows through a picture's transparent parts (PNGs with alpha,
-/// videos with an alpha channel).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum Backdrop {
-    Black,
-    White,
-    /// The default: what video production and 3D renders expect.
-    #[default]
-    Checkerboard,
-    /// `0xRRGGBB`.
-    Color(u32),
-}
-
-impl Backdrop {
-    /// As written in a sequence's file: `black`, `white`, `checkerboard`, `#rrggbb`.
-    pub fn to_text(self) -> String {
-        match self {
-            Self::Black => "black".into(),
-            Self::White => "white".into(),
-            Self::Checkerboard => "checkerboard".into(),
-            Self::Color(c) => format!("#{:06x}", c & 0xff_ffff),
-        }
-    }
-
-    pub fn from_text(s: &str) -> Option<Self> {
-        match s.trim() {
-            "black" => Some(Self::Black),
-            "white" => Some(Self::White),
-            "checkerboard" => Some(Self::Checkerboard),
-            s => parse_hex_color(s).map(Self::Color),
-        }
-    }
-}
-
-/// `#rrggbb` or `rrggbb` (also `#rgb`).
-pub fn parse_hex_color(s: &str) -> Option<u32> {
-    let h = s.trim().trim_start_matches('#');
-    if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    match h.len() {
-        6 => u32::from_str_radix(h, 16).ok(),
-        3 => {
-            let v = u32::from_str_radix(h, 16).ok()?;
-            let (r, g, b) = ((v >> 8) & 0xf, (v >> 4) & 0xf, v & 0xf);
-            Some(((r * 17) << 16) | ((g * 17) << 8) | (b * 17))
-        }
-        _ => None,
-    }
-}
-
-/// How pictures in linear light (EXR renders) are made displayable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum LinearView {
-    /// Blender's default view transform: highlights roll off and lose
-    /// saturation as on film, so renders look as Blender showed them.
-    #[default]
-    AgX,
-    /// Plain sRGB encoding: anything over 1.0 clips.
-    Standard,
 }
