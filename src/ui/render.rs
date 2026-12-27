@@ -3703,7 +3703,7 @@ impl PlayerView {
     pub(super) fn collection_management_menu(&self, cx: &App, compact: bool) -> Vec<M> {
         let writable = self.playlist_library.writable && self.playlist_library.collection_id().is_some();
         let (up, down, default, delete) = if writable {
-            self.playlist_library.collection_management_state(&crate::settings::config_dir()).unwrap_or_default()
+            self.playlist_library.collection_management_state(&crate::data_dir::data_dir()).unwrap_or_default()
         } else {
             (false, false, false, false)
         };
@@ -4595,6 +4595,16 @@ impl PlayerView {
             })
             .enabled(self.playlist_library.writable && self.playlist_library.collection_id().is_some()),
         );
+        let exportable = self.exportable(&ids).len();
+        if exportable > 0 {
+            let exporting = ids.clone();
+            let label = if exportable > 1 {
+                format!("Export {exportable} subclips and sequences to a folder…")
+            } else {
+                "Export to a folder…".into()
+            };
+            v.push(M::action(label, move |this, w, cx| this.export_items(&exporting, w, cx)));
+        }
         v.push(M::Header("SOURCE".into()));
         if count == 1
             && let MediaSource::File(p) = &item.source
@@ -4644,15 +4654,15 @@ impl PlayerView {
         if local_sources > 1 {
             let selected = ids.clone();
             v.push(
-                M::action("Synchronize by audio and export OTIO…", move |this, _, cx| {
-                    this.synchronize_playlist_audio(&selected, None, cx)
+                M::action("Synchronize by audio into a sequence", move |this, w, cx| {
+                    this.synchronize_playlist_audio(&selected, None, w, cx)
                 })
                 .enabled(has_audio && !self.sequence_export_running),
             );
             let selected = ids.clone();
             v.push(
-                M::action("Arrange by file-name times and export OTIO…", move |this, _, cx| {
-                    this.sequence_playlist_by_names(&selected, cx)
+                M::action("Arrange by file-name times into a sequence", move |this, w, cx| {
+                    this.sequence_playlist_by_names(&selected, w, cx)
                 })
                 .enabled(!self.sequence_export_running),
             );
@@ -4662,8 +4672,8 @@ impl PlayerView {
                 let selected = ids.clone();
                 let path = path.clone();
                 v.push(
-                    M::action("Synchronize using this clip as reference…", move |this, _, cx| {
-                        this.synchronize_playlist_audio(&selected, Some(path.clone()), cx)
+                    M::action("Synchronize into a sequence using this clip as reference", move |this, w, cx| {
+                        this.synchronize_playlist_audio(&selected, Some(path.clone()), w, cx)
                     })
                     .enabled(!self.sequence_export_running),
                 );

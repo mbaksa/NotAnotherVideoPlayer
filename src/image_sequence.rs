@@ -440,7 +440,7 @@ pub fn navp_made(path: &Path) -> bool {
 /// returns it. A file there for the same pictures is used again: with the
 /// pictures counted anew, its rate and loop kept.
 pub fn save_new(seq: &ImageSequence) -> anyhow::Result<PathBuf> {
-    let (dir, _) = crate::navp_files::dir_for_writing(&seq.frame_path(seq.first), crate::navp_files::Kind::Sequences)?;
+    let dir = crate::navp_files::dir_for_writing(&seq.frame_path(seq.first), crate::navp_files::Kind::Sequences)?;
     // A file under the name sequences had before (no folder's name in
     // front) is used again too.
     let older = crate::navp_files::safe_file_name(&format!("{}{}", seq.prefix, seq.range_name()));

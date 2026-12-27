@@ -13,8 +13,8 @@ use super::collections::{
     PlaylistManifest, ThumbnailSelection,
 };
 use crate::app_name::APP_DISPLAY_NAME;
+use crate::data_dir::data_dir;
 use crate::engine::MediaSource;
-use crate::settings::config_dir;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -642,7 +642,7 @@ impl Library {
     }
 
     pub fn load(request: CollectionRequest) -> Self {
-        let config = config_dir();
+        let config = data_dir();
         let result = match request {
             CollectionRequest::Default => Self::open(&config),
             CollectionRequest::Temporary => Self::new_session(&config),
@@ -998,11 +998,11 @@ impl Library {
     }
 
     pub fn temporary_for_switch() -> io::Result<Self> {
-        Self::new_session(&config_dir())
+        Self::new_session(&data_dir())
     }
 
     pub fn recover_for_switch(id: CollectionId) -> io::Result<Self> {
-        Self::recover_session(&config_dir(), id)
+        Self::recover_session(&data_dir(), id)
     }
 
     pub fn session_choices(config: &Path) -> io::Result<Vec<(CollectionId, String)>> {
@@ -1404,7 +1404,7 @@ impl Library {
     }
 
     pub(crate) fn replay_remote_restore(&mut self, redo: bool) -> io::Result<bool> {
-        self.replay_remote_restore_auto_at(&config_dir(), redo)
+        self.replay_remote_restore_auto_at(&data_dir(), redo)
     }
 
     /// Keep direct replay for closed collections. Only a typed owner conflict
@@ -2331,7 +2331,7 @@ impl Library {
     }
 
     pub(crate) fn replay_remote_item_copy(&mut self, redo: bool) -> io::Result<bool> {
-        self.replay_item_copy_at(&config_dir(), redo)
+        self.replay_item_copy_at(&data_dir(), redo)
     }
 
     fn replay_item_copy_at(&mut self, config: &Path, redo: bool) -> io::Result<bool> {
@@ -2439,7 +2439,7 @@ impl Library {
 
     /// True means the other collection must confirm the operation asynchronously.
     pub(crate) fn replay_playlist_copy(&mut self, redo: bool) -> io::Result<bool> {
-        self.replay_playlist_copy_at(&config_dir(), redo)
+        self.replay_playlist_copy_at(&data_dir(), redo)
     }
 
     fn replay_playlist_copy_at(&mut self, config: &Path, redo: bool) -> io::Result<bool> {
@@ -3236,14 +3236,14 @@ impl Library {
     }
 
     pub fn open_for_switch(id: CollectionId) -> io::Result<Self> {
-        Self::open_selected(&config_dir(), Some(id), false)
+        Self::open_selected(&data_dir(), Some(id), false)
     }
 
     /// Open the destination before dropping any source drafts. Only already
     /// committed/autosaved state is flushed; the caller must replace the old
     /// workspace without parking its history after this returns successfully.
     pub(crate) fn prepare_discard_switch(&mut self, id: CollectionId) -> io::Result<Self> {
-        self.prepare_discard_switch_at(&config_dir(), id)
+        self.prepare_discard_switch_at(&data_dir(), id)
     }
 
     fn prepare_discard_switch_at(&mut self, config: &Path, id: CollectionId) -> io::Result<Self> {
@@ -5967,7 +5967,7 @@ impl Library {
     /// True means that both collection owners must finish the inverse move
     /// before the reserved history command can move between branches.
     pub(crate) fn replay_whole_move(&mut self, redo: bool, live: &Snapshot, playback_idle: bool) -> io::Result<bool> {
-        self.replay_whole_move_with_live(&config_dir(), redo, Some(live), playback_idle)
+        self.replay_whole_move_with_live(&data_dir(), redo, Some(live), playback_idle)
     }
 
     #[cfg(test)]
@@ -6142,7 +6142,7 @@ impl Library {
     }
 
     pub(crate) fn replay_remote_item_move(&mut self, redo: bool, live: &Snapshot) -> io::Result<bool> {
-        self.replay_item_move_at(&config_dir(), redo, Some(live))
+        self.replay_item_move_at(&data_dir(), redo, Some(live))
     }
 
     fn replay_item_move_at(&mut self, config: &Path, redo: bool, live: Option<&Snapshot>) -> io::Result<bool> {

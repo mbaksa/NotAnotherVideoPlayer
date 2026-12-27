@@ -557,7 +557,7 @@ impl PlayerView {
     }
 
     pub(super) fn open_collection_switch(&mut self, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let choices = match crate::playlist::session::Library::collection_choices(&crate::settings::config_dir()) {
+        let choices = match crate::playlist::session::Library::collection_choices(&crate::data_dir::data_dir()) {
             Ok(choices) => choices,
             Err(err) => {
                 self.osd(format!("Could not list collections: {err}"), cx);
@@ -589,7 +589,7 @@ impl PlayerView {
     }
 
     pub(super) fn open_recovery_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choices = match crate::playlist::session::Library::session_choices(&crate::settings::config_dir()) {
+        let choices = match crate::playlist::session::Library::session_choices(&crate::data_dir::data_dir()) {
             Ok(choices) => choices,
             Err(err) => {
                 self.osd(format!("Could not list sessions: {err}"), cx);
@@ -648,7 +648,7 @@ impl PlayerView {
     }
 
     pub(super) fn open_copy_playlist(&mut self, choice: CopyChoice, window: &mut Window, cx: &mut Context<Self>) {
-        let choices = match crate::playlist::session::Library::collection_choices(&crate::settings::config_dir()) {
+        let choices = match crate::playlist::session::Library::collection_choices(&crate::data_dir::data_dir()) {
             Ok(choices) => choices
                 .into_iter()
                 .filter(|(id, _)| Some(*id) != self.playlist_library.collection_id())
@@ -688,7 +688,7 @@ impl PlayerView {
         self.trash_destination = None;
         self.trash_purge_confirmation = None;
         self.trash_message = None;
-        let choices = match crate::playlist::session::Library::collection_choices(&crate::settings::config_dir()) {
+        let choices = match crate::playlist::session::Library::collection_choices(&crate::data_dir::data_dir()) {
             Ok(choices) => choices
                 .into_iter()
                 .filter(|(id, _)| Some(*id) != self.playlist_library.collection_id())
@@ -758,7 +758,7 @@ impl PlayerView {
         self.trash_destination = None;
         self.trash_purge_confirmation = None;
         self.trash_message = None;
-        let choices = match crate::playlist::session::Library::collection_choices(&crate::settings::config_dir()) {
+        let choices = match crate::playlist::session::Library::collection_choices(&crate::data_dir::data_dir()) {
             Ok(choices) => choices
                 .into_iter()
                 .filter(|(id, _)| Some(*id) != self.playlist_library.collection_id())
@@ -805,7 +805,7 @@ impl PlayerView {
         self.trash_purge_confirmation = None;
         self.trash_message = None;
         let choices = if let Some((id, name)) = &collection {
-            match crate::playlist::session::Library::inbox_playlist_choices(&crate::settings::config_dir(), *id) {
+            match crate::playlist::session::Library::inbox_playlist_choices(&crate::data_dir::data_dir(), *id) {
                 Ok(choices) => choices,
                 Err(err) => {
                     self.trash_message = Some(format!("Could not list playlists in \"{name}\": {err}"));
@@ -876,8 +876,7 @@ impl PlayerView {
         let whole = matches!(&record.content, TrashContent::Playlist { .. });
         let original = record.playlist().name.clone();
         let choices =
-            match crate::playlist::session::Library::inbox_playlist_choices(&crate::settings::config_dir(), collection)
-            {
+            match crate::playlist::session::Library::inbox_playlist_choices(&crate::data_dir::data_dir(), collection) {
                 Ok(choices) => choices,
                 Err(err) => {
                     self.trash_message = Some(format!("Could not list playlists in \"{collection_name}\": {err}"));
@@ -1044,7 +1043,7 @@ impl PlayerView {
                 CopyChoice::QueueMoveItems(ids) => {
                     if let Some(Some(id)) = collection {
                         match crate::playlist::session::Library::inbox_playlist_choices(
-                            &crate::settings::config_dir(),
+                            &crate::data_dir::data_dir(),
                             id,
                         ) {
                             Ok(choices) => {
@@ -1076,7 +1075,7 @@ impl PlayerView {
                 CopyChoice::QueueItems(ids) => {
                     if let Some(Some(id)) = collection {
                         match crate::playlist::session::Library::inbox_playlist_choices(
-                            &crate::settings::config_dir(),
+                            &crate::data_dir::data_dir(),
                             id,
                         ) {
                             Ok(choices) => {

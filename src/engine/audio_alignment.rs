@@ -87,10 +87,6 @@ impl ClipColor {
 pub(crate) struct ExportOptions {
     /// A plain-text report next to the timeline.
     pub report: bool,
-    /// Keep NAVP's script in Resolve's Workspace › Scripts › Edit menu.
-    pub resolve_menu: bool,
-    /// Where to note the exported timeline, for that script to offer first.
-    pub last_export_note: Option<PathBuf>,
     pub colors: Colors,
     /// Begin clip names with "*" (approximate) or "x" (not synchronized).
     pub mark_names: bool,
@@ -100,8 +96,6 @@ impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             report: true,
-            resolve_menu: false,
-            last_export_note: None,
             colors: Colors { synced: None, approximate: Some(ClipColor::Orange), unmatched: Some(ClipColor::Violet) },
             mark_names: true,
         }
@@ -241,8 +235,6 @@ pub(crate) struct ExportReport {
     pub reference: String,
     /// The plain-text report written next to the timeline.
     pub summary: Option<PathBuf>,
-    /// NAVP's script in Resolve's menu, when this export put it there or updated it.
-    pub scripts: Vec<PathBuf>,
     /// Detection events from the cameras' logs, as markers.
     pub events: usize,
     /// Lower-quality copies left out because their main stream was there.
@@ -274,8 +266,7 @@ pub(crate) fn synchronize_to_otio(
     let (sequence, report) = assemble(&mut sources, requested_reference.as_deref(), directory, file_name(destination))?;
     otio::write(&sequence, destination, options)?;
     let summary = options.report.then(|| report::write(&sequence, destination)).transpose()?;
-    let scripts = resolve_extras(destination, options);
-    Ok(ExportReport { summary, scripts, ..report })
+    Ok(ExportReport { summary, ..report })
 }
 
 /// Some recorders name a file a few seconds off now and then (a Reolink
@@ -551,7 +542,6 @@ pub(crate) fn sequence_from_names_to_otio(
     };
     otio::write(&sequence, destination, options)?;
     let summary = options.report.then(|| report::write(&sequence, destination)).transpose()?;
-    let scripts = resolve_extras(destination, options);
     Ok(ExportReport {
         matched: placed,
         timestamp_aligned: 0,
@@ -562,28 +552,26 @@ pub(crate) fn sequence_from_names_to_otio(
         largest_drift: None,
         reference: file_name(&reference),
         summary,
-        scripts,
         events: sequence.markers.len(),
         skipped_copies: copies,
     })
 }
 
-/// Note the timeline for NAVP's Resolve script, and keep that script in
-/// Resolve's menu if asked. Neither is worth failing the export for.
-fn resolve_extras(destination: &Path, options: &ExportOptions) -> Vec<PathBuf> {
-    if let Some(note) = &options.last_export_note
-        && let Err(err) = resolve::note_export(note, destination)
-    {
+/// Note a timeline just exported for NAVP's Resolve script (`note`), and
+/// keep that script in Resolve's menu if asked (`menu`). Neither is worth
+/// failing the export for. Returns whether the script was new or changed.
+pub(crate) fn resolve_extras(exported: &Path, note: &Path, menu: bool) -> bool {
+    if let Err(err) = resolve::note_export(note, exported) {
         log::warn!("Could not note the exported timeline for Resolve: {err:#}");
     }
-    if !options.resolve_menu {
-        return Vec::new();
+    if !menu {
+        return false;
     }
-    match resolve::install(options.last_export_note.as_deref()) {
-        Ok(path) => path.into_iter().collect(),
+    match resolve::install(Some(note)) {
+        Ok(path) => path.is_some(),
         Err(err) => {
             log::warn!("Could not put NAVP's script in Resolve's menu: {err:#}");
-            Vec::new()
+            false
         }
     }
 }
@@ -1054,7 +1042,6 @@ fn assemble(
         largest_drift,
         reference: file_name(&reference_path),
         summary: None,
-        scripts: Vec::new(),
         events: 0,
         skipped_copies: 0,
         unreadable: Vec::new(),
@@ -1318,7 +1305,6 @@ mod tests {
             assert_eq!(parked["name"], "x other.wav");
             assert_eq!(parked["metadata"]["navp"]["timing"], "unmatched");
             assert_eq!(parked["metadata"]["navp"]["color"], "Violet");
-            assert!(report.scripts.is_empty());
             let summary = std::fs::read_to_string(report.summary.as_ref().unwrap())?;
             assert!(summary.contains("Not synchronized (x):   1"), "{summary}");
             Ok(())

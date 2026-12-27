@@ -5766,57 +5766,7 @@ impl PlayerView {
                             },
                             cx,
                         ),
-                    ))
-                    .child(self.section("NAVP files"))
-                    .child(self.row(
-                        "Save subclips and sequences",
-                        Some("In a NAVP folder beside the media, or in the NAVP library for memory cards, USB and other portable or read-only drives. A folder, drive or playlist can be set apart in Edit → Where NAVP Saves Its Files"),
-                        self.choice(
-                            "navpfiles",
-                            [crate::navp_files::Storage::Auto, crate::navp_files::Storage::Library, crate::navp_files::Storage::Beside]
-                                .into_iter()
-                                .map(|v| (v.label().to_owned(), v))
-                                .collect(),
-                            s.navp_files,
-                            |t, v, cx| {
-                                t.settings.navp_files = v;
-                                t.apply_settings(cx);
-                            },
-                            cx,
-                        ),
-                    ))
-                    .child(
-                        self.row(
-                            "NAVP library",
-                            Some(&s.navp_library_dir().display().to_string()),
-                            self.text_button(
-                                "navplibrary",
-                                "Choose…",
-                                false,
-                                |_this, _, w, cx| {
-                                    let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-                                        files: false,
-                                        directories: true,
-                                        multiple: false,
-                                        prompt: Some("Choose".into()),
-                                    });
-                                    cx.spawn_in(w, async move |this, cx| {
-                                        if let Ok(Ok(Some(p))) = rx.await
-                                            && let Some(p) = p.into_iter().next()
-                                        {
-                                            let _ = this.update(cx, |v, cx| {
-                                                v.settings.navp_library_dir = Some(p);
-                                                v.apply_settings(cx);
-                                            });
-                                        }
-                                    })
-                                    .detach();
-                                },
-                                cx,
-                            )
-                            .into_any_element(),
-                        ),
-                    );
+                    ));
             }
             4 => {
                 c = c
@@ -6377,8 +6327,8 @@ impl PlayerView {
                     ))
                     .child(self.section("Synchronized timelines"))
                     .child(div().text_size(px(12.)).text_color(self.theme.text_dim).child(
-                        "Synchronize by audio exports an OpenTimelineIO (.otio) timeline that refers to the original files. \
-                         These files can go with it.",
+                        "Synchronize by audio makes a sequence in the playlist: an OpenTimelineIO (.otio) timeline that refers to \
+                         the original files. Export (right-click in the playlist) puts it in a folder, with these files.",
                     ))
                     .child(self.toggle_row(
                         "sync-report",
@@ -6488,6 +6438,27 @@ impl PlayerView {
                         ),
                     ))
                     .child(self.section("Data"))
+                    .child(
+                        self.row(
+                            "Data folder",
+                            Some(&format!(
+                                "Collections, playlists, markers, subclips and sequences: {}. Export puts subclips and sequences anywhere else",
+                                crate::data_dir::data_dir().display()
+                            )),
+                            self.text_button(
+                                "opendata",
+                                "Open",
+                                false,
+                                |_, _, _, cx| {
+                                    let d = crate::data_dir::data_dir();
+                                    let _ = std::fs::create_dir_all(&d);
+                                    cx.open_with_system(&d);
+                                },
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                    )
                     .child(
                         self.row(
                             "Configuration folder",

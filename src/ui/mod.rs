@@ -18,6 +18,7 @@ mod collection_browse;
 mod collection_panel;
 pub mod dialogs;
 mod display_idle;
+mod exporting;
 mod image_sequences;
 pub mod keymap;
 mod live_playlists;

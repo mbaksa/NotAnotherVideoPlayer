@@ -85,8 +85,7 @@ impl PlayerView {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let at = self.playlist.current.map_or(self.playlist.items.len(), |i| i + 1);
         self.enqueue_at(at, vec![MediaSource::File(path.clone())], window, cx);
-        let place = if crate::navp_files::in_the_library(&path) { " · saved in the NAVP library" } else { "" };
-        self.osd(format!("Subclip “{name}” · in the playlist after this item{place}"), cx);
+        self.osd(format!("Subclip “{name}” · in the playlist after this item"), cx);
         self.last_subclip = Some(path);
         if ask {
             self.show_dialog(Dialog::SubclipTitle, window, cx);

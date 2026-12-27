@@ -8,9 +8,10 @@ follow a folder on disk, multicam sequences synchronized by their sound,
 surveillance camera footage lined up by its recording time (with the
 camera's detections as markers), markers, In/Out points and subclips.
 
-Playlists, markers, subclips and sequences are saved in separate files NAVP
-creates, so your media files stay as they are: NAVP changes them only when
-you explicitly ask it to.
+Playlists, markers, subclips and sequences are kept in NAVP's own data
+folder, never among your media: NAVP doesn't write in your folders or change
+your files unless you explicitly ask it to. Export puts subclips and
+sequences in a folder of your choice, for an editor such as DaVinci Resolve.
 
 NAVP is in early development (0.1.0). Documentation and releases will follow.
 

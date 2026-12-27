@@ -398,7 +398,7 @@ impl PlayerView {
         let stop = Arc::new(AtomicBool::new(false));
         panel.pending = Some(stop.clone());
         let refresh_combined = std::mem::take(&mut panel.refresh_combined);
-        let config = crate::settings::config_dir();
+        let config = crate::data_dir::data_dir();
         let worker_stop = stop.clone();
         let (tx, rx) = futures::channel::oneshot::channel();
         if let Err(error) = std::thread::Builder::new().name("bitrate-analysis".into()).spawn(move || {
@@ -736,7 +736,7 @@ impl PlayerView {
         let directory = self.settings.last_dir.clone().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
         let filename = format!("bitrate.{}", format.extension());
         let picker = cx.prompt_for_new_path(&directory, Some(&filename));
-        let config = crate::settings::config_dir();
+        let config = crate::data_dir::data_dir();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let path = match picker.await {

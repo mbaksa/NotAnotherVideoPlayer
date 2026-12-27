@@ -2734,9 +2734,10 @@ impl PlayerView {
         &mut self,
         ids: &[u64],
         reference: Option<PathBuf>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.export_playlist_sequence(ids, reference, false, cx);
+        self.export_playlist_sequence(ids, reference, false, window, cx);
     }
 
     /// Save NAVP's Resolve script where the user chooses.
@@ -2757,15 +2758,19 @@ impl PlayerView {
 
     /// Lay out the selected recordings by the time stamps in their file
     /// names, as surveillance cameras write them.
-    pub(super) fn sequence_playlist_by_names(&mut self, ids: &[u64], cx: &mut Context<Self>) {
-        self.export_playlist_sequence(ids, None, true, cx);
+    pub(super) fn sequence_playlist_by_names(&mut self, ids: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+        self.export_playlist_sequence(ids, None, true, window, cx);
     }
 
+    /// Makes a sequence of the selected recordings in NAVP's store and puts
+    /// it in the playlist after the last of them (`Export` takes it
+    /// elsewhere, and tells Resolve's script about it).
     fn export_playlist_sequence(
         &mut self,
         ids: &[u64],
         reference: Option<PathBuf>,
         by_names: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.sequence_export_running {
@@ -2784,25 +2789,17 @@ impl PlayerView {
         if paths.len() < 2 {
             return;
         }
-        let parent = self.settings.last_dir.clone().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
-        let suggested = if by_names { "Camera sequence.otio" } else { "Synchronized sequence.otio" };
-        let picker = cx.prompt_for_new_path(&parent, Some(suggested));
+        let ids = ids.to_vec();
+        let first = paths[0].clone();
+        let stem = if by_names { "Camera sequence" } else { "Synchronized sequence" };
         let config = self.settings.engine_config();
         let cache = self.settings.thumbnail_cache_dir();
         let options = self.settings.sync_export_options();
         self.sequence_export_running = true;
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = async {
-                let Some(mut output) = picker.await?? else {
-                    return Ok(None);
-                };
-                if output.extension().is_none() {
-                    output.set_extension("otio");
-                }
-                anyhow::ensure!(
-                    output.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("otio")),
-                    "Choose a file with the .otio extension"
-                );
+                let dir = crate::navp_files::dir_for_writing(&first, crate::navp_files::Kind::Sequences)?;
+                let output = crate::navp_files::new_file(&dir, stem);
                 let busy = if by_names { "Placing recordings by their file-name times…" } else { "Synchronizing selected recordings…" };
                 let _ = this.update(cx, |view, cx| view.osd(busy, cx));
                 let (send, receive) = futures::channel::oneshot::channel();
@@ -2820,10 +2817,18 @@ impl PlayerView {
                 Ok::<_, anyhow::Error>(Some((output, report)))
             }
             .await;
-            let _ = this.update(cx, |view, cx| {
+            let _ = this.update_in(cx, |view, window, cx| {
                 view.sequence_export_running = false;
                 match result {
                     Ok(Some((path, report))) => {
+                        // After the last recording it was made from, if the playlist still holds it.
+                        let items = &view.playlist.items;
+                        let at = items.iter().rposition(|item| ids.contains(&item.id)).map_or(items.len(), |i| i + 1);
+                        view.enqueue_at(at, vec![MediaSource::File(path.clone())], window, cx);
+                        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        if let Some(summary) = &report.summary {
+                            log::info!("Synchronization report: {}", summary.display());
+                        }
                         if !report.unmatched.is_empty() {
                             log::info!("Unmatched recordings in {}: {}", path.display(), report.unmatched.join(", "));
                         }
@@ -2852,14 +2857,6 @@ impl PlayerView {
                             }
                             _ => String::new(),
                         };
-                        // The other files sit next to the timeline; name them only.
-                        let extras: String = report
-                            .summary
-                            .iter()
-                            .filter_map(|file| file.file_name())
-                            .map(|name| format!(" + {}", name.to_string_lossy()))
-                            .collect();
-                        let menu = if report.scripts.is_empty() { "" } else { " · NAVP's script is in Resolve's Workspace › Scripts › Edit" };
                         let message = if by_names {
                             let copies = if report.skipped_copies == 0 {
                                 String::new()
@@ -2893,14 +2890,12 @@ impl PlayerView {
                                 format!(" · {} unreadable left out", report.unreadable.len())
                             };
                             format!(
-                                "Exported {}{extras} · {} clips placed by file-name time{corrected}{copies}{events}{unplaced}{unreadable}{menu}",
-                                path.display(),
+                                "Sequence “{name}” · in the playlist · {} clips placed by file-name time{corrected}{copies}{events}{unplaced}{unreadable}",
                                 report.matched
                             )
                         } else {
                             format!(
-                                "Exported {}{extras} · {} clips synced to {}{timestamps}{edited}{unmatched}{drift}{menu}",
-                                path.display(),
+                                "Sequence “{name}” · in the playlist · {} clips synced to {}{timestamps}{edited}{unmatched}{drift}",
                                 report.matched,
                                 report.reference
                             )
@@ -4746,7 +4741,7 @@ impl PlayerView {
             self.refresh_trash_records(cx);
             return;
         };
-        let config = crate::settings::config_dir();
+        let config = crate::data_dir::data_dir();
         let kind = match &record.content {
             TrashContent::Playlist { .. } => {
                 let name = self.inputs.get("trash_restore_name").map(|input| input.read(cx).text()).unwrap_or_default();
@@ -4843,7 +4838,7 @@ impl PlayerView {
         let snapshot = self.playlist_snapshot();
         self.playlist_library.capture(snapshot, false, false);
         let result = self.playlist_library.trash_restore_to_collection_auto(
-            &crate::settings::config_dir(),
+            &crate::data_dir::data_dir(),
             deletion,
             collection,
             target,
@@ -5258,7 +5253,7 @@ impl PlayerView {
         // Reserve names of earlier accepted requests as well as saved names.
         let mut reserved_names = match &target {
             TrashBatchTarget::Collection { id, .. } => {
-                match PlaylistLibrary::inbox_playlist_choices(&crate::settings::config_dir(), *id) {
+                match PlaylistLibrary::inbox_playlist_choices(&crate::data_dir::data_dir(), *id) {
                     Ok(choices) => choices
                         .into_iter()
                         .map(|(_, name)| name.to_ascii_lowercase())
@@ -5825,7 +5820,7 @@ impl PlayerView {
         }
         let snapshot = self.playlist_snapshot();
         self.playlist_library.capture(snapshot, true, true);
-        match self.playlist_library.promote_session(&crate::settings::config_dir(), name) {
+        match self.playlist_library.promote_session(&crate::data_dir::data_dir(), name) {
             Ok(()) => {
                 self.refresh_collection_thumbnail_quality();
                 // Promotion replaces the collection storage and its transaction domain.
@@ -5842,7 +5837,7 @@ impl PlayerView {
             return;
         }
         let result = self.prepare_collection_switch().map_err(anyhow::Error::from).and_then(|()| {
-            let context = crate::commands::CommandContext { config: &crate::settings::config_dir() };
+            let context = crate::commands::CommandContext { config: &crate::data_dir::data_dir() };
             crate::commands::dispatch(&context, crate::commands::CreateCollection { name })
         });
         match result {
@@ -5858,7 +5853,7 @@ impl PlayerView {
         if self.reject_pending_history_edit(cx) {
             return;
         }
-        match self.playlist_library.rename_collection(&crate::settings::config_dir(), name) {
+        match self.playlist_library.rename_collection(&crate::data_dir::data_dir(), name) {
             Ok(()) => self.close_dialog(window, cx),
             Err(err) => self.osd(format!("Could not rename collection: {err}"), cx),
         }
@@ -5868,7 +5863,7 @@ impl PlayerView {
         if self.reject_pending_history_edit(cx) {
             return;
         }
-        if let Err(err) = self.playlist_library.edit_collection_index(&crate::settings::config_dir(), delta) {
+        if let Err(err) = self.playlist_library.edit_collection_index(&crate::data_dir::data_dir(), delta) {
             self.osd(format!("Could not update collection index: {err}"), cx);
         }
         cx.notify();
@@ -5880,7 +5875,7 @@ impl PlayerView {
         }
         let result = self
             .prepare_collection_switch()
-            .and_then(|()| self.playlist_library.remove_collection(&crate::settings::config_dir()));
+            .and_then(|()| self.playlist_library.remove_collection(&crate::data_dir::data_dir()));
         match result {
             Ok(next) => {
                 self.close_dialog(window, cx);
@@ -6074,7 +6069,7 @@ impl PlayerView {
             return;
         }
         match PlaylistLibrary::queue_item_copy(
-            &crate::settings::config_dir(),
+            &crate::data_dir::data_dir(),
             collection,
             target,
             &self.playlist_snapshot(),
@@ -6150,7 +6145,7 @@ impl PlayerView {
             return;
         }
         let result = PlaylistLibrary::queue_playlist_copy_with_result(
-            &crate::settings::config_dir(),
+            &crate::data_dir::data_dir(),
             id,
             self.playlist_library.name(),
             true,
@@ -6231,7 +6226,7 @@ impl PlayerView {
         } else {
             let result = if queued {
                 PlaylistLibrary::queue_playlist_copy_with_result(
-                    &crate::settings::config_dir(),
+                    &crate::data_dir::data_dir(),
                     destination,
                     &name,
                     true,
@@ -6240,7 +6235,7 @@ impl PlayerView {
                 .map(|result| (result, true))
             } else {
                 PlaylistLibrary::copy_or_queue_playlist(
-                    &crate::settings::config_dir(),
+                    &crate::data_dir::data_dir(),
                     destination,
                     &name,
                     true,
@@ -6341,7 +6336,7 @@ impl PlayerView {
         }
         let snapshot = self.playlist_snapshot();
         let result = PlaylistLibrary::copy_or_queue_playlist(
-            &crate::settings::config_dir(),
+            &crate::data_dir::data_dir(),
             id,
             self.playlist_library.name(),
             true,
@@ -7975,7 +7970,7 @@ impl PlayerView {
             return;
         }
         let directory = self.settings.thumbnail_cache_dir();
-        match GenerationCheckpointOwner::recover_many(&crate::settings::config_dir(), &directory) {
+        match GenerationCheckpointOwner::recover_many(&crate::data_dir::data_dir(), &directory) {
             Ok(Some((owner, checkpoint))) => {
                 // Keep the original file locked throughout restoration and subsequent saves.
                 match self.restore_generation_checkpoint(checkpoint) {
@@ -7996,7 +7991,7 @@ impl PlayerView {
                     return Ok(());
                 }
                 self.generation_checkpoint_owner =
-                    Some(GenerationCheckpointOwner::create(&crate::settings::config_dir())?);
+                    Some(GenerationCheckpointOwner::create(&crate::data_dir::data_dir())?);
             }
             if let Some(owner) = self.generation_checkpoint_owner.as_mut() {
                 owner.save(checkpoint)?;

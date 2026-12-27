@@ -15,7 +15,7 @@ pub struct Store {
 }
 
 fn path() -> PathBuf {
-    crate::settings::config_dir().join("markers.json")
+    crate::data_dir::data_dir().join("markers.json")
 }
 
 impl Store {

@@ -26,7 +26,6 @@ finish-args:
   - --talk-name=org.kde.StatusNotifierWatcher        # system tray icon
   - --filesystem=host:ro    # open files, sidecar subtitles, DVD folders
   - --filesystem=xdg-pictures/NAVP:create   # screenshots
-  - --filesystem=xdg-documents/NAVP:create  # the NAVP library (subclips, sequences)
   - --filesystem=xdg-music:ro
   - --filesystem=xdg-videos:ro
 

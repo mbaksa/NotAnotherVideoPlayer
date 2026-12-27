@@ -7,6 +7,7 @@ mod app_name;
 #[cfg(test)]
 mod benchmarks;
 mod commands;
+mod data_dir;
 mod engine;
 #[cfg(target_os = "linux")]
 mod font_prefetch;
@@ -96,7 +97,7 @@ struct Args {
 }
 
 fn workspace_access_or_exit() -> std::fs::File {
-    playlist::collections::maintenance_lock::workspace_access(&settings::config_dir()).unwrap_or_else(|err| {
+    playlist::collections::maintenance_lock::workspace_access(&data_dir::data_dir()).unwrap_or_else(|err| {
         eprintln!("navp: Could not open configuration - {err}");
         std::process::exit(1);
     })
@@ -139,7 +140,7 @@ fn parse_args() -> Args {
                 "--temporary-collection" => args.collection = CollectionRequest::Temporary,
                 "--list-sessions" => {
                     let _workspace = workspace_access_or_exit();
-                    exit_with(Library::list_sessions(&settings::config_dir()).map_err(Into::into))
+                    exit_with(Library::list_sessions(&data_dir::data_dir()).map_err(Into::into))
                 }
                 _ if a.starts_with("--recover-session=") => {
                     let id = a["--recover-session=".len()..].parse().unwrap_or_else(|_| {
@@ -150,7 +151,7 @@ fn parse_args() -> Args {
                 }
                 "--list-collections" => {
                     let _workspace = workspace_access_or_exit();
-                    let context = commands::CommandContext { config: &settings::config_dir() };
+                    let context = commands::CommandContext { config: &data_dir::data_dir() };
                     exit_with(commands::dispatch(&context, commands::ListCollections).map(|collections| {
                         collections
                             .into_iter()
@@ -189,7 +190,7 @@ fn parse_args() -> Args {
                         let parse_stream =
                             |value: &str| value.parse().map_err(|_| anyhow::anyhow!("Invalid stream index {value}"));
                         engine::init(args.verbose);
-                        let context = commands::CommandContext { config: &settings::config_dir() };
+                        let context = commands::CommandContext { config: &data_dir::data_dir() };
                         let path = std::path::Path::new(&file);
                         if let Some(width_ms) = width_ms.filter(|_| multiple) {
                             let stream_indices =
@@ -255,7 +256,7 @@ fn parse_args() -> Args {
                 }
                 _ if a.starts_with("--create-collection=") => {
                     let _workspace = workspace_access_or_exit();
-                    let context = commands::CommandContext { config: &settings::config_dir() };
+                    let context = commands::CommandContext { config: &data_dir::data_dir() };
                     exit_with(
                         commands::dispatch(
                             &context,
@@ -369,6 +370,9 @@ fn main() {
     if verbose && log::set_boxed_logger(Box::new(StderrLog(start))).is_ok() {
         log::set_max_level(log::LevelFilter::Debug);
     }
+    // Settles NAVP's data folder (moving it out of the configuration folder
+    // once) before anything reads collections.
+    let _ = data_dir::data_dir();
     // Files on the command line win over --background.
     let separate_collection = args.collection.is_explicit();
     let background = (args.background || args.handover) && args.sources.is_empty() && !separate_collection;

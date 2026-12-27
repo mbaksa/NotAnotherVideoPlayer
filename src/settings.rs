@@ -855,11 +855,6 @@ pub struct Settings {
     pub exact_seeks: bool,
     pub seek_drag: SeekDragMode,
     pub screenshot_dir: Option<PathBuf>,
-    /// The NAVP library (`crate::navp_files`); `None`: `Documents/NAVP`.
-    pub navp_library_dir: Option<PathBuf>,
-    /// Where NAVP writes its files for media unless a folder, drive or
-    /// playlist says otherwise.
-    pub navp_files: crate::navp_files::Storage,
     /// Numbered pictures added to a playlist become one image sequence
     /// (`image_sequence`) when at least `image_sequence_min_frames` of them
     /// run without a gap, played at `image_sequence_fps` until set apart.
@@ -1082,8 +1077,6 @@ impl Default for Settings {
             exact_seeks: true,
             seek_drag: SeekDragMode::KeepPlaying,
             screenshot_dir: None,
-            navp_library_dir: None,
-            navp_files: crate::navp_files::Storage::Auto,
             image_sequences: true,
             image_sequence_fps: 25.0,
             image_sequence_min_frames: 10,
@@ -1227,8 +1220,6 @@ impl Settings {
     pub fn sync_export_options(&self) -> ExportOptions {
         ExportOptions {
             report: self.sync_report,
-            resolve_menu: self.sync_resolve_menu,
-            last_export_note: Some(resolve_last_export_note()),
             colors: Colors {
                 synced: self.sync_color_synced,
                 approximate: self.sync_color_approximate,
@@ -1477,13 +1468,8 @@ impl Settings {
         self.thumbnail_cache_dir.clone().unwrap_or_else(|| crate::settings::cache_root().join("thumbnails"))
     }
 
-    pub fn navp_library_dir(&self) -> PathBuf {
-        self.navp_library_dir.clone().unwrap_or_else(crate::navp_files::default_library)
-    }
-
-    /// Tells `navp_files` the library and the general choice.
+    /// Tells `image_sequence` how numbered pictures become sequences.
     pub fn configure_navp_files(&self) {
-        crate::navp_files::configure(self.navp_library_dir(), self.navp_files);
         crate::image_sequence::configure(self.image_sequences, self.image_sequence_fps, self.image_sequence_min_frames);
     }
 

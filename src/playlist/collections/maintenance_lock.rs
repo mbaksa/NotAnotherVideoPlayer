@@ -33,7 +33,6 @@ pub(crate) fn workspace_access(config: &Path) -> io::Result<File> {
 
 /// Offline snapshot barrier. The caller must not already hold workspace access.
 /// This does not establish ownership of a cache shared with other configurations.
-#[allow(dead_code)] // Used by the subsequent inventory/maintenance phase.
 pub(crate) fn exclusive_workspace(config: &Path) -> io::Result<File> {
     fs::create_dir_all(config)?;
     acquire(

@@ -220,7 +220,7 @@ fn counters_path() -> PathBuf {
     #[cfg(test)]
     return std::env::temp_dir().join(format!("navp-test-subclips-{}.json", std::process::id()));
     #[cfg(not(test))]
-    crate::settings::config_dir().join("subclips.json")
+    crate::data_dir::data_dir().join("subclips.json")
 }
 
 /// `<source name> - N.otio` in the folder for `source`'s subclips
@@ -228,7 +228,7 @@ fn counters_path() -> PathBuf {
 /// earlier ones went.
 fn next_path(source: &Path) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(source.parent().is_some(), "No folder");
-    let (dir, _) = crate::navp_files::dir_for_writing(source, crate::navp_files::Kind::Subclips)?;
+    let dir = crate::navp_files::dir_for_writing(source, crate::navp_files::Kind::Subclips)?;
     let stem = stem_of(source);
     let mut counters: BTreeMap<PathBuf, u32> = crate::settings::read_json(&counters_path()).unwrap_or_default();
     let prefix = format!("{stem} - ");
@@ -263,25 +263,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn subclips_go_beside_or_into_the_library() -> anyhow::Result<()> {
-        use crate::navp_files::{Storage, configure, default_library};
+    fn subclips_go_into_the_store_never_beside_the_media() -> anyhow::Result<()> {
         let root = std::env::temp_dir().join(format!("navp-subclip-place-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("media"))?;
         let source = root.join("media/clip.mp4");
         std::fs::write(&source, "")?;
         let info = FileInfo { fps: 25.0, timecode: 0, duration: 10.0, video: true, audio: false };
-        configure(root.join("library"), Storage::Beside);
-        let beside = write_file(&source, (1.0, 2.0), None, &info, &[])?;
-        assert_eq!(beside, root.join("media/NAVP/subclips/clip - 1.otio"));
-        configure(root.join("library"), Storage::Library);
+        // One an earlier version wrote beside the media: numbers go on from it.
+        std::fs::create_dir_all(root.join("media/NAVP/subclips"))?;
+        std::fs::write(root.join("media/NAVP/subclips/clip - 1.otio"), "{}")?;
         let kept = write_file(&source, (1.0, 2.0), None, &info, &[])?;
-        // Numbers go on across both places; the library mirrors the folders.
-        assert!(kept.starts_with(root.join("library")), "{}", kept.display());
+        // The store mirrors the folders.
+        assert!(kept.starts_with(crate::navp_files::store()), "{}", kept.display());
         assert!(kept.ends_with("media/subclips/clip - 2.otio"), "{}", kept.display());
         assert_eq!(read(&kept).map(|s| s.source), Some(source.clone()));
-        configure(default_library(), Storage::Auto);
+        assert_eq!(std::fs::read_dir(root.join("media/NAVP/subclips"))?.count(), 1);
         std::fs::remove_dir_all(&root)?;
+        let _ = std::fs::remove_dir_all(crate::navp_files::store());
         Ok(())
     }
 

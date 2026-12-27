@@ -49,7 +49,7 @@ impl Request {
 
     fn scan(&self, force: bool, control: &TaskControl) -> anyhow::Result<CacheStatus> {
         let result = dispatch(
-            &CommandContext { config: &crate::settings::config_dir() },
+            &CommandContext { config: &crate::data_dir::data_dir() },
             ScanBitrate {
                 path: &self.path,
                 stream_index: self.stream,

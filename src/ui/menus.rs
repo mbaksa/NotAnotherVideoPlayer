@@ -84,7 +84,6 @@ impl PlayerView {
             M::Separator,
             act("Make Subclip of In–Out…", CreateSubclip).enabled(playing && range),
             act("Make Subclip of In–Out Now", CreateSubclipQuick).enabled(playing && range),
-            M::submenu("Where NAVP Saves Its Files", self.navp_files_items()),
         ]);
         if in_sequence {
             v.extend([
@@ -753,69 +752,6 @@ impl PlayerView {
                         store.save();
                         drop(store);
                         this.media_settings_changed(cx);
-                    })
-                    .selected(own == value),
-                );
-            }
-        }
-        items
-    }
-
-    /// Where NAVP writes its files (subclips, sequences) for the media
-    /// playing: the drive as found, then the folder, the drive and the
-    /// playlist, each set or inherited (`crate::navp_files`).
-    fn navp_files_items(&self) -> Vec<M> {
-        use crate::media_overrides::{Level, Overrides};
-        use crate::navp_files::{Placement, Storage};
-        let source = match self.sequence.as_ref() {
-            Some(seq) => Some(seq.source.clone().unwrap_or_else(|| std::path::PathBuf::from(&seq.key))),
-            None => self.marked_file(),
-        };
-        let Some(file) = source else {
-            return vec![M::Header("For files and sequences only".into())];
-        };
-        let medium = crate::navp_files::medium(&file);
-        let now = match crate::navp_files::placement(&file, &medium) {
-            Placement::Beside => "Now: the NAVP folder beside the media",
-            Placement::Library => "Now: the NAVP library",
-        };
-        let store = self.media_overrides.read();
-        let mut levels = Vec::new();
-        if let Some(folder) = file.parent() {
-            let label = folder.file_name().map_or_else(|| folder.display().to_string(), |n| n.to_string_lossy().into());
-            levels.push((format!("Folder “{label}”"), Level::Folder(folder.to_path_buf())));
-        }
-        if file.parent() != Some(medium.root.as_path()) {
-            levels.push((format!("Drive “{}”", medium.name), Level::Folder(medium.root.clone())));
-        }
-        if let Some((id, name)) = store.playlist() {
-            let name = if name.is_empty() { "This playlist".to_owned() } else { format!("Playlist “{name}”") };
-            levels.push((name, Level::Playlist(id.clone())));
-        }
-        let mut items = vec![
-            M::Header(format!("Drive: {}", medium.describe()).into()),
-            M::Header(now.into()),
-            M::Header("Set it here if the drive is recognized wrongly".into()),
-        ];
-        for (label, level) in levels {
-            items.push(M::Separator);
-            items.push(M::Header(label.into()));
-            let own = store.get(&level).storage;
-            let inherited = store.inherited(&file, &level).storage.unwrap_or(self.settings.navp_files);
-            let choices = [(format!("Inherit ({})", inherited.label()), None)].into_iter().chain(
-                [Storage::Auto, Storage::Library, Storage::Beside].into_iter().map(|s| (s.label().to_owned(), Some(s))),
-            );
-            for (text, value) in choices {
-                let level = level.clone();
-                items.push(
-                    M::action(text, move |this, _, cx| {
-                        let mut store = this.media_overrides.write();
-                        let mut o = store.get(&level);
-                        o.storage = value;
-                        store.set(&level, Overrides { ..o });
-                        store.save();
-                        drop(store);
-                        cx.notify();
                     })
                     .selected(own == value),
                 );

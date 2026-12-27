@@ -643,12 +643,11 @@ pub fn write_color_transforms(
     Ok(changed)
 }
 
-/// `<name> - NAVP.otio` in `NAVP/sequences` beside `path`, or in the NAVP
-/// library (`crate::navp_files`): NAVP's own copy of someone else's timeline
+/// `<name> - NAVP.otio` in NAVP's store (`crate::navp_files`): NAVP's own copy of someone else's timeline
 /// (another number if a file of that name isn't NAVP's).
 fn navp_copy(path: &Path) -> anyhow::Result<PathBuf> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let (dir, _) = crate::navp_files::dir_for_writing(path, crate::navp_files::Kind::Sequences)?;
+    let dir = crate::navp_files::dir_for_writing(path, crate::navp_files::Kind::Sequences)?;
     let dir = dir.as_path();
     for n in 1.. {
         let name = if n == 1 { format!("{stem} - NAVP.otio") } else { format!("{stem} - NAVP {n}.otio") };
