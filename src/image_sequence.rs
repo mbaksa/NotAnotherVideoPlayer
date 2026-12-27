@@ -549,6 +549,16 @@ impl Grouper {
 mod tests {
     use super::*;
 
+    /// An absolute path written the Unix way, on a drive on Windows.
+    fn abs(unix: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) { format!("C:{unix}") } else { unix.to_owned() })
+    }
+
+    /// A file URL for an absolute path written the Unix way.
+    fn file_url(unix: &str) -> String {
+        format!("file://{}{unix}", if cfg!(windows) { "/C:" } else { "" })
+    }
+
     fn folder(names: &[String]) -> PathBuf {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -625,7 +635,7 @@ mod tests {
     #[test]
     fn numbers_alone_keep_their_files_path() {
         let seq = ImageSequence {
-            dir: PathBuf::from("/r/Spin 01"),
+            dir: abs("/r/Spin 01"),
             prefix: String::new(),
             suffix: ".exr".into(),
             first: 1,
@@ -639,20 +649,21 @@ mod tests {
         let otio = seq.to_otio();
         let clip = &otio["tracks"]["children"][0]["children"][0];
         assert_eq!(otio["name"], "Spin 01 [0001-0120].exr");
-        assert_eq!(clip["media_references"]["DEFAULT_MEDIA"]["target_url"], "/r/Spin 01/[0001-0120].exr");
+        let target = abs("/r/Spin 01").join("[0001-0120].exr");
+        assert_eq!(clip["media_references"]["DEFAULT_MEDIA"]["target_url"], *target.to_string_lossy());
         assert_eq!(ImageSequence::from_otio(&otio, Path::new("/")).unwrap(), seq);
         // Written for a while with the sequence's name as the path: read
         // as the pictures they are.
         let mut broken = otio.clone();
         broken["tracks"]["children"][0]["children"][0]["media_references"]["DEFAULT_MEDIA"]["target_url"] =
-            "/r/Spin 01/Spin 01 [0001-0120].exr".into();
+            abs("/r/Spin 01").join("Spin 01 [0001-0120].exr").to_string_lossy().into();
         assert_eq!(ImageSequence::from_otio(&broken, Path::new("/")).unwrap(), seq);
     }
 
     #[test]
     fn resolve_finds_the_clip_from_its_first_picture() {
         let seq = ImageSequence {
-            dir: PathBuf::from("/data/p"),
+            dir: abs("/data/p"),
             prefix: "IK2026-1920x".into(),
             suffix: ".png".into(),
             first: 10_800_001,
@@ -667,14 +678,15 @@ mod tests {
         let clip = &otio["tracks"]["children"][0]["children"][0];
         assert_eq!(clip["source_range"]["start_time"]["value"].as_f64(), Some(0.0));
         let media = &clip["media_references"]["DEFAULT_MEDIA"];
-        assert_eq!(media["target_url"].as_str(), Some("/data/p/IK2026-1920x[10800001-10800075].png"));
+        let target = abs("/data/p").join("IK2026-1920x[10800001-10800075].png");
+        assert_eq!(media["target_url"].as_str(), Some(&*target.to_string_lossy()));
         assert_eq!(ImageSequence::from_otio(&otio, Path::new("/")).unwrap(), seq);
     }
 
     #[test]
     fn a_bracketed_run_and_otios_own_reference_are_read() {
         let mut otio = ImageSequence {
-            dir: PathBuf::from("/x"),
+            dir: abs("/x"),
             prefix: "a_".into(),
             suffix: ".exr".into(),
             first: 1001,
@@ -689,17 +701,17 @@ mod tests {
         // Someone else's (Resolve's): no NAVP metadata, a file URL.
         otio["metadata"] = json!({});
         otio["tracks"]["children"][0]["children"][0]["media_references"]["DEFAULT_MEDIA"]["target_url"] =
-            json!("file:///x/a_%5B1001-1010%5D.exr");
+            json!(file_url("/x/a_%5B1001-1010%5D.exr"));
         let seq = ImageSequence::from_otio(&otio, Path::new("/")).unwrap();
         assert_eq!((seq.first, seq.count, seq.padding, seq.looped), (1001, 10, 4, false));
-        assert_eq!(seq.frame_path(1010), PathBuf::from("/x/a_1010.exr"));
+        assert_eq!(seq.frame_path(1010), abs("/x").join("a_1010.exr"));
         let reference = json!({"OTIO_SCHEMA": "Timeline.1", "tracks": {"children": [{"children": [{
             "OTIO_SCHEMA": "Clip.2", "media_references": {"DEFAULT_MEDIA": {
-                "OTIO_SCHEMA": "ImageSequenceReference.1", "target_url_base": "file:///y/",
+                "OTIO_SCHEMA": "ImageSequenceReference.1", "target_url_base": file_url("/y/"),
                 "name_prefix": "f.", "name_suffix": ".png", "start_frame": 1, "rate": 25.0,
                 "frame_zero_padding": 3,
                 "available_range": {"duration": {"value": 20.0, "rate": 25.0}}}}}]}]}});
         let seq = ImageSequence::from_otio(&reference, Path::new("/")).unwrap();
-        assert_eq!(seq.frame_path(20), PathBuf::from("/y/f.020.png"));
+        assert_eq!(seq.frame_path(20), abs("/y").join("f.020.png"));
     }
 }

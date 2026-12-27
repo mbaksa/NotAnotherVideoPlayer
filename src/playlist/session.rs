@@ -10773,11 +10773,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("navp-tree-{}", uuid::Uuid::new_v4()));
         let mut library = Library::open(&root).unwrap();
         let top = library.active_playlist_id().unwrap();
-        let file = |name: &str| vec![MediaSource::File(PathBuf::from(format!("/m/{name}")))];
+        let file = |name: &str| vec![MediaSource::File(root.join("m").join(name))];
         let child = library
             .create_inactive("Child", PlaylistPlace { parent: Some(top), ..Default::default() }, file("a.mkv"))
             .unwrap();
-        let live = LiveFolder { path: PathBuf::from("/m/sub"), generated: true, ..Default::default() };
+        let live = LiveFolder { path: root.join("m").join("sub"), generated: true, ..Default::default() };
         let grand = library
             .create_inactive(
                 "Grandchild",

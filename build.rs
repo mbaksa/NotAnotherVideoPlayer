@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 mod app_icon;
 
 #[cfg(windows)]
+// Only the display name is used here; the rest is for the program.
+#[allow(dead_code)]
 #[path = "src/app_name.rs"]
 mod app_name;
 
