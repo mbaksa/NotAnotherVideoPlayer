@@ -1,0 +1,119 @@
+From 3c51d94485225334f03480b23177630c1bf93b32 Mon Sep 17 00:00:00 2001
+From: MavPlayer patch inventory <patches@localhost>
+Date: Thu, 3 Dec 2026 12:30:37 +0100
+Subject: [PATCH] MavPlayer local crate changes
+
+---
+ .gitattributes             |  3 +++
+ NAVP-PATCH.md         | 16 ++++++++++++
+ src/platform/mpris/zbus.rs | 53 ++++++++++++++++++++------------------
+ 3 files changed, 47 insertions(+), 25 deletions(-)
+ create mode 100644 NAVP-PATCH.md
+
+diff --git a/.gitattributes b/.gitattributes
+index ac5fd74..c9db560 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -7,3 +7,6 @@
+ 
+ *.png binary
+ *.jpg binary
++
++# Keep the published crate snapshot byte-exact on Windows checkouts.
++* -text
+diff --git a/NAVP-PATCH.md b/NAVP-PATCH.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..129f34d653fd2cd7dc5cfae60ffb1de78d4f7b78
+--- /dev/null
++++ b/NAVP-PATCH.md
+@@ -0,0 +1,20 @@
++# souvlaki 0.9.3, patched for NAVP
++
++These changes were first made for MavPlayer, the project NAVP was forked from;
++comments in the code that say "MavPlayer patch" mark them and are kept as the
++notice of modification.
++
++This is the crates.io release of [souvlaki](https://github.com/Sinono3/souvlaki)
++0.9.3 (MIT), applied through `[patch.crates-io]` in NAVP's `Cargo.toml`.
++NAVP uses it for media keys and now-playing information (MPRIS over zbus
++on Linux).
++
++The patch changes one loop, in `run_service` (`src/platform/mpris/zbus.rs`).
++Upstream waits for the next metadata/playback/volume update with
++`recv_timeout(10 ms)` and loops, so the MPRIS thread wakes 100 times a second
++for as long as the app runs, playing or not. zbus answers D-Bus calls on its own
++executor thread, so nothing on this thread needs waking between updates: it now
++blocks in `recv()`, and a closed channel ends the service like `Kill` does.
++
++Nothing else is changed. The upstream `.github`, `docs` and `Cargo.lock` files
++are left out.
+diff --git a/src/platform/mpris/zbus.rs b/src/platform/mpris/zbus.rs
+index 5f348cd..303b3a6 100644
+--- a/src/platform/mpris/zbus.rs
++++ b/src/platform/mpris/zbus.rs
+@@ -412,34 +412,37 @@ async fn run_service(
+         .build()
+         .await?;
+ 
++    // MAVPLAYER-PATCH: block until the next event. Upstream polls with a 10 ms
++    // timeout, which wakes this thread 100 times a second for the whole life
++    // of the app; zbus serves D-Bus calls on its own executor thread, so nothing
++    // here needs waking in between. A closed channel ends the service too.
+     loop {
+-        if let Ok(event) = event_channel.recv_timeout(Duration::from_millis(10)) {
+-            if event == InternalEvent::Kill {
+-                break;
+-            }
++        let event = event_channel.recv().unwrap_or(InternalEvent::Kill);
++        if event == InternalEvent::Kill {
++            break;
++        }
+ 
+-            let interface_ref = connection
+-                .object_server()
+-                .interface::<_, PlayerInterface>(&path)
+-                .await?;
+-            let mut interface = interface_ref.get_mut().await;
+-            let ctxt = SignalEmitter::new(&connection, &path)?;
+-
+-            match event {
+-                InternalEvent::ChangeMetadata(metadata) => {
+-                    interface.state.metadata = metadata;
+-                    interface.metadata_changed(&ctxt).await?;
+-                }
+-                InternalEvent::ChangePlayback(playback) => {
+-                    interface.state.playback_status = playback;
+-                    interface.playback_status_changed(&ctxt).await?;
+-                }
+-                InternalEvent::ChangeVolume(volume) => {
+-                    interface.state.volume = volume;
+-                    interface.volume_changed(&ctxt).await?;
+-                }
+-                InternalEvent::Kill => (),
++        let interface_ref = connection
++            .object_server()
++            .interface::<_, PlayerInterface>(&path)
++            .await?;
++        let mut interface = interface_ref.get_mut().await;
++        let ctxt = SignalEmitter::new(&connection, &path)?;
++
++        match event {
++            InternalEvent::ChangeMetadata(metadata) => {
++                interface.state.metadata = metadata;
++                interface.metadata_changed(&ctxt).await?;
++            }
++            InternalEvent::ChangePlayback(playback) => {
++                interface.state.playback_status = playback;
++                interface.playback_status_changed(&ctxt).await?;
++            }
++            InternalEvent::ChangeVolume(volume) => {
++                interface.state.volume = volume;
++                interface.volume_changed(&ctxt).await?;
+             }
++            InternalEvent::Kill => (),
+         }
+     }
+ 
+-- 
+2.56.1
+

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="150 116 994 1013">
+<!-- From assets/icons/play-button.svg (the play button behind the raccoon in NAVP's icon). -->
+  <defs>
+    <linearGradient id="mint" x1="191.81441" y1="128.14394" x2="880.83195" y2="1112.4547" gradientTransform="matrix(0.9905408,0,0,1.0095495,-50.49998,0.77707521)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#46DDF3"/>
+      <stop offset="1" stop-color="#630063"/>
+    </linearGradient>
+    <linearGradient id="inside" x1="247.97783" y1="192.21763" x2="850.60411" y2="1053.1123" gradientTransform="matrix(0.99605677,0,0,1.0039588,-48.750035,1.8700035)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#246B80"/>
+      <stop offset="1" stop-color="#340034"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(20.135593,-4.474576)">
+    <rect fill="url(#mint)" x="182" y="170" width="380" height="915" rx="130"/>
+    <rect fill="url(#mint)" x="692" y="170" width="380" height="915" rx="130"/>
+    <rect fill="url(#inside)" x="244" y="232" width="256" height="791" rx="72"/>
+    <rect fill="url(#inside)" x="754" y="232" width="256" height="791" rx="72"/>
+  </g>
+</svg>

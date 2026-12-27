@@ -1,0 +1,504 @@
+From 8831be31fd89daf1c76b7f106c2c9c3dbc5979b8 Mon Sep 17 00:00:00 2001
+From: NAVP patch inventory <patches@localhost>
+Date: Sat, 26 Dec 2026 14:03:28 +0100
+Subject: [PATCH] Keep a window to a shape while the user resizes it
+
+---
+ NAVP-PATCH.md                        | 19 +++++++
+ src/platform.rs                      | 81 ++++++++++++++++++++++++++++
+ src/platform/linux/wayland/window.rs | 32 ++++++++++-
+ src/platform/linux/x11/window.rs     | 38 ++++++++++++-
+ src/platform/mac/window.rs           | 56 ++++++++++++++++++-
+ src/platform/windows/events.rs       | 43 +++++++++++++++
+ src/platform/windows/window.rs       | 11 ++++
+ src/window.rs                        |  8 +++
+ 8 files changed, 284 insertions(+), 4 deletions(-)
+
+diff --git a/NAVP-PATCH.md b/NAVP-PATCH.md
+index de6324f..9056c1d 100644
+--- a/NAVP-PATCH.md
++++ b/NAVP-PATCH.md
+@@ -68,3 +68,22 @@ while `handle_toplevel_event` (and the protocol) uses surface coordinates,
+ i.e. logical pixels. Under fractional scaling the compositor then made the
+ window that many times larger than its content, the rest left blank. The
+ patch (`0003-wayland-resize-geometry.patch`) sets it in logical pixels.
++
++It also adds `Window::set_shape_constraint(Option<ShapeConstraint>)`
++(`PlatformWindow::set_shape_constraint`, a no-op by default;
++`0004-shape-constraint.patch`). While the user resizes the window, it keeps
++`(width - extra.width) / (height - extra.height)` at `ratio`, so a player's
++picture area keeps the picture's shape: the side dragged leads and the other
++follows. The side that leads is chosen by the drag's first move and kept to
++its end (`ShapeDrag`), so the window doesn't jump between the two, and the
++minimum size is kept. `resize`, maximizing and full screen are
++not affected.
++
++- Wayland: applied to the size of each configure in the `resizing` state
++  and the one that ends it (not when tiled), as mpv does; the result may
++  pass the configured size in the other direction.
++- X11: ICCCM aspect hints (min = max) with the base size set to `extra`.
++- Windows: `WM_SIZING` changes the dragged rectangle; an edge leads, at a
++  corner the side that moved more.
++- macOS: the delegate's `windowWillResize:toSize:`, the drag ending at
++  `windowDidEndLiveResize:`.
+diff --git a/src/platform.rs b/src/platform.rs
+index 59a09b0..c7ae6dc 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -457,6 +457,84 @@ pub(crate) struct RequestFrameOptions {
+     pub(crate) force_render: bool,
+ }
+ 
++/// NAVP patch: a shape the window keeps while the user resizes it, so that
++/// `(width - extra.width) / (height - extra.height) == ratio`; sizes are the
++/// window's content in logical pixels. A media player uses it to keep its
++/// picture area to the picture's shape, whatever else the window holds.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct ShapeConstraint {
++    /// What in the window takes room besides the shaped area.
++    pub extra: Size<Pixels>,
++    /// The shaped area's width over its height.
++    pub ratio: f32,
++}
++
++impl ShapeConstraint {
++    /// `size` with the other side made to fit the side that leads, then
++    /// grown to `min` where it fell below it.
++    pub fn fit(&self, size: Size<Pixels>, width_leads: bool, min: Option<Size<Pixels>>) -> Size<Pixels> {
++        let ratio = self.ratio.max(0.01);
++        let by_width = |w: f32| Size {
++            width: Pixels(w),
++            height: Pixels((self.extra.height.0 + (w - self.extra.width.0).max(1.0) / ratio).round()),
++        };
++        let by_height = |h: f32| Size {
++            width: Pixels((self.extra.width.0 + (h - self.extra.height.0).max(1.0) * ratio).round()),
++            height: Pixels(h),
++        };
++        let mut fitted = if width_leads { by_width(size.width.0) } else { by_height(size.height.0) };
++        if let Some(min) = min {
++            if fitted.width.0 < min.width.0 {
++                fitted = by_width(min.width.0);
++            }
++            if fitted.height.0 < min.height.0 {
++                fitted = by_height(min.height.0);
++            }
++        }
++        fitted
++    }
++}
++
++/// NAVP patch: one resize by the user under a `ShapeConstraint`. The side
++/// that leads is chosen once, by the first move away from the size the drag
++/// started at (an edge moves one side; at a corner, the side that moved
++/// more), and kept to the end, so the window doesn't jump between the two.
++#[derive(Clone, Copy, Debug)]
++pub struct ShapeDrag {
++    start: Size<Pixels>,
++    width_leads: Option<bool>,
++}
++
++impl ShapeDrag {
++    /// A drag from the window size `start`.
++    pub fn new(start: Size<Pixels>) -> Self {
++        Self { start, width_leads: None }
++    }
++
++    /// The size the user's `proposed` one becomes.
++    pub fn fit(&mut self, shape: &ShapeConstraint, proposed: Size<Pixels>, min: Option<Size<Pixels>>) -> Size<Pixels> {
++        let leads = match self.width_leads {
++            Some(leads) => leads,
++            None => {
++                let dw = (proposed.width.0 - self.start.width.0).abs();
++                let dh = (proposed.height.0 - self.start.height.0).abs();
++                if dw < 1.0 && dh < 1.0 {
++                    return shape.fit(proposed, true, min);
++                }
++                let leads = dw >= dh * shape.ratio;
++                self.width_leads = Some(leads);
++                leads
++            }
++        };
++        shape.fit(proposed, leads, min)
++    }
++
++    /// The side chosen to lead, once the drag has moved.
++    pub fn width_leads(&self) -> Option<bool> {
++        self.width_leads
++    }
++}
++
+ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn bounds(&self) -> Bounds<Pixels>;
+     fn is_maximized(&self) -> bool;
+@@ -493,6 +571,9 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn activate_with_token(&self, _token: &str) {
+         self.activate()
+     }
++    /// NAVP patch: the shape the window keeps while the user resizes it
++    /// (`ShapeConstraint`), or none.
++    fn set_shape_constraint(&self, _constraint: Option<ShapeConstraint>) {}
+     fn zoom(&self);
+     fn toggle_fullscreen(&self);
+     fn is_fullscreen(&self) -> bool;
+diff --git a/src/platform/linux/wayland/window.rs b/src/platform/linux/wayland/window.rs
+index 831a0bd..b9e1640 100644
+--- a/src/platform/linux/wayland/window.rs
++++ b/src/platform/linux/wayland/window.rs
+@@ -27,7 +27,7 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+ use crate::{
+     AnyWindowHandle, Bounds, Decorations, Globals, GpuSpecs, Modifiers, Output, Pixels,
+     PlatformDisplay, PlatformInput, Point, PromptButton, PromptLevel, RequestFrameOptions,
+-    ResizeEdge, Size, Tiling, WaylandClientStatePtr, WindowAppearance, WindowBackgroundAppearance,
++    ResizeEdge, ShapeConstraint, ShapeDrag, Size, Tiling, WaylandClientStatePtr, WindowAppearance, WindowBackgroundAppearance,
+     WindowBounds, WindowControlArea, WindowControls, WindowDecorations, WindowParams, px, size,
+ };
+ use crate::{
+@@ -121,6 +121,10 @@ pub struct WaylandWindowState {
+     hidden: bool,
+     /// An activation token to use once the window is mapped again.
+     activation_token: Option<String>,
++    /// NAVP patch: the shape kept while the user resizes the window, and
++    /// the resize going on.
++    shape: Option<ShapeConstraint>,
++    shape_drag: Option<ShapeDrag>,
+ }
+ 
+ #[derive(Clone)]
+@@ -222,6 +226,8 @@ impl WaylandWindowState {
+             min_size: options.window_min_size,
+             hidden: false,
+             activation_token: None,
++            shape: None,
++            shape_drag: None,
+         })
+     }
+ 
+@@ -480,6 +486,26 @@ impl WaylandWindowStatePtr {
+                         } else {
+                             compute_outer_size(state.inset(), configure.size, state.tiling)
+                         };
++                        // NAVP patch: the user's resize keeps the shape asked
++                        // for (`ShapeDrag`), its last configure (no longer
++                        // resizing) too. The size may pass the configured one
++                        // in the other direction, as mpv's does; compositors
++                        // take it.
++                        let start = state.window_bounds.size;
++                        let min = state.min_size;
++                        if let (Some(shape), Some(size)) = (state.shape, configure.size)
++                            && !state.tiling.is_tiled()
++                        {
++                            if configure.resizing {
++                                let drag = state.shape_drag.get_or_insert_with(|| ShapeDrag::new(start));
++                                configure.size = Some(drag.fit(&shape, size, min));
++                            } else if let Some(mut drag) = state.shape_drag.take() {
++                                configure.size = Some(drag.fit(&shape, size, min));
++                            }
++                        }
++                        if !configure.resizing {
++                            state.shape_drag = None;
++                        }
+                         if let Some(size) = configure.size {
+                             state.window_bounds = Bounds {
+                                 origin: Point::default(),
+@@ -1021,6 +1047,10 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn set_shape_constraint(&self, constraint: Option<ShapeConstraint>) {
++        self.borrow_mut().shape = constraint;
++    }
++
+     fn activate_with_token(&self, token: &str) {
+         let mut state = self.borrow_mut();
+         if state.hidden || !state.acknowledged_first_configure {
+diff --git a/src/platform/linux/x11/window.rs b/src/platform/linux/x11/window.rs
+index 9378ef7..0367910 100644
+--- a/src/platform/linux/x11/window.rs
++++ b/src/platform/linux/x11/window.rs
+@@ -5,7 +5,7 @@ use crate::platform::blade::{BladeContext, BladeRenderer, BladeSurfaceConfig};
+ use crate::{
+     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
+     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
+-    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
++    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, ShapeConstraint, Size,
+     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+     WindowDecorations, WindowKind, WindowParams, X11ClientStatePtr, px, size,
+ };
+@@ -17,7 +17,7 @@ use x11rb::{
+     connection::Connection,
+     cookie::{Cookie, VoidCookie},
+     errors::ConnectionError,
+-    properties::WmSizeHints,
++    properties::{AspectRatio, WmSizeHints},
+     protocol::{
+         sync,
+         xinput::{self, ConnectionExt as _},
+@@ -1405,6 +1405,40 @@ impl PlatformWindow for X11Window {
+         .log_err();
+     }
+ 
++    // NAVP patch: ICCCM aspect hints with the base size, which window
++    // managers subtract before they check the aspect, keep the shape while
++    // the user resizes the window.
++    fn set_shape_constraint(&self, constraint: Option<ShapeConstraint>) {
++        let scale = self.0.state.borrow().scale_factor;
++        let xcb = &self.0.xcb;
++        let window = self.0.x_window;
++        let mut hints = WmSizeHints::get_normal_hints(xcb.as_ref(), window)
++            .ok()
++            .and_then(|cookie| cookie.reply().ok())
++            .flatten()
++            .unwrap_or_default();
++        match constraint {
++            Some(shape) => {
++                let ratio = AspectRatio::new((shape.ratio * 10_000.0).round().max(1.0) as i32, 10_000);
++                hints.aspect = Some((ratio, ratio));
++                hints.base_size = Some((
++                    (shape.extra.width.0 * scale).round() as i32,
++                    (shape.extra.height.0 * scale).round() as i32,
++                ));
++            }
++            None => {
++                hints.aspect = None;
++                hints.base_size = None;
++            }
++        }
++        check_reply(
++            || "X11 change of WM_SIZE_HINTS failed.",
++            hints.set_normal_hints(xcb.as_ref(), window),
++        )
++        .log_err();
++        xcb_flush(xcb);
++    }
++
+     // MavPlayer patch: an unmapped window is withdrawn (no taskbar entry).
+     fn set_visible(&self, visible: bool) {
+         let xcb = &self.0.xcb;
+diff --git a/src/platform/mac/window.rs b/src/platform/mac/window.rs
+index 8f94564..42d08df 100644
+--- a/src/platform/mac/window.rs
++++ b/src/platform/mac/window.rs
+@@ -4,7 +4,7 @@ use crate::{
+     ForegroundExecutor, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
+     PlatformInput, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
+-    SharedString, Size, SystemWindowTab, Timer, WindowAppearance, WindowBackgroundAppearance,
++    ShapeConstraint, ShapeDrag, SharedString, Size, SystemWindowTab, Timer, WindowAppearance, WindowBackgroundAppearance,
+     WindowBounds, WindowControlArea, WindowKind, WindowParams, dispatch_get_main_queue,
+     dispatch_sys::dispatch_async_f, platform::PlatformInputHandler, point, px, size,
+ };
+@@ -295,6 +295,15 @@ unsafe fn build_window_class(name: &'static str, superclass: &Class) -> *const C
+             sel!(windowDidResize:),
+             window_did_resize as extern "C" fn(&Object, Sel, id),
+         );
++        // NAVP patch: keeps the shape while the user resizes the window.
++        decl.add_method(
++            sel!(windowWillResize:toSize:),
++            window_will_resize as extern "C" fn(&Object, Sel, id, NSSize) -> NSSize,
++        );
++        decl.add_method(
++            sel!(windowDidEndLiveResize:),
++            window_did_end_live_resize as extern "C" fn(&Object, Sel, id),
++        );
+         decl.add_method(
+             sel!(windowDidChangeOcclusionState:),
+             window_did_change_occlusion_state as extern "C" fn(&Object, Sel, id),
+@@ -398,6 +407,10 @@ struct MacWindowState {
+     activate_callback: Option<Box<dyn FnMut(bool)>>,
+     resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
+     moved_callback: Option<Box<dyn FnMut()>>,
++    /// NAVP patch: the shape kept while the user resizes the window, and
++    /// the resize going on.
++    shape: Option<ShapeConstraint>,
++    shape_drag: Option<ShapeDrag>,
+     should_close_callback: Option<Box<dyn FnMut() -> bool>>,
+     close_callback: Option<Box<dyn FnOnce()>>,
+     appearance_changed_callback: Option<Box<dyn FnMut()>>,
+@@ -701,6 +714,8 @@ impl MacWindow {
+                 activate_callback: None,
+                 resize_callback: None,
+                 moved_callback: None,
++                shape: None,
++                shape_drag: None,
+                 should_close_callback: None,
+                 close_callback: None,
+                 appearance_changed_callback: None,
+@@ -1342,6 +1357,10 @@ impl PlatformWindow for MacWindow {
+     }
+ 
+     // MavPlayer patch.
++    fn set_shape_constraint(&self, constraint: Option<ShapeConstraint>) {
++        self.0.lock().shape = constraint;
++    }
++
+     fn set_visible(&self, visible: bool) {
+         let window = self.0.lock().native_window;
+         let executor = self.0.lock().executor.clone();
+@@ -1938,6 +1957,41 @@ extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
+     }
+ }
+ 
++// NAVP patch: the window's `ShapeConstraint`, applied to the content size
++// the user's drag proposes (AppKit asks this only for the user's resizing).
++extern "C" fn window_will_resize(this: &Object, _: Sel, _: id, frame_size: NSSize) -> NSSize {
++    let window_state = unsafe { get_window_state(this) };
++    let mut lock = window_state.as_ref().lock();
++    let Some(shape) = lock.shape else {
++        return frame_size;
++    };
++    let window = lock.native_window;
++    unsafe {
++        let frame: NSRect = msg_send![window, frame];
++        let content: NSRect = msg_send![window, contentRectForFrameRect: frame];
++        let min: NSSize = msg_send![window, contentMinSize];
++        let dw = frame.size.width - content.size.width;
++        let dh = frame.size.height - content.size.height;
++        let proposed = size(
++            px((frame_size.width - dw) as f32),
++            px((frame_size.height - dh) as f32),
++        );
++        let start = size(px(content.size.width as f32), px(content.size.height as f32));
++        let min = Some(size(px(min.width as f32), px(min.height as f32)));
++        let fitted = lock
++            .shape_drag
++            .get_or_insert_with(|| ShapeDrag::new(start))
++            .fit(&shape, proposed, min);
++        NSSize::new(fitted.width.0 as f64 + dw, fitted.height.0 as f64 + dh)
++    }
++}
++
++// NAVP patch: the user's resize is over.
++extern "C" fn window_did_end_live_resize(this: &Object, _: Sel, _: id) {
++    let window_state = unsafe { get_window_state(this) };
++    window_state.as_ref().lock().shape_drag = None;
++}
++
+ extern "C" fn window_did_resize(this: &Object, _: Sel, _: id) {
+     let window_state = unsafe { get_window_state(this) };
+     window_state.as_ref().lock().move_traffic_light();
+diff --git a/src/platform/windows/events.rs b/src/platform/windows/events.rs
+index 3caf3eb..e4b6d62 100644
+--- a/src/platform/windows/events.rs
++++ b/src/platform/windows/events.rs
+@@ -45,6 +45,7 @@ impl WindowsWindowInner {
+             WM_MOVE => self.handle_move_msg(handle, lparam),
+             WM_SIZE => self.handle_size_msg(wparam, lparam),
+             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
++            WM_SIZING => self.handle_sizing_msg(wparam, lparam),
+             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
+             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
+             WM_TIMER => self.handle_timer_msg(handle, wparam),
+@@ -169,6 +170,46 @@ impl WindowsWindowInner {
+         Some(0)
+     }
+ 
++    // NAVP patch: keeps the window to its `ShapeConstraint` while the user
++    // drags an edge or a corner. An edge leads; at a corner, the side that
++    // moved more. The rectangle is the whole window in device pixels.
++    fn handle_sizing_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
++        let mut lock = self.state.borrow_mut();
++        let shape = lock.shape?;
++        let scale = lock.scale_factor;
++        let border = lock.border_offset;
++        let min = lock.min_size;
++        let start = lock.logical_size;
++        let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
++        let edge = wparam.0 as u32;
++        let proposed = size(
++            px((rect.right - rect.left - border.width_offset) as f32 / scale),
++            px((rect.bottom - rect.top - border.height_offset) as f32 / scale),
++        );
++        let fitted = match edge {
++            WMSZ_LEFT | WMSZ_RIGHT => shape.fit(proposed, true, min),
++            WMSZ_TOP | WMSZ_BOTTOM => shape.fit(proposed, false, min),
++            _ => lock
++                .shape_drag
++                .get_or_insert_with(|| ShapeDrag::new(start))
++                .fit(&shape, proposed, min),
++        };
++        drop(lock);
++        let w = (fitted.width.0 * scale).round() as i32 + border.width_offset;
++        let h = (fitted.height.0 * scale).round() as i32 + border.height_offset;
++        if matches!(edge, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
++            rect.left = rect.right - w;
++        } else {
++            rect.right = rect.left + w;
++        }
++        if matches!(edge, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
++            rect.top = rect.bottom - h;
++        } else {
++            rect.bottom = rect.top + h;
++        }
++        Some(1)
++    }
++
+     fn handle_size_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+         let mut lock = self.state.borrow_mut();
+ 
+@@ -237,6 +278,8 @@ impl WindowsWindowInner {
+         unsafe {
+             KillTimer(Some(handle), SIZE_MOVE_LOOP_TIMER_ID).log_err();
+         }
++        // NAVP patch: the user's resize is over.
++        self.state.borrow_mut().shape_drag = None;
+         None
+     }
+ 
+diff --git a/src/platform/windows/window.rs b/src/platform/windows/window.rs
+index ff5a2ef..418f920 100644
+--- a/src/platform/windows/window.rs
++++ b/src/platform/windows/window.rs
+@@ -34,6 +34,10 @@ pub struct WindowsWindowState {
+     pub origin: Point<Pixels>,
+     pub logical_size: Size<Pixels>,
+     pub min_size: Option<Size<Pixels>>,
++    /// NAVP patch: the shape kept while the user resizes the window, and
++    /// the resize going on.
++    pub shape: Option<ShapeConstraint>,
++    pub shape_drag: Option<ShapeDrag>,
+     pub fullscreen_restore_bounds: Bounds<Pixels>,
+     pub border_offset: WindowBorderOffset,
+     pub appearance: WindowAppearance,
+@@ -128,6 +132,8 @@ impl WindowsWindowState {
+             scale_factor,
+             restore_from_minimized,
+             min_size,
++            shape: None,
++            shape_drag: None,
+             callbacks,
+             input_handler,
+             pending_surrogate,
+@@ -779,6 +785,11 @@ impl PlatformWindow for WindowsWindow {
+         unsafe { ShowWindowAsync(self.0.hwnd, SW_MINIMIZE).ok().log_err() };
+     }
+ 
++    // NAVP patch: kept in `WM_SIZING`.
++    fn set_shape_constraint(&self, constraint: Option<ShapeConstraint>) {
++        self.state.borrow_mut().shape = constraint;
++    }
++
+     // MavPlayer patch.
+     fn set_visible(&self, visible: bool) {
+         let cmd = if visible { SW_SHOW } else { SW_HIDE };
+diff --git a/src/window.rs b/src/window.rs
+index 7def76c..e4f3cd6 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -4150,6 +4150,14 @@ impl Window {
+         self.platform_window.set_visible(visible);
+     }
+ 
++    /// NAVP patch: keeps the window to a shape while the user resizes it
++    /// (`ShapeConstraint`), or lets it be any shape again with `None`. It
++    /// applies to the user's resizing only (Wayland, X11, Windows, macOS),
++    /// not to `resize`, maximizing or full screen.
++    pub fn set_shape_constraint(&self, constraint: Option<crate::ShapeConstraint>) {
++        self.platform_window.set_shape_constraint(constraint);
++    }
++
+     /// MavPlayer patch: like `activate_window`, with an XDG activation token
+     /// from another client (a tray host passes one with a click). Wayland
+     /// compositors refuse to focus a window on a request of its own when
+-- 
+2.98.0
+

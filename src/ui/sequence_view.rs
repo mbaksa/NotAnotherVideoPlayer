@@ -1,0 +1,3422 @@
+//! Playing a multicam sequence (.otio): one camera at a time in the main
+//! player, switched at the current moment, with a timeline of every camera's
+//! recordings and the events marked on it. Times between recordings either
+//! pass in real time (an empty picture) or are skipped.
+use super::player::PlayerView;
+use super::theme::Theme;
+use super::widgets::tooltip;
+use crate::engine::{LoadOptions, MediaSource, Player, PlayerEvent};
+use crate::icons::Icon;
+use crate::sequence::{Camera, Clip, JOIN, Sequence};
+use crate::settings::StreamQuality;
+use futures::StreamExt;
+use gpui::{
+    AnyElement, Bounds, Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage,
+    ScrollWheelEvent, Window, canvas, div, fill, point, prelude::*, px, relative, rgb, size,
+};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// How long the grid's cameras wait for it to come back on.
+const PARKED_FOR: Duration = Duration::from_secs(60);
+const LABEL_W: f32 = 168.;
+const RULER_H: f32 = 18.;
+const MARKER_H: f32 = 10.;
+/// The program lane (the rough cut), under the markers.
+const PROGRAM_H: f32 = 14.;
+
+/// The cameras' colours on the program lane (by index, round).
+const CAMERA_COLORS: [u32; 9] =
+    [0xe0614f, 0x4f9de0, 0x5cbf6a, 0xe0b04f, 0xa66fe0, 0x4fd0c8, 0xe07fb8, 0x9aa64f, 0xc98a5a];
+
+pub(super) fn camera_color(index: usize) -> u32 {
+    CAMERA_COLORS[index % CAMERA_COLORS.len()]
+}
+
+/// The height above the cameras' rows: ruler, markers and, for sequences
+/// that can have one, the program.
+fn lanes_top(seq: &SequencePlayback) -> f32 {
+    RULER_H + MARKER_H + if seq.source.is_some() { PROGRAM_H } else { 0. }
+}
+/// A lane's height, by the user's choice (`Settings::sequence_lane_height`).
+pub(super) const LANE_MIN: f32 = 14.;
+pub(super) const LANE_MAX: f32 = 48.;
+/// The lanes take at most this much height; more of them scroll.
+const LANES_MAX_H: f32 = 216.;
+const BAR_H: f32 = 10.;
+const DAY: f64 = 86_400.;
+
+/// Where the sound comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AudioSource {
+    /// The camera on screen, from its own file.
+    FollowVideo,
+    /// One camera or recorder (an index into `cameras`), whatever is on screen.
+    Camera(usize),
+}
+
+/// One stream of clips played by one player: the pictures, or the sound.
+#[derive(Default)]
+struct Lane {
+    /// The track it plays from.
+    track: Option<usize>,
+    /// The clip loaded in its player.
+    loaded: Option<usize>,
+    /// The clip queued to follow without a gap.
+    armed: Option<usize>,
+    /// A position asked for whose clip is still opening or seeking.
+    pending: Option<(f64, Instant)>,
+    /// Its player shows pictures only (no sound), or plays sound only.
+    silent: bool,
+    blind: bool,
+    /// When its player was last asked to open a clip.
+    opened: Option<Instant>,
+    /// When its clip was last found where it was asked to be: its clock
+    /// settles a moment after that, so offsets aren't judged before.
+    settled: Option<Instant>,
+    /// A picture from where it was last sent (file time) has yet to come:
+    /// the one shown is from before.
+    awaiting: Option<(f64, Instant)>,
+    /// Plays a surveillance camera's smaller stream, where it has one.
+    low: bool,
+    /// Backward play started in its player then: its first pictures take
+    /// a stretch's decoding to come.
+    reverse_since: Option<Instant>,
+}
+
+impl Lane {
+    fn silent() -> Self {
+        Self { silent: true, ..Self::default() }
+    }
+
+    fn blind() -> Self {
+        Self { blind: true, ..Self::default() }
+    }
+
+    fn options(&self, start_at: Option<f64>, start_paused: bool) -> LoadOptions {
+        LoadOptions { start_at, start_paused, no_audio: self.silent, no_video: self.blind, ..Default::default() }
+    }
+
+    /// The file it plays for `clip`: the clip's, or its other stream.
+    fn file(&self, clip: &Clip) -> PathBuf {
+        crate::engine::audio_alignment::stream_variant(&clip.path, self.low).unwrap_or_else(|| clip.path.clone())
+    }
+
+    fn clip<'a>(&self, model: &'a Sequence) -> Option<&'a Clip> {
+        Some(&model.tracks[self.track?].clips[self.loaded?])
+    }
+
+    /// Whether its position is steady enough to correct.
+    fn steady(&self) -> bool {
+        self.pending.is_none() && self.settled.is_none_or(|s| s.elapsed() > Duration::from_millis(600))
+    }
+
+    /// The timeline position its player is at, once it settled.
+    fn position(&self, model: &Sequence, player: &Player) -> Option<f64> {
+        if self.pending.is_some() {
+            return None;
+        }
+        let clip = self.clip(model)?;
+        Some(clip.start + player.position() - clip.source_start)
+    }
+
+    fn plays(&self, player: &Player, clip: &Clip) -> bool {
+        let file = self.file(clip);
+        player.is_active()
+            && player.with_state(|s| s.source.as_ref().is_some_and(|src| *src == MediaSource::File(file)))
+    }
+
+    /// Plays its track from `t`, or stops if it has nothing there. Returns
+    /// whether a clip covers `t`.
+    fn go(&mut self, model: &Sequence, player: &mut Player, track: Option<usize>, t: f64, paused: bool) -> bool {
+        // A clip in its last moment counts as over, as for `stale`: going
+        // there again would be found over at once, and sent there again.
+        let index = track
+            .and_then(|track| model.clip_at(track, t).filter(|&i| t < model.tracks[track].clips[i].end() - CLIP_END));
+        self.armed = None;
+        player.set_next(None);
+        let Some((track, index)) = track.zip(index) else {
+            self.track = track;
+            self.loaded = None;
+            self.pending = None;
+            self.awaiting = None;
+            if player.is_active() {
+                player.stop();
+            }
+            return false;
+        };
+        let clip = &model.tracks[track].clips[index];
+        let at = clip.file_time(t);
+        // Never a late picture after a seek: it would skip ahead to catch up.
+        player.set_in_step(true);
+        self.awaiting = (!self.blind).then(|| (at, Instant::now()));
+        let same_file = self.plays(player, clip);
+        self.track = Some(track);
+        self.loaded = Some(index);
+        self.pending = Some((t, Instant::now()));
+        if same_file {
+            player.seek(at, false, true);
+            player.set_paused(paused);
+        } else {
+            player.load(MediaSource::File(self.file(clip)), self.options(Some(at), paused));
+            self.opened = Some(Instant::now());
+        }
+        true
+    }
+
+    /// A picture came from its player, `position` seconds into the file.
+    /// Returns whether it ended the wait.
+    fn saw(&mut self, position: f64) -> bool {
+        if let Some((at, since)) = self.awaiting
+            && position >= at - 0.6
+            && position <= at + since.elapsed().as_secs_f64() * 4.0 + 1.0
+        {
+            self.awaiting = None;
+            return true;
+        }
+        false
+    }
+
+    /// Whether its picture is still from before the last jump, once that
+    /// took longer than [`DIM_AFTER`] (until then the last picture just
+    /// stands still) and for at most a while (a file can fail to bring one).
+    fn waiting(&self) -> bool {
+        self.awaiting.is_some_and(|(_, since)| (DIM_AFTER..Duration::from_secs(15)).contains(&since.elapsed()))
+    }
+
+    fn settle(&mut self, model: &Sequence, player: &Player) {
+        let Some((t, since)) = self.pending else { return };
+        let settled = self.clip(model).is_some_and(|clip| {
+            let at = clip.start + player.position() - clip.source_start;
+            self.plays(player, clip)
+                // Until its first picture there comes, its player is still
+                // seeking, and only reports the target (a software-decoded
+                // 4K file takes most of a second): judged by that, it would
+                // be sought again, and start over.
+                && (self.blind || self.awaiting.is_none())
+                && player.duration() > 0.0
+                && at >= t - 0.5
+                && at <= t + since.elapsed().as_secs_f64() * player.speed() + 0.5
+        });
+        if settled || since.elapsed() > Duration::from_secs(3) {
+            self.pending = None;
+            self.settled = Some(Instant::now());
+        }
+    }
+
+    /// Whether the clip is over at timeline time `t` although its file goes
+    /// on (the timeline cut it short), or no clip plays where one should.
+    fn stale(&self, model: &Sequence, t: f64, track: Option<usize>) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        match self.clip(model) {
+            Some(clip) => self.track != track || t >= clip.end() - CLIP_END || t < clip.start - 0.5,
+            None => track.and_then(|track| model.clip_at(track, t)).is_some(),
+        }
+    }
+
+    /// A continuous recording split into files: queue the next one without a gap.
+    fn arm(&mut self, model: &Sequence, player: &mut Player) {
+        if self.armed.is_some() || self.pending.is_some() {
+            return;
+        }
+        let (Some(track), Some(index)) = (self.track, self.loaded) else { return };
+        let clip = &model.tracks[track].clips[index];
+        let file_end = player.duration();
+        if file_end <= 0.0 || clip.source_start + clip.duration < file_end - JOIN || file_end - player.position() > 30.0
+        {
+            return;
+        }
+        let Some(next) = model.tracks[track].clips.get(index + 1) else { return };
+        if (next.start - clip.end()).abs() < JOIN {
+            self.armed = Some(index + 1);
+            let options = self.options(Some(next.source_start).filter(|s| *s > 0.05), false);
+            player.set_next(Some((MediaSource::File(self.file(next)), options)));
+        }
+    }
+
+    fn advanced(&mut self, model: &Sequence, src: &MediaSource) {
+        if let (Some(track), Some(index)) = (self.track, self.armed.take())
+            && *src == MediaSource::File(self.file(&model.tracks[track].clips[index]))
+        {
+            self.loaded = Some(index);
+            self.pending = None;
+        }
+    }
+}
+
+/// One camera in backward play at timeline time `t` (see
+/// `sequence_reverse_tick`). Returns whether it has a clip there.
+fn reverse_lane(
+    lane: &mut Lane,
+    model: &Sequence,
+    player: &mut Player,
+    track: Option<usize>,
+    t: f64,
+    rate: f64,
+) -> bool {
+    let index = track.and_then(|track| model.clip_at(track, t));
+    let (Some(track), Some(index)) = (track, index) else {
+        if lane.loaded.is_some() {
+            if player.reversing() {
+                player.set_reverse(None);
+            }
+            lane.go(model, player, track, t, true);
+        }
+        return false;
+    };
+    let clip = &model.tracks[track].clips[index];
+    let at = clip.file_time(t);
+    if lane.track != Some(track) || lane.loaded != Some(index) || !lane.plays(player, clip) {
+        lane.reverse_since = None;
+        // Another clip: opened there, and started backward once it shows.
+        if player.reversing() {
+            player.set_reverse(None);
+        }
+        if lane.pending.is_none_or(|(p, _)| (p - t).abs() > 1.0) || !lane.plays(player, clip) {
+            lane.go(model, player, Some(track), t, true);
+        }
+        return true;
+    }
+    if player.seeking() {
+        return true;
+    }
+    lane.pending = None;
+    lane.awaiting = None;
+    // Off by more than this: brought back (each restart decodes a stretch
+    // before its first picture, so not for less, and not while it starts,
+    // unless far off).
+    // A camera behind (its decoding slower than the speed asks: software-
+    // decoded 4K) is let lag a while: bringing it back starts its decoding
+    // over, and puts it further behind.
+    let starting = lane.reverse_since.is_some_and(|s| s.elapsed() < Duration::from_secs(2));
+    let off = player.position() - at;
+    let tolerance = if starting {
+        3.0 * rate.max(1.0)
+    } else if off > 0.0 {
+        (0.5 * rate).max(2.0)
+    } else {
+        (0.2 * rate).max(0.4)
+    };
+    if off.abs() > tolerance {
+        if player.reversing() {
+            player.set_reverse(None);
+        }
+        lane.reverse_since = None;
+        player.seek(at, false, true);
+    } else {
+        if !player.reversing() {
+            lane.reverse_since = Some(Instant::now());
+        }
+        // Also a new speed.
+        player.set_reverse(Some(rate));
+    }
+    true
+}
+
+/// A camera of the grid other than the chosen one, in a silent player of its own.
+struct Tile {
+    camera: usize,
+    player: Player,
+    lane: Lane,
+    frame: Option<Arc<RenderImage>>,
+    size: (u32, u32),
+    pad: u32,
+    backdrop: Option<crate::engine::types::Backdrop>,
+    /// Pictures taken from its player (the frame rate meter).
+    frames_taken: u64,
+    /// Whether `frame` was drawn (only drawn frames have a texture to free).
+    painted: bool,
+    corrected: Instant,
+    /// It stands still for a moment, from then (see `sequence_tick`).
+    wait: Option<Instant>,
+}
+
+/// Wakes the view for the sequence's own players.
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A clip this close to its end is over (its last picture is showing).
+const CLIP_END: f64 = 0.04;
+/// A picture waited for after a jump is dimmed, with "Seeking…", only once
+/// the wait is this long: shorter ones just hold the last picture, which
+/// distracts less.
+const DIM_AFTER: Duration = Duration::from_millis(200);
+/// The longest a jump waits for the cameras' pictures (see `hold`).
+const HOLD_MAX: Duration = Duration::from_secs(3);
+
+/// The furthest a grid camera behind is brought in by its speed; beyond, it is sought.
+const NUDGE_MAX: f64 = 0.6;
+/// The furthest a picture ahead waits for the timeline; beyond, it is sought.
+const AHEAD_MAX: f64 = 2.0;
+
+/// A picture less ahead than this isn't held: it starts again a frame later
+/// anyway.
+const HOLD_FROM: f64 = 0.055;
+
+/// How long a picture `ahead` of the timeline stands still: a frame less,
+/// as it starts again a frame later.
+fn hold_for(ahead: f64, speed: f64) -> Duration {
+    Duration::from_secs_f64(((ahead - 0.04) / speed.max(0.25)).max(0.0))
+}
+
+/// The most cameras shown at once.
+const GRID_MAX: usize = 9;
+
+pub(super) struct SequencePlayback {
+    pub model: Arc<Sequence>,
+    pub cameras: Vec<Camera>,
+    /// The camera chosen, an index into `cameras`.
+    pub active: usize,
+    /// The camera on screen: the chosen one, or while it isn't recording,
+    /// the first one that is.
+    shown: Option<usize>,
+    pub audio: AudioSource,
+    /// What its settings are kept under (`open_sequence_model`).
+    pub key: String,
+    /// The timeline file it came from, if any.
+    pub source: Option<PathBuf>,
+    /// Markers from a file NAVP doesn't write (shown, never changed); the
+    /// user's own markers of it live in `crate::markers`. Empty when the
+    /// file is NAVP's and holds them all.
+    fixed_markers: Vec<crate::sequence::Marker>,
+    /// The rough cut (`program.rs`).
+    pub program: super::program::Program,
+    /// Plays the sound when it doesn't come from the camera on screen.
+    audio_player: Option<Player>,
+    video: Lane,
+    sound: Lane,
+    /// The timeline position when no lane plays, and the last one seen when one does.
+    clock: Clock,
+    last_correction: Instant,
+    /// When the timeline last jumped: a sound opened by the jump is the
+    /// clock from then on, and never moved to the pictures.
+    jumped: Instant,
+    /// How far ahead of the sound the picture is sent when brought back in
+    /// step: a seek lands behind by the time its player takes to start
+    /// again (learnt from the offsets left after corrections).
+    picture_lead: f64,
+    /// How far ahead of the sound a picture is opened, for the time opening
+    /// takes while the sound plays on (learnt from the offsets seen).
+    lead: f64,
+    pub skip_gaps: bool,
+    /// The part of the timeline shown, in timeline seconds.
+    view: (f64, f64),
+    /// When the view was last moved by hand; it follows the playhead otherwise.
+    panned: Option<Instant>,
+    lanes: Rc<Cell<Bounds<Pixels>>>,
+    /// The time under the pointer while the timeline is pressed.
+    scrub: Option<f64>,
+    /// Dragging the scroll bar's thumb: where the press was (x) and the view's start then.
+    bar_drag: Option<BarDrag>,
+    /// The event under the pointer, and where it is across the timeline.
+    hover_marker: Option<(usize, f32)>,
+    /// The pointer over the lanes: x from their left edge.
+    hover_x: Option<f32>,
+    /// And y from their top (which row it is over).
+    hover_y: f32,
+    /// How far the lanes are scrolled down (when they don't all fit).
+    lane_scroll: f32,
+    /// A jump while playing: everything waits, paused, from then until each
+    /// camera shows its picture there, and then starts at once. Otherwise the
+    /// timeline runs on while a slow file (software 4K) opens, and its
+    /// camera skips ahead to catch up when its first pictures come.
+    hold: Option<Instant>,
+    /// Playing backward: the cameras play backward in their own players,
+    /// and the timeline time is the clock's (see `sequence_reverse_tick`).
+    backward: bool,
+    /// The picture stands still for a moment (see `sequence_tick`).
+    picture_wait: Option<Instant>,
+    thumbs: Thumbs,
+    /// Every camera at once.
+    pub grid: bool,
+    /// In the grid, the chosen camera large and the others small.
+    pub focus: bool,
+    tiles: Vec<Tile>,
+    /// The grid's cameras while it is off: paused, with their pictures, so
+    /// turning it back on shows them at once (dropped after [`PARKED_FOR`]).
+    parked: Vec<(Tile, Instant)>,
+    wake: Option<Wake>,
+    /// The streams playing (surveillance cameras with two).
+    quality: crate::settings::StreamQuality,
+    /// Whether any recording has a second stream to choose.
+    pub two_streams: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Clock {
+    at: f64,
+    since: Instant,
+    paused: bool,
+    speed: f64,
+}
+
+impl Clock {
+    fn position(&self) -> f64 {
+        if self.paused { self.at } else { self.at + self.since.elapsed().as_secs_f64() * self.speed }
+    }
+
+    fn set(&mut self, at: f64) {
+        self.at = at;
+        self.since = Instant::now();
+    }
+}
+
+impl SequencePlayback {
+    fn new(model: Sequence, skip_gaps: bool) -> Self {
+        let cameras = model.cameras();
+        let active = cameras.iter().position(|c| c.video.is_some()).unwrap_or(0);
+        let audio = model.reference_camera(&cameras).map_or(AudioSource::FollowVideo, AudioSource::Camera);
+        let mut playback = Self {
+            model: Arc::new(model),
+            cameras,
+            active,
+            shown: None,
+            audio,
+            key: String::new(),
+            source: None,
+            fixed_markers: Vec::new(),
+            program: Default::default(),
+            audio_player: None,
+            video: Lane::default(),
+            sound: Lane::blind(),
+            clock: Clock { at: 0.0, since: Instant::now(), paused: false, speed: 1.0 },
+            last_correction: Instant::now(),
+            jumped: Instant::now(),
+            picture_wait: None,
+            picture_lead: 0.0,
+            lead: 0.0,
+            skip_gaps,
+            view: (0.0, 1.0),
+            panned: None,
+            lanes: Rc::new(Cell::new(Bounds::default())),
+            scrub: None,
+            bar_drag: None,
+            hover_marker: None,
+            hover_x: None,
+            hover_y: 0.0,
+            lane_scroll: 0.0,
+            hold: None,
+            backward: false,
+            thumbs: Thumbs::default(),
+            grid: false,
+            focus: false,
+            tiles: Vec::new(),
+            parked: Vec::new(),
+            wake: None,
+            quality: Default::default(),
+            two_streams: false,
+        };
+        playback.two_streams =
+            playback.model.tracks.iter().filter(|t| t.video).flat_map(|t| t.clips.first()).any(|c| {
+                crate::engine::audio_alignment::stream_variant(&c.path, true)
+                    .or_else(|| crate::engine::audio_alignment::stream_variant(&c.path, false))
+                    .is_some()
+            });
+        playback.view = playback.fit_all();
+        playback
+    }
+
+    /// Plays the streams `quality` asks for from the next jump on.
+    fn set_quality(&mut self, quality: StreamQuality) {
+        self.quality = quality;
+        self.video.low = quality == StreamQuality::Low;
+        for tile in &mut self.tiles {
+            tile.lane.low = quality != StreamQuality::High;
+        }
+    }
+
+    fn camera_track(camera: &Camera) -> Option<usize> {
+        camera.video.or(camera.audio)
+    }
+
+    /// The cameras in the grid, in order: those with pictures.
+    fn grid_cameras(&self) -> Vec<usize> {
+        self.cameras.iter().enumerate().filter(|(_, c)| c.video.is_some()).map(|(i, _)| i).take(GRID_MAX).collect()
+    }
+
+    /// The camera to show at `t`: the chosen one if it records then,
+    /// otherwise the first that does, otherwise the chosen one. In the grid,
+    /// the main player keeps the camera it has: every camera has a cell and
+    /// a player of its own, and choosing one moves no picture.
+    fn camera_at(&self, t: f64) -> usize {
+        if self.grid {
+            return self.shown.unwrap_or(self.active);
+        }
+        let records = |c: &Camera| Self::camera_track(c).and_then(|track| self.model.clip_at(track, t)).is_some();
+        if self.cameras.get(self.active).is_some_and(records) {
+            return self.active;
+        }
+        self.cameras.iter().position(|c| c.video.is_some() && records(c)).unwrap_or(self.active)
+    }
+
+    /// The track the sound plays from, when it needs a player of its own:
+    /// not while its camera is in the main player, which has it. In the
+    /// grid, the sound following the picture is the chosen camera's.
+    fn sound_track(&self) -> Option<usize> {
+        let source = match self.audio {
+            AudioSource::Camera(i) => i,
+            AudioSource::FollowVideo if self.grid => self.active,
+            AudioSource::FollowVideo => return None,
+        };
+        if self.shown == Some(source) {
+            return None;
+        }
+        self.cameras.get(source).and_then(|c| c.audio.or(c.video))
+    }
+
+    /// Whether the sound may need a player of its own.
+    fn separate_sound(&self) -> bool {
+        self.audio != AudioSource::FollowVideo || self.grid
+    }
+
+    /// Tracks whose recordings keep the sequence going: every camera's, and the sound's.
+    fn playing_tracks(&self) -> Vec<usize> {
+        let mut tracks: Vec<usize> = self.cameras.iter().filter_map(|c| c.video).collect();
+        if tracks.is_empty() {
+            tracks.extend(self.cameras.iter().filter_map(Self::camera_track));
+        }
+        tracks.extend(self.sound_track());
+        tracks
+    }
+
+    /// The range the timeline can show: whole days for a dated sequence, so
+    /// a recording at 9:45 sits at 9:45 with the empty morning before it.
+    fn bounds(&self) -> (f64, f64) {
+        let end = self.model.duration().max(1.0);
+        match self.model.wall_clock {
+            Some(w) => {
+                let midnight = -((w as f64).rem_euclid(DAY));
+                let last = midnight + ((end - midnight) / DAY).ceil().max(1.0) * DAY;
+                (midnight, last)
+            }
+            None => (0.0, end),
+        }
+    }
+
+    /// Where the first recording starts.
+    fn start(&self) -> f64 {
+        let start = self.model.tracks.iter().flat_map(|t| t.clips.first()).map(|c| c.start).fold(f64::MAX, f64::min);
+        if start == f64::MAX { 0.0 } else { start }
+    }
+
+    fn fit_all(&self) -> (f64, f64) {
+        let start = self.start();
+        let end = self.model.duration().max(start + 10.0);
+        let margin = (end - start) * 0.02;
+        self.clamp_view((start - margin, end + margin))
+    }
+
+    fn fit_day(&self, t: f64) -> (f64, f64) {
+        let (lo, _) = self.bounds();
+        let day = lo + ((t - lo) / DAY).floor() * DAY;
+        self.clamp_view((day, day + DAY))
+    }
+
+    fn clamp_view(&self, (a, b): (f64, f64)) -> (f64, f64) {
+        let (lo, hi) = self.bounds();
+        let span = (b - a).clamp(5.0, hi - lo);
+        let a = a.clamp(lo, hi - span);
+        (a, a + span)
+    }
+
+    /// The camera whose sound plays: the one picked, or following the
+    /// picture, the one shown (in the grid, the chosen one).
+    fn heard(&self) -> Option<usize> {
+        match self.audio {
+            AudioSource::Camera(i) => Some(i),
+            AudioSource::FollowVideo if self.grid => Some(self.active),
+            AudioSource::FollowVideo => self.shown,
+        }
+    }
+
+    /// The timeline position: the sound's player leads, then the picture's,
+    /// then a clip still opening, then the clock.
+    fn position(&self, video: &Player) -> f64 {
+        if self.backward {
+            return self.clock.position();
+        }
+        // A sound just opened is the one to be brought in step, not the
+        // pictures: they lead until it is steady.
+        let audio = self.audio_player.as_ref().filter(|_| self.sound.steady() || self.video.loaded.is_none());
+        audio
+            .and_then(|player| self.sound.position(&self.model, player))
+            .or_else(|| self.video.position(&self.model, video))
+            .or_else(|| self.sound.pending.or(self.video.pending).map(|(t, _)| t))
+            .unwrap_or_else(|| self.clock.position())
+    }
+}
+
+/// A Resolve clip colour as NAVP writes its name.
+pub(super) fn clip_color(name: &str) -> Option<u32> {
+    Some(match name {
+        "Orange" => 0xe8803a,
+        "Apricot" => 0xf4a95a,
+        "Yellow" => 0xe2c13a,
+        "Lime" => 0x9ccc3c,
+        "Olive" => 0x6f8f2f,
+        "Green" => 0x3fa34d,
+        "Teal" => 0x2fa39a,
+        "Navy" => 0x2f4f8f,
+        "Blue" => 0x3d7fd6,
+        "Purple" => 0x8a4fd0,
+        "Violet" => 0xb05cd6,
+        "Pink" => 0xe05c9e,
+        "Tan" => 0xc8a27a,
+        "Beige" => 0xd8c8a8,
+        "Brown" => 0x8b5a2b,
+        "Chocolate" => 0x7a4a2a,
+        "Red" => 0xe04848,
+        "Cyan" => 0x3cc8d8,
+        "Magenta" => 0xd84cc8,
+        "White" => 0xe8e8e8,
+        "Black" => 0x303030,
+        _ => return None,
+    })
+}
+
+/// What a marker colour means, for its tooltip (NAVP's surveillance export).
+fn marker_meaning(color: &str) -> &'static str {
+    match color {
+        "Red" => "a person",
+        "Blue" => "a vehicle",
+        "Green" => "an animal",
+        "Yellow" => "motion",
+        _ => "an event",
+    }
+}
+
+/// Ruler steps, in seconds, from a second to a day.
+const STEPS: &[f64] =
+    &[1., 2., 5., 10., 15., 30., 60., 120., 300., 600., 900., 1800., 3600., 7200., 10800., 21600., 43200., 86400.];
+
+impl PlayerView {
+    /// Starts playing the sequence in `path` (a playlist item). Returns
+    /// false if it could not be read, after saying why.
+    pub(super) fn open_sequence(&mut self, path: &Path, paused: bool, cx: &mut Context<Self>) -> bool {
+        let model = match Sequence::load(path) {
+            Ok(model) => model,
+            Err(err) => {
+                self.close_sequence();
+                self.player.stop();
+                self.osd(format!("⚠ Could not read the sequence · {err:#}"), cx);
+                return false;
+            }
+        };
+        self.open_sequence_model(model, path.display().to_string(), Some(path), paused, cx)
+    }
+
+    /// Plays a sequence made here (a surveillance camera's file on its own).
+    /// `key`: what the sequence's own settings are kept under (its file).
+    pub(super) fn open_sequence_model(
+        &mut self,
+        model: Sequence,
+        key: String,
+        source: Option<&Path>,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // The user's markers: in the file if NAVP made it, else beside in NAVP's store.
+        let mut model = model;
+        let writable = model.navp_made && source.is_some();
+        let fixed_markers = if writable { Vec::new() } else { model.markers.clone() };
+        if !writable {
+            model.markers.extend(self.marker_store.get(Path::new(&key)).iter().cloned());
+            model.markers.sort_by(|a, b| a.start.total_cmp(&b.start));
+        }
+        if model.tracks.iter().all(|t| t.clips.is_empty()) {
+            self.close_sequence();
+            self.player.stop();
+            self.osd("⚠ The sequence has no clips", cx);
+            return false;
+        }
+        self.close_sequence();
+        // Which camera each file plays as, for the cameras' settings.
+        let mut files = std::collections::HashMap::new();
+        for camera in model.cameras() {
+            for track in [camera.video, camera.audio].into_iter().flatten() {
+                for clip in &model.tracks[track].clips {
+                    // A file in a later track too (an applause track) stays its camera's.
+                    files
+                        .entry(clip.path.clone())
+                        .or_insert_with(|| crate::media_overrides::camera_key(&key, &camera.name));
+                }
+            }
+        }
+        self.media_overrides.write().set_sequence(files);
+        let mut playback = SequencePlayback::new(model, self.settings.sequence_skip_gaps);
+        playback.key = key;
+        playback.source = source.map(Path::to_path_buf);
+        playback.program.cuts = super::program::load(&playback.model.program, &playback.cameras);
+        playback.fixed_markers = fixed_markers;
+        let colors_to_write = writable;
+        if !self.settings.sequence_audio_from_reference {
+            playback.audio = AudioSource::FollowVideo;
+        }
+        playback.clock.paused = paused;
+        playback.grid = self.settings.sequence_grid && playback.grid_cameras().len() > 1;
+        playback.focus = self.settings.sequence_grid_focus;
+        let first = playback.start();
+        self.sequence = Some(playback);
+        self.sequence_set_audio_player(cx);
+        if let Some(seq) = self.sequence.as_mut() {
+            seq.shown = Some(seq.camera_at(first));
+        }
+        self.sequence_set_tiles(first, cx);
+        self.sequence_seek(first, cx);
+        if colors_to_write {
+            self.sequence_colors_changed(cx);
+        }
+        true
+    }
+
+    pub(super) fn close_sequence(&mut self) {
+        if let Some(seq) = self.sequence.take() {
+            for tile in seq.tiles.into_iter().chain(seq.parked.into_iter().map(|(tile, _)| tile)) {
+                if let Some(old) = tile.frame
+                    && tile.painted
+                {
+                    self.retired.push_back((old.id, super::player::RETIRE_AFTER));
+                }
+            }
+            self.player.set_next(None);
+            self.player.set_hushed(false);
+            self.player.set_in_step(false);
+            self.media_overrides.write().set_sequence(Default::default());
+        }
+    }
+
+    /// Makes or drops the second player as the sound's source asks.
+    fn sequence_set_audio_player(&mut self, cx: &mut Context<Self>) {
+        let config = self.engine_config();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let separate = seq.separate_sound();
+        if !separate {
+            self.player.set_hushed(false);
+            seq.audio_player = None;
+            seq.sound = Lane::blind();
+            return;
+        }
+        if seq.audio_player.is_some() {
+            return;
+        }
+        let wake = Self::sequence_wake(seq, cx);
+        seq.audio_player = Some(Player::new(config, move || wake()));
+    }
+
+    /// The wake-up shared by the sequence's own players (sound and grid).
+    fn sequence_wake(seq: &mut SequencePlayback, cx: &mut Context<Self>) -> Wake {
+        if let Some(wake) = &seq.wake {
+            return wake.clone();
+        }
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        let pending = Arc::new(AtomicBool::new(false));
+        let flag = pending.clone();
+        let wake: Wake = Arc::new(move || {
+            if !flag.swap(true, Ordering::AcqRel) {
+                let _ = tx.unbounded_send(());
+            }
+        });
+        seq.wake = Some(wake.clone());
+        cx.spawn(async move |this, cx| {
+            while rx.next().await.is_some() {
+                pending.store(false, Ordering::Release);
+                if this.update(cx, |view, cx| view.on_sequence_audio_wake(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        wake
+    }
+
+    /// Makes, reuses or drops the grid's players so every camera but the
+    /// chosen one has one, and starts them at `t`.
+    /// Redraws once [`DIM_AFTER`] has passed, for pictures still waited for
+    /// then to dim (no frame or tick would come in time otherwise).
+    fn sequence_dim_later(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DIM_AFTER + Duration::from_millis(10)).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.sequence
+                    .as_ref()
+                    .is_some_and(|seq| seq.video.waiting() || seq.tiles.iter().any(|tile| tile.lane.waiting()))
+                {
+                    v.picture.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn sequence_set_tiles(&mut self, t: f64, cx: &mut Context<Self>) {
+        self.sequence_dim_later(cx);
+        let config = self.engine_config();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let wanted: Vec<usize> = if seq.grid {
+            seq.grid_cameras().into_iter().filter(|c| Some(*c) != seq.shown).collect()
+        } else {
+            Vec::new()
+        };
+        let mut spare: Vec<Tile> = Vec::new();
+        let mut kept: Vec<Tile> = Vec::new();
+        for tile in seq.tiles.drain(..) {
+            if wanted.contains(&tile.camera) { kept.push(tile) } else { spare.push(tile) }
+        }
+        let model = seq.model.clone();
+        let paused = seq.clock.paused;
+        if wanted.is_empty() {
+            // The grid goes off: its cameras wait, with their pictures.
+            for mut tile in spare.drain(..) {
+                tile.player.set_paused(true);
+                seq.parked.push((tile, Instant::now()));
+            }
+        } else {
+            for (mut tile, _) in std::mem::take(&mut seq.parked) {
+                if !wanted.contains(&tile.camera) || kept.iter().any(|k| k.camera == tile.camera) {
+                    spare.push(tile);
+                    continue;
+                }
+                let track = seq.cameras[tile.camera].video;
+                // The sequence stood still: as it was (also a little off, as
+                // the grid showed it); while it plays, only if still in step.
+                let here = tile.lane.track == track
+                    && track.and_then(|track| model.clip_at(track, t)) == tile.lane.loaded
+                    && tile.lane.position(&model, &tile.player).is_some_and(|p| paused || (p - t).abs() < 0.5);
+                if here {
+                    tile.player.set_paused(paused);
+                } else {
+                    tile.lane.go(&model, &mut tile.player, track, t, paused);
+                }
+                kept.push(tile);
+            }
+        }
+        for camera in wanted {
+            if kept.iter().any(|tile| tile.camera == camera) {
+                continue;
+            }
+            let mut tile = match spare.pop() {
+                Some(mut tile) => {
+                    if let Some(old) = tile.frame.take()
+                        && tile.painted
+                    {
+                        self.retired.push_back((old.id, super::player::RETIRE_AFTER));
+                    }
+                    tile.camera = camera;
+                    tile.lane = Lane { low: seq.quality != StreamQuality::High, ..Lane::silent() };
+                    tile
+                }
+                None => {
+                    let wake = Self::sequence_wake(seq, cx);
+                    let player = Player::new(config.clone(), move || wake());
+                    Tile {
+                        camera,
+                        player,
+                        lane: Lane { low: seq.quality != StreamQuality::High, ..Lane::silent() },
+                        frame: None,
+                        size: (0, 0),
+                        pad: 0,
+                        backdrop: None,
+                        frames_taken: 0,
+                        painted: false,
+                        corrected: Instant::now(),
+                        wait: None,
+                    }
+                }
+            };
+            let track = seq.cameras[camera].video;
+            tile.lane.go(&model, &mut tile.player, track, t, paused);
+            kept.push(tile);
+        }
+        for tile in spare {
+            if let Some(old) = tile.frame
+                && tile.painted
+            {
+                self.retired.push_back((old.id, super::player::RETIRE_AFTER));
+            }
+        }
+        seq.tiles = kept;
+    }
+
+    /// Shows every camera at once, or only the chosen one.
+    /// W: the grid off with the camera under the pointer shown (as for
+    /// the focus key), or back on.
+    pub(super) fn sequence_grid_key(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let hovered = if window.is_window_hovered() {
+            self.sequence_camera_under(window.mouse_position(), window.is_fullscreen())
+        } else {
+            None
+        };
+        if let Some(camera) = hovered
+            && self.sequence.as_ref().is_some_and(|s| s.grid && s.active != camera)
+        {
+            self.sequence_set_camera(camera, cx);
+        }
+        self.sequence_toggle_grid(cx);
+    }
+
+    pub(super) fn sequence_toggle_grid(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if !seq.grid && seq.grid_cameras().len() < 2 {
+            return self.osd("The sequence has only one camera", cx);
+        }
+        seq.grid = !seq.grid;
+        self.settings.sequence_grid = seq.grid;
+        let grid = seq.grid;
+        self.sequence_set_audio_player(cx);
+        self.sequence_switch_picture(t, cx);
+        self.osd(if grid { "All cameras" } else { "One camera" }, cx);
+    }
+
+    /// A picture came from the main player, `position` seconds into its file.
+    /// Returns whether the chrome must change ("Seeking…" goes).
+    pub(super) fn sequence_saw_frame(&mut self, position: f64) -> bool {
+        let arrived = self.sequence.as_mut().is_some_and(|seq| seq.video.saw(position));
+        if arrived {
+            self.sequence_release_hold();
+        }
+        arrived
+    }
+
+    /// Starts playing after a jump (see `hold`) once every camera shows its
+    /// picture there, or after [`HOLD_MAX`] (a file that brings none).
+    fn sequence_release_hold(&mut self) {
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let Some(since) = seq.hold else { return };
+        let ready = |lane: &Lane| lane.loaded.is_none() || lane.awaiting.is_none();
+        if since.elapsed() < HOLD_MAX && !(ready(&seq.video) && seq.tiles.iter().all(|tile| ready(&tile.lane))) {
+            return;
+        }
+        log::debug!("sequence: pictures ready {:.0} ms after the jump", since.elapsed().as_secs_f64() * 1000.0);
+        self.sequence_set_paused(false);
+    }
+
+    /// Whether the single picture shown is from before a jump still under way.
+    pub(super) fn sequence_picture_waiting(&self) -> bool {
+        self.sequence_dims_waits()
+            && self.sequence.as_ref().is_some_and(|s| !s.grid && s.video.loaded.is_some() && s.video.waiting())
+    }
+
+    /// The camera the frame rate meter measures when the main player shows
+    /// nothing (the grid's chosen camera not recording): the first one in
+    /// the grid with a picture. Its player, pictures taken, and camera.
+    pub(super) fn sequence_measured(&self) -> Option<(&Player, u64, usize)> {
+        let seq = self.sequence.as_ref()?;
+        if seq.video.loaded.is_some() {
+            return None;
+        }
+        seq.tiles
+            .iter()
+            .find(|t| t.lane.loaded.is_some() && t.frame.is_some())
+            .map(|t| (&t.player, t.frames_taken, t.camera))
+    }
+
+    /// Whether a camera waiting for its picture is shown dimmed, with
+    /// "Seeking…": not in backward play, which is one seek after another
+    /// (a slow camera, such as software-decoded 4K, would flicker with it);
+    /// it holds its last picture.
+    pub(super) fn sequence_dims_waits(&self) -> bool {
+        self.shown_speed() >= 0.0
+    }
+
+    /// The grid for the picture view, or `None` for a single picture.
+    pub(super) fn sequence_grid_paint(&self) -> Option<super::picture::Grid> {
+        let seq = self.sequence.as_ref().filter(|s| s.grid)?;
+        let cameras = seq.grid_cameras();
+        let cell = |camera: usize| cameras.iter().position(|c| *c == camera);
+        let dims = self.sequence_dims_waits();
+        let mut tiles = Vec::new();
+        if let (Some(frame), Some(i)) = (self.frame.clone(), seq.shown.and_then(cell))
+            && seq.video.loaded.is_some()
+        {
+            tiles.push(super::picture::GridTile {
+                cell: i,
+                dimmed: dims && seq.video.waiting(),
+                frame,
+                size: self.frame_size,
+                pad: self.frame_pad,
+                backdrop: self.frame_backdrop,
+            });
+        }
+        for tile in &seq.tiles {
+            if let (Some(frame), Some(i)) = (tile.frame.clone(), cell(tile.camera))
+                && tile.lane.loaded.is_some()
+            {
+                tiles.push(super::picture::GridTile {
+                    cell: i,
+                    dimmed: dims && tile.lane.waiting(),
+                    frame,
+                    size: tile.size,
+                    pad: tile.pad,
+                    backdrop: tile.backdrop,
+                });
+            }
+        }
+        let focus = seq.focus.then(|| cell(seq.active)).flatten();
+        Some(super::picture::Grid {
+            cells: cameras.len(),
+            tiles,
+            highlight: cell(seq.active),
+            focus,
+            inset: Default::default(),
+        })
+    }
+
+    /// How much of the picture's bottom the fullscreen controls cover now
+    /// (the timeline and the control bar), for the grid's small cells.
+    pub(super) fn sequence_grid_inset(&self, fullscreen: bool) -> super::picture::Corner {
+        let layout =
+            if fullscreen { self.settings.sequence_small_grid_fullscreen } else { self.settings.sequence_small_grid };
+        let Some(seq) = self.sequence.as_ref() else { return super::picture::Corner { inset: 0.0, layout } };
+        let inset = if !fullscreen || !self.controls_visible() || self.settings.fullscreen_controls_beside {
+            0.0
+        } else {
+            self.sequence_overlay_h(seq)
+        };
+        super::picture::Corner { inset, layout }
+    }
+
+    /// The lanes' height, as the user set it.
+    pub(super) fn sequence_lane_h(&self) -> f32 {
+        (self.settings.sequence_lane_height as f32).clamp(LANE_MIN, LANE_MAX)
+    }
+
+    /// The height the lanes take on screen (at most [`LANES_MAX_H`], and
+    /// never less than one lane).
+    fn sequence_rows_h(seq: &SequencePlayback, lane: f32) -> f32 {
+        (seq.cameras.len().max(1) as f32 * lane).min(LANES_MAX_H.max(lane))
+    }
+
+    /// The most the lanes scroll.
+    fn sequence_scroll_max(seq: &SequencePlayback, lane: f32) -> f32 {
+        (seq.cameras.len() as f32 * lane - Self::sequence_rows_h(seq, lane)).max(0.)
+    }
+
+    /// The fullscreen controls' height with the sequence's timeline.
+    fn sequence_overlay_h(&self, seq: &SequencePlayback) -> f32 {
+        let rows_h = Self::sequence_rows_h(seq, self.sequence_lane_h());
+        let seek_bar = if self.seek_bar_hidden() { 0. } else { BAR_H + 4. };
+        super::render::FULLSCREEN_CONTROL_BAR_H + 28. + lanes_top(seq) + rows_h + seek_bar
+    }
+
+    /// Whether the seek bar gives way to a sequence's timeline.
+    pub(super) fn seek_bar_hidden(&self) -> bool {
+        self.sequence.is_some() && self.settings.hide_seek_bar_with_timeline
+    }
+
+    /// How much of the bottom the fullscreen controls cover while they show.
+    pub(super) fn fullscreen_overlay_h(&self) -> f32 {
+        if let Some(seq) = self.sequence.as_ref() {
+            return self.sequence_overlay_h(seq);
+        }
+        super::render::FULLSCREEN_CONTROL_BAR_H
+            + if self.player.with_state(|st| self.thumbnails.has_previews(st, &self.settings, true)) {
+                self.settings.visualization_height(true) as f32 + 2.
+            } else {
+                0.
+            }
+    }
+
+    /// The grid's large cell, if the chosen camera is shown large.
+    pub(super) fn sequence_grid_focus(&self) -> Option<usize> {
+        let seq = self.sequence.as_ref().filter(|s| s.grid && s.focus)?;
+        seq.grid_cameras().iter().position(|c| *c == seq.active)
+    }
+
+    /// The chosen camera large, the others small in a corner (or back to equal cells).
+    /// The grid camera under the pointer (window coordinates), if any; a
+    /// small cell before the large one beneath it.
+    pub(super) fn sequence_camera_under(&self, at: gpui::Point<Pixels>, fullscreen: bool) -> Option<usize> {
+        let seq = self.sequence.as_ref().filter(|s| s.grid)?;
+        let cameras = seq.grid_cameras();
+        let area = self.video_bounds.get();
+        let focus = self.sequence_grid_focus();
+        let inset = self.sequence_grid_inset(fullscreen);
+        let mut cells: Vec<usize> = (0..cameras.len()).collect();
+        cells.sort_by_key(|i| Some(*i) == focus);
+        cells
+            .into_iter()
+            .find(|&i| super::picture::grid_cell(area, cameras.len(), focus, inset, i).contains(&at))
+            .map(|i| cameras[i])
+    }
+
+    /// The key for one camera large: the camera under the pointer, or the
+    /// chosen one when the pointer is elsewhere (or outside the window).
+    /// Pressed again over the large picture or elsewhere, all cameras alike;
+    /// over a small one, that one large instead.
+    pub(super) fn sequence_focus_key(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let hovered = if window.is_window_hovered() {
+            self.sequence_camera_under(window.mouse_position(), window.is_fullscreen())
+        } else {
+            None
+        };
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let large = seq.grid && seq.focus;
+        match hovered {
+            Some(camera) if camera != seq.active || !large => {
+                self.sequence_set_camera(camera, cx);
+                if !large {
+                    self.sequence_toggle_focus(cx);
+                }
+            }
+            _ => self.sequence_toggle_focus(cx),
+        }
+    }
+
+    pub(super) fn sequence_toggle_focus(&mut self, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if seq.cameras.get(seq.active).is_none_or(|c| c.video.is_none()) {
+            return self.osd("The chosen track has no pictures", cx);
+        }
+        seq.focus = !(seq.grid && seq.focus);
+        self.settings.sequence_grid_focus = seq.focus;
+        let focus = seq.focus;
+        if !seq.grid {
+            return self.sequence_toggle_grid(cx);
+        }
+        self.osd(if focus { "Chosen camera large" } else { "All cameras alike" }, cx);
+        cx.notify();
+    }
+
+    /// The grid's cells for the chrome: camera index, name, whether it records now,
+    /// and the size setter of the player drawing it.
+    #[allow(clippy::type_complexity)]
+    /// The camera heard now, for the grid's labels.
+    /// The player of the chosen camera (its tile's in the grid), for what
+    /// shows information about "what plays" (Media Information).
+    pub(super) fn sequence_chosen_player(&self) -> &Player {
+        self.sequence_chosen().1
+    }
+
+    /// The camera `sequence_chosen_player` plays: the chosen one, or the
+    /// one on screen while the chosen one has no player (nothing recorded).
+    fn sequence_chosen(&self) -> (Option<usize>, &Player) {
+        let Some(seq) = self.sequence.as_ref() else { return (None, &self.player) };
+        if seq.shown != Some(seq.active)
+            && let Some(tile) = seq.tiles.iter().find(|tile| tile.camera == seq.active)
+        {
+            return (Some(seq.active), &tile.player);
+        }
+        (seq.shown.or(Some(seq.active)), &self.player)
+    }
+
+    /// The name of the camera `sequence_chosen_player` plays.
+    pub(super) fn sequence_chosen_name(&self) -> Option<String> {
+        let seq = self.sequence.as_ref()?;
+        let camera = self.sequence_chosen().0?;
+        Some(format!("{} · {}", camera + 1, seq.cameras.get(camera)?.name))
+    }
+
+    pub(super) fn sequence_heard_camera(&self) -> Option<usize> {
+        self.sequence.as_ref()?.heard()
+    }
+
+    pub(super) fn sequence_grid_cells(&self) -> Option<Vec<GridCell>> {
+        let seq = self.sequence.as_ref().filter(|s| s.grid)?;
+        let t = seq.position(&self.player);
+        let dims = self.sequence_dims_waits();
+        Some(
+            seq.grid_cameras()
+                .into_iter()
+                .map(|camera| {
+                    let records = seq.cameras[camera].video.and_then(|track| seq.model.clip_at(track, t)).is_some();
+                    let waiting = if !dims {
+                        false
+                    } else if seq.shown == Some(camera) && seq.video.loaded.is_some() {
+                        seq.video.waiting()
+                    } else {
+                        seq.tiles
+                            .iter()
+                            .any(|tile| tile.camera == camera && tile.lane.loaded.is_some() && tile.lane.waiting())
+                    };
+                    let player = match seq.tiles.iter().find(|tile| tile.camera == camera) {
+                        Some(tile) => &tile.player,
+                        None => &self.player,
+                    };
+                    let setter: Box<dyn Fn(u32, u32)> = Box::new(player.target_size_setter());
+                    let lut = player.color_transform().map(|r| r.label);
+                    (camera, seq.cameras[camera].name.clone(), records, waiting, lut, setter)
+                })
+                .collect(),
+        )
+    }
+
+    /// Marks the grid's pictures as drawn (called as the window renders).
+    pub(super) fn sequence_mark_painted(&mut self) {
+        if let Some(seq) = self.sequence.as_mut() {
+            for tile in &mut seq.tiles {
+                tile.painted |= tile.frame.is_some();
+            }
+        }
+    }
+
+    /// Events from the sound's own player.
+    fn on_sequence_audio_wake(&mut self, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let mut drawn = false;
+        let mut arrived = seq.thumbs.loaded();
+        for tile in &mut seq.tiles {
+            if let Some(f) = tile.player.take_frame()
+                && let position = f.position
+                && let Some(buf) = image::RgbaImage::from_raw(f.width + 2 * f.pad, f.height + 2 * f.pad, f.bgra)
+            {
+                arrived |= tile.lane.saw(position);
+                let img = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
+                if let Some(old) = tile.frame.replace(img)
+                    && tile.painted
+                {
+                    self.retired.push_back((old.id, super::player::RETIRE_AFTER));
+                }
+                tile.painted = false;
+                tile.size = (f.width, f.height);
+                tile.pad = f.pad;
+                tile.backdrop = f.backdrop;
+                tile.frames_taken += 1;
+                drawn = true;
+            }
+            for event in tile.player.drain_events() {
+                match event {
+                    PlayerEvent::EndOfFile | PlayerEvent::Error(_) => tile.lane.loaded = None,
+                    PlayerEvent::Advanced(src) => tile.lane.advanced(&seq.model, &src),
+                    _ => {}
+                }
+            }
+        }
+        if drawn {
+            self.picture.update(cx, |_, cx| cx.notify());
+        }
+        if arrived {
+            cx.notify();
+        }
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some(player) = seq.audio_player.as_mut() else {
+            return self.sequence_tick(cx);
+        };
+        // It plays sound only; pictures would be decoded for nothing.
+        let _ = player.take_frame();
+        for event in player.drain_events() {
+            match event {
+                PlayerEvent::EndOfFile => seq.sound.loaded = None,
+                PlayerEvent::Advanced(src) => seq.sound.advanced(&seq.model, &src),
+                PlayerEvent::Error(error) => {
+                    if let Some(clip) = seq.sound.clip(&seq.model) {
+                        log::warn!("sequence: could not play {}: {error}", clip.path.display());
+                    }
+                    seq.sound.loaded = None;
+                }
+                _ => {}
+            }
+        }
+        self.sequence_tick(cx);
+    }
+
+    /// The timeline position, while a sequence plays.
+    pub(super) fn sequence_position(&self) -> Option<f64> {
+        Some(self.sequence.as_ref()?.position(&self.player))
+    }
+
+    /// Whether the sound comes from a player of its own (the picture's is
+    /// silenced), also where that source has no recording: silence there,
+    /// so what the track holds (an applause track's applause) is heard
+    /// alone.
+    pub(super) fn sequence_owns_audio(&self) -> bool {
+        self.sequence.as_ref().is_some_and(|s| s.sound.loaded.is_some() || s.sound_track().is_some())
+    }
+
+    /// Whether the sequence is paused, while one plays.
+    pub(super) fn sequence_paused_state(&self) -> Option<bool> {
+        self.sequence.as_ref().map(|s| s.clock.paused && s.hold.is_none())
+    }
+
+    pub(super) fn sequence_paused(&self) -> bool {
+        self.sequence.as_ref().is_some_and(|s| s.clock.paused && s.hold.is_none())
+    }
+
+    pub(super) fn sequence_set_paused(&mut self, paused: bool) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.hold = None;
+        seq.picture_wait = None;
+        seq.clock.set(t);
+        seq.clock.paused = paused;
+        if seq.video.loaded.is_some() {
+            self.player.set_paused(paused);
+        }
+        if let Some(player) = seq.audio_player.as_mut()
+            && seq.sound.loaded.is_some()
+        {
+            player.set_paused(paused);
+        }
+        for tile in &mut seq.tiles {
+            tile.wait = None;
+            if tile.lane.loaded.is_some() {
+                tile.player.set_paused(paused);
+            }
+        }
+    }
+
+    pub(super) fn sequence_toggle_pause(&mut self, cx: &mut Context<Self>) {
+        let paused = self.sequence_paused();
+        self.sequence_set_paused(!paused);
+        cx.notify();
+    }
+
+    /// Goes to timeline time `t`: the picture of the camera to show then, and the sound.
+    pub(super) fn sequence_seek(&mut self, t: f64, cx: &mut Context<Self>) {
+        // A stretch being recorded ends where a jump leaves it (a camera
+        // switch opens the camera where it is: no jump).
+        if self.sequence.as_ref().is_some_and(|s| s.program.pass_open())
+            && let Some(now) = self.sequence_position()
+            && (t - now).abs() > 0.5
+        {
+            self.program_end_pass(now, cx);
+        }
+        let speed = self.player.speed();
+        let wait_on_jump = self.settings.sequence_wait_on_jump;
+        self.sequence_dim_later(cx);
+        let quality = self.settings.stream_quality;
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.set_quality(quality);
+        let model = seq.model.clone();
+        let (lo, hi) = seq.bounds();
+        let t = t.clamp(lo, hi);
+        let camera = seq.camera_at(t);
+        let video_track = seq.cameras.get(camera).and_then(SequencePlayback::camera_track);
+        let shown_before = seq.shown;
+        seq.shown = Some(camera);
+        let sound_track = seq.sound_track();
+        // Playing (or already waiting from a jump before), with the setting
+        // on: wait again, paused, until every camera shows its picture
+        // there. Otherwise everything starts at once, and slower pictures
+        // join as they catch up (their players are kept in step, see
+        // `Lane::go`); one that comes in ahead of the sound stands still
+        // until the sound gets there (`sequence_tick`).
+        let holding = wait_on_jump && (!seq.clock.paused || seq.hold.is_some());
+        let paused = holding || (seq.clock.paused && seq.hold.is_none());
+        seq.hold = holding.then(Instant::now);
+        seq.picture_wait = None;
+        seq.clock = Clock { at: t, since: Instant::now(), paused, speed };
+        let pictures = model.clip_at_opt(video_track, t).is_some() && seq.cameras[camera].video.is_some();
+        let has_video = seq.video.go(&model, &mut self.player, video_track, t, paused);
+        let has_sound = match seq.audio_player.as_mut() {
+            Some(player) => seq.sound.go(&model, player, sound_track, t, paused),
+            None => false,
+        };
+        // Another track chosen for the sound: the picture's own stays quiet,
+        // even where that track has no recording (silence there, not some
+        // other camera's sound).
+        self.player.set_hushed(has_sound || sound_track.is_some());
+        for tile in &mut seq.tiles {
+            let track = seq.cameras[tile.camera].video;
+            tile.wait = None;
+            tile.lane.go(&model, &mut tile.player, track, t, paused);
+        }
+        seq.jumped = Instant::now();
+        let has_video = has_video || seq.tiles.iter().any(|tile| tile.lane.loaded.is_some());
+        if !has_video && !has_sound {
+            if seq.skip_gaps
+                && let Some(next) = model.next_recording(&seq.playing_tracks(), t).filter(|next| *next > t)
+            {
+                return self.sequence_seek(next, cx);
+            }
+            // Past the last recording there is nothing to wait for.
+            if t >= model.duration() || t >= hi {
+                seq.hold = None;
+                seq.clock.paused = true;
+            }
+        }
+        // No picture to show (a gap, or a recorder): don't leave the last one on screen.
+        if !pictures || shown_before != Some(camera) && !has_video {
+            let old = self.frame.take();
+            self.retire_frame(old);
+        }
+        // Nothing to wait for (only sound, or a gap): play on at once.
+        self.sequence_release_hold();
+        cx.notify();
+    }
+
+    /// Shows camera `index` (an index into the sequence's cameras) from the current moment.
+    /// The cut on the program lane under `position` (a few pixels either side).
+    fn program_cut_at(&self, position: gpui::Point<Pixels>) -> Option<usize> {
+        let seq = self.sequence.as_ref()?;
+        seq.source.as_ref()?;
+        let bounds = seq.lanes.get();
+        let y = f32::from(position.y - bounds.top());
+        if !(RULER_H + MARKER_H..RULER_H + MARKER_H + PROGRAM_H).contains(&y) {
+            return None;
+        }
+        let w = f32::from(bounds.size.width).max(1.);
+        let (a, b) = seq.view;
+        let x = f32::from(position.x - bounds.left());
+        let x_of = |t: f64| ((t - a) / (b - a).max(1e-3)) as f32 * w;
+        seq.program
+            .cuts
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(i, c)| (i, (x_of(c.at) - x).abs()))
+            .filter(|(_, d)| *d <= 4.)
+            .min_by(|p, q| p.1.total_cmp(&q.1))
+            .map(|(i, _)| i)
+    }
+
+    pub(super) fn sequence_set_camera(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let lane = self.sequence_lane_h();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if index >= seq.cameras.len() {
+            return;
+        }
+        if !self.program_switching {
+            self.program_camera_chosen(index, t, cx);
+        }
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.active = index;
+        // Its lane in sight.
+        let rows_h = Self::sequence_rows_h(seq, lane);
+        let top = index as f32 * lane;
+        seq.lane_scroll = seq.lane_scroll.min(top).max(top + lane - rows_h).max(0.);
+        let name = seq.cameras[index].name.clone();
+        if seq.grid {
+            // Only the frame and the sound move: `sequence_tick` brings the sound over.
+            let records = seq.cameras[index].video.and_then(|track| seq.model.clip_at(track, t)).is_some();
+            let note = if records { "" } else { " · not recording now" };
+            if !self.program_switching {
+                self.osd(format!("Camera {} · {name}{note}", index + 1), cx);
+            }
+            self.sequence_tick(cx);
+            cx.notify();
+            return;
+        }
+        if self.program_switching {
+        } else if seq.camera_at(t) != index {
+            self.osd(format!("Camera {} · {name} · not recording now", index + 1), cx);
+        } else {
+            self.osd(format!("Camera {} · {name}", index + 1), cx);
+        }
+        self.sequence_switch_picture(t, cx);
+    }
+
+    /// Changes only the picture at `t`; the sound plays on undisturbed.
+    fn sequence_switch_picture(&mut self, t: f64, cx: &mut Context<Self>) {
+        self.sequence_dim_later(cx);
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.shown = Some(seq.camera_at(t));
+        self.sequence_set_tiles(t, cx);
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if !seq.separate_sound() {
+            return self.sequence_seek(t, cx);
+        }
+        let model = seq.model.clone();
+        let camera = seq.camera_at(t);
+        seq.shown = Some(camera);
+        let track = seq.cameras.get(camera).and_then(SequencePlayback::camera_track);
+        if seq.video.loaded.is_some() && !seq.video.stale(&model, t, track) {
+            // Already playing there: leave the picture alone.
+            cx.notify();
+            return;
+        }
+        let paused = seq.clock.paused;
+        // The sound plays on while the picture's file opens: aim where it will be by then.
+        let lead = if paused || seq.sound.loaded.is_none() { 0.0 } else { seq.lead };
+        let has_video = seq.video.go(&model, &mut self.player, track, t + lead, paused);
+        if !has_video || seq.cameras[camera].video.is_none() {
+            let old = self.frame.take();
+            self.retire_frame(old);
+        }
+        cx.notify();
+    }
+
+    /// Alt+number: the sound from track `index` of the panel.
+    pub(super) fn sequence_audio_key(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_ref() else { return };
+        if index < seq.cameras.len() {
+            self.sequence_set_audio(AudioSource::Camera(index), cx);
+        }
+    }
+
+    /// Takes the sound from camera `index`, or from the camera on screen.
+    pub(super) fn sequence_set_audio(&mut self, source: AudioSource, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if seq.audio == source {
+            return;
+        }
+        seq.audio = source;
+        self.settings.sequence_audio_from_reference = source != AudioSource::FollowVideo;
+        let label = match source {
+            AudioSource::FollowVideo => "Audio follows video".to_owned(),
+            AudioSource::Camera(i) => format!("Audio from {}", seq.cameras[i].name),
+        };
+        self.sequence_set_audio_player(cx);
+        self.sequence_seek(t, cx);
+        self.osd(label, cx);
+    }
+
+    /// Jumps to the next or previous recording of the camera on screen.
+    pub(super) fn sequence_step_recording(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let model = seq.model.clone();
+        let Some(track) = seq.cameras.get(seq.active).and_then(SequencePlayback::camera_track) else { return };
+        let clips = &model.tracks[track].clips;
+        let target = if forward {
+            model.next_clip(track, t).map(|i| clips[i].start)
+        } else {
+            // Within the first seconds of a clip, the one before; otherwise its start.
+            let current = model.clip_at(track, t).filter(|&i| t - clips[i].start > 2.0);
+            current.map(|i| clips[i].start).or_else(|| {
+                let before = model.clip_at(track, t).map_or(t, |i| clips[i].start - 0.001);
+                model.clip_at(track, before).or_else(|| model.previous_clip(track, before)).map(|i| clips[i].start)
+            })
+        };
+        match target {
+            Some(t) => self.sequence_seek(t, cx),
+            None => self.osd(if forward { "No later recording" } else { "No earlier recording" }, cx),
+        }
+    }
+
+    /// Jumps to the next or previous event (events starting within 3 s of
+    /// each other count as one: a person and a car seen together).
+    pub(super) fn sequence_step_marker(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let markers = &seq.model.markers;
+        // Without events, the cuts between recordings.
+        if markers.is_empty() {
+            return self.sequence_step_recording(forward, cx);
+        }
+        let found = if forward {
+            markers.iter().position(|m| m.start > t + 3.0)
+        } else {
+            // Back to the start of the event playing, unless it just began.
+            markers.iter().rposition(|m| m.start < t - 3.0).map(|mut i| {
+                while i > 0 && markers[i].start - markers[i - 1].start <= 3.0 {
+                    i -= 1;
+                }
+                i
+            })
+        };
+        match found {
+            Some(i) => {
+                let start = markers[i].start;
+                let names: Vec<&str> = markers[i..]
+                    .iter()
+                    .take_while(|m| m.start - start <= 3.0)
+                    .map(|m| m.name.as_str())
+                    .fold(Vec::new(), |mut names, name| {
+                        if !names.contains(&name) {
+                            names.push(name);
+                        }
+                        names
+                    });
+                let label = format!("{} · {}", names.join(" + "), seq.model.clock_label(start));
+                self.sequence_seek_exact(start, cx);
+                self.osd(label, cx);
+            }
+            None => self.osd(if forward { "No later event" } else { "No earlier event" }, cx),
+        }
+    }
+
+    /// One frame on or back for every camera together, paused: from the
+    /// frame last stepped to (the pictures' own times differ by camera).
+    pub(super) fn sequence_frame_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(position) = self.sequence_position() else { return };
+        if !self.sequence_paused() {
+            self.sequence_set_paused(true);
+        }
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let fps = if seq.model.fps > 1.0 { seq.model.fps } else { 25.0 };
+        // Paused, the clock holds where the last step (or jump) went.
+        let at = if seq.clock.paused && seq.hold.is_none() { seq.clock.at } else { position };
+        let frame = (at * fps).round() + if forward { 1.0 } else { -1.0 };
+        self.sequence_seek_exact(frame / fps, cx);
+    }
+
+    /// Where a marker set now goes: the playhead, on the sequence's frames.
+    pub(super) fn sequence_marker_time(&self) -> Option<f64> {
+        let position = self.sequence_position()?;
+        let seq = self.sequence.as_ref()?;
+        let fps = if seq.model.fps > 1.0 { seq.model.fps } else { 25.0 };
+        let at = if seq.clock.paused && seq.hold.is_none() { seq.clock.at } else { position };
+        Some((at * fps).round() / fps)
+    }
+
+    /// Whether `marker` came with a file NAVP doesn't change.
+    pub(super) fn sequence_marker_fixed(&self, marker: &crate::sequence::Marker) -> bool {
+        self.sequence.as_ref().is_some_and(|seq| seq.fixed_markers.contains(marker))
+    }
+
+    /// The sequence's markers are now `markers`: saved into its file (NAVP's),
+    /// or the user's own of them into NAVP's store.
+    pub(super) fn sequence_set_markers(&mut self, markers: Vec<crate::sequence::Marker>) -> anyhow::Result<()> {
+        let Some(seq) = self.sequence.as_mut() else { return Ok(()) };
+        Arc::make_mut(&mut seq.model).markers = markers.clone();
+        match &seq.source {
+            Some(source) if seq.model.navp_made && seq.fixed_markers.is_empty() => {
+                crate::sequence::write_markers(source, &markers, seq.model.fps)
+            }
+            _ => {
+                let own = markers.into_iter().filter(|m| !seq.fixed_markers.contains(m)).collect();
+                self.marker_store.set(Path::new(&seq.key), own);
+                Ok(())
+            }
+        }
+    }
+
+    /// Where the first recording starts.
+    pub(super) fn sequence_start(&self) -> f64 {
+        self.sequence.as_ref().map_or(0.0, SequencePlayback::start)
+    }
+
+    /// Goes to exactly `t`, even between recordings (a click, an event, a typed time).
+    /// Backward play at timeline time `t`, `rate` times real time: each
+    /// camera plays backward in its own player (decoding whole GOPs ahead,
+    /// as a file does) rather than being sought picture by picture. Here a
+    /// camera is opened at the clip it has at `t`, started backward once
+    /// there, and brought back if it drifted; one without a clip stops.
+    pub(super) fn sequence_reverse_tick(&mut self, t: f64, rate: f64, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.backward = true;
+        seq.hold = None;
+        seq.picture_wait = None;
+        seq.clock.set(t);
+        seq.clock.paused = true;
+        let model = seq.model.clone();
+        // The camera on screen, as at that time.
+        let camera = seq.camera_at(t);
+        seq.shown = Some(camera);
+        let track = seq.cameras.get(camera).and_then(SequencePlayback::camera_track);
+        if !reverse_lane(&mut seq.video, &model, &mut self.player, track, t, rate) {
+            // Nothing recorded there: no picture.
+            let old = self.frame.take();
+            self.retire_frame(old);
+        }
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let cameras = seq.cameras.clone();
+        for tile in &mut seq.tiles {
+            let track = cameras.get(tile.camera).and_then(SequencePlayback::camera_track);
+            reverse_lane(&mut tile.lane, &model, &mut tile.player, track, t, rate);
+        }
+        cx.notify();
+    }
+
+    /// Backward play is over at timeline time `t`: the cameras stop where
+    /// they are (each goes to the picture it showed), and the sound, which
+    /// stood still, goes there.
+    pub(super) fn sequence_end_backward(&mut self) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if !seq.backward {
+            return;
+        }
+        seq.backward = false;
+        let t = seq.clock.position();
+        if self.player.reversing() {
+            self.player.set_reverse(None);
+        }
+        for tile in &mut seq.tiles {
+            if tile.player.reversing() {
+                tile.player.set_reverse(None);
+            }
+        }
+        let model = seq.model.clone();
+        if let Some(player) = seq.audio_player.as_mut()
+            && seq.sound.loaded.is_some()
+        {
+            let track = seq.sound.track;
+            seq.sound.go(&model, player, track, t, true);
+        }
+    }
+
+    pub(super) fn sequence_seek_exact(&mut self, t: f64, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let skip = seq.skip_gaps;
+        seq.skip_gaps = false;
+        self.sequence_seek(t, cx);
+        if let Some(seq) = self.sequence.as_mut() {
+            seq.skip_gaps = skip;
+        }
+    }
+
+    /// Goes to the first recording.
+    pub(super) fn sequence_go_to_start(&mut self, cx: &mut Context<Self>) {
+        let Some(start) = self.sequence.as_ref().map(SequencePlayback::start) else { return };
+        self.sequence_seek(start, cx);
+    }
+
+    /// Jump to Time in a sequence: a time of day (on the playhead's day) or a timecode.
+    pub(super) fn sequence_jump_to_clock(&mut self, seconds: f64, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let target = match seq.model.wall_clock {
+            Some(w) => {
+                let day_start = ((w as f64 + t) / DAY).floor() * DAY - w as f64;
+                day_start + seconds
+            }
+            None => seconds - seq.model.start_timecode,
+        };
+        let label = seq.model.clock_label(target);
+        self.sequence_seek_exact(target, cx);
+        self.osd(label, cx);
+    }
+
+    /// The Jump to Time field's starting text.
+    pub(super) fn sequence_clock_text(&self) -> Option<String> {
+        let seq = self.sequence.as_ref()?;
+        Some(seq.model.clock_label(self.sequence_position()?))
+    }
+
+    pub(super) fn sequence_seek_relative(&mut self, secs: f64, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        self.sequence_seek(t + secs, cx);
+        if let Some(seq) = self.sequence.as_ref() {
+            let label = seq.model.clock_label(t + secs);
+            self.osd(label, cx);
+        }
+    }
+
+    pub(super) fn sequence_toggle_skip_gaps(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.skip_gaps = !seq.skip_gaps;
+        self.settings.sequence_skip_gaps = seq.skip_gaps;
+        let skip = seq.skip_gaps;
+        if skip && seq.video.loaded.is_none() && seq.sound.loaded.is_none() && !seq.clock.paused {
+            self.sequence_seek(t, cx);
+        }
+        self.osd(if skip { "Skipping time without recordings" } else { "Playing time without recordings" }, cx);
+    }
+
+    /// Keeps the sequence moving: ends trimmed clips, crosses gaps, switches
+    /// back to the chosen camera when it starts recording, keeps the picture
+    /// in step with the sound and queues the next clip of a continuous
+    /// recording. Called on every engine wake and from the UI tick.
+    pub(super) fn sequence_tick(&mut self, cx: &mut Context<Self>) {
+        // Backward play keeps the cameras itself.
+        if self.sequence.as_ref().is_some_and(|s| s.backward) {
+            return;
+        }
+        // Another stream chosen (Preferences, the panel): open it where we are.
+        if self.sequence.as_ref().is_some_and(|s| s.two_streams && s.quality != self.settings.stream_quality)
+            && let Some(t) = self.sequence_position()
+        {
+            self.sequence_seek_exact(t, cx);
+        }
+        self.sequence_release_hold();
+        self.program_tick(cx);
+        if let Some(seq) = self.sequence.as_mut()
+            && seq.parked.iter().any(|(_, since)| since.elapsed() > PARKED_FOR)
+        {
+            let (old, keep): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut seq.parked).into_iter().partition(|(_, since)| since.elapsed() > PARKED_FOR);
+            seq.parked = keep;
+            for (tile, _) in old {
+                if let Some(frame) = tile.frame
+                    && tile.painted
+                {
+                    self.retired.push_back((frame.id, super::player::RETIRE_AFTER));
+                }
+            }
+        }
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let model = seq.model.clone();
+        seq.video.settle(&model, &self.player);
+        if let Some(player) = seq.audio_player.as_mut() {
+            seq.sound.settle(&model, player);
+            // The sound's player follows the main one's controls.
+            player.set_volume(self.player.volume());
+            player.set_muted(self.player.muted());
+            if (player.speed() - self.player.speed()).abs() > 1e-6 {
+                player.set_speed(self.player.speed());
+            }
+        }
+        let hushed = seq.sound.loaded.is_some() || seq.sound_track().is_some();
+        if self.player.hushed() && !hushed && seq.video.loaded.is_some() && !seq.clock.paused {
+            // Its own sound is heard again, and drives its clock again (see
+            // `SessionCtx::audio_is_master`): bring the two together.
+            self.player.seek(self.player.position(), false, true);
+        }
+        self.player.set_hushed(hushed);
+        let t = seq.position(&self.player);
+        if seq.clock.paused {
+            seq.clock.set(t);
+            // The grid's cameras still settle where they were sent (exact
+            // seeks while paused, backward play): until then they count as
+            // seeking, and backward play waits for them.
+            for tile in &mut seq.tiles {
+                tile.lane.settle(&model, &tile.player);
+            }
+            self.sequence_follow(cx);
+            return;
+        }
+        seq.clock.set(t);
+        seq.clock.speed = self.player.speed();
+        let (_, hi) = seq.bounds();
+        // The picture: the camera to show now and its clip.
+        let camera = seq.camera_at(t);
+        let video_track = seq.cameras.get(camera).and_then(SequencePlayback::camera_track);
+        if seq.shown != Some(camera) || seq.video.stale(&model, t, video_track) {
+            if !seq.separate_sound() {
+                return self.sequence_seek(t, cx);
+            }
+            self.sequence_switch_picture(t, cx);
+        }
+        let Some(seq) = self.sequence.as_mut() else { return };
+        // The sound.
+        let sound_track = seq.sound_track();
+        if let Some(player) = seq.audio_player.as_mut()
+            && seq.sound.stale(&model, t, sound_track)
+        {
+            let paused = seq.clock.paused;
+            // The pictures play on while the sound's file opens.
+            let lead = if paused || seq.video.loaded.is_none() { 0.0 } else { seq.lead };
+            seq.sound.go(&model, player, sound_track, t + lead, paused);
+        }
+        // Between recordings.
+        if seq.video.loaded.is_none() && seq.sound.loaded.is_none() && seq.tiles.iter().all(|t| t.lane.loaded.is_none())
+        {
+            let next = model.next_recording(&seq.playing_tracks(), t);
+            match next {
+                Some(next) if next <= t + 0.02 => return self.sequence_seek(next, cx),
+                Some(next) if seq.skip_gaps => return self.sequence_seek(next, cx),
+                None if t >= model.duration() || t >= hi => {
+                    seq.clock.paused = true;
+                }
+                _ => {}
+            }
+        }
+        // The picture a little ahead of the sound (by the time the sound
+        // takes to come out): it stands still that long, a frame or two,
+        // rather than be sought. Its clock is its own while the sound is
+        // another player's (`SessionCtx::audio_is_master`).
+        if let Some(player) = seq.audio_player.as_ref()
+            && self.player.hushed()
+            && seq.picture_wait.is_none()
+            && let (Some(sound), Some(video)) =
+                (seq.sound.position(&model, player), seq.video.position(&model, &self.player))
+            && (HOLD_FROM..AHEAD_MAX).contains(&(video - sound))
+            && seq.video.steady()
+            && seq.sound.steady()
+            && seq.last_correction.elapsed() > Duration::from_secs(2)
+        {
+            seq.last_correction = Instant::now();
+            let wait = hold_for(video - sound, self.player.speed());
+            log::debug!("sequence: picture {:+.0} ms ahead of the sound; holding it", (video - sound) * 1000.0);
+            seq.picture_wait = Some(Instant::now());
+            self.player.set_paused(true);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |v, _| {
+                    if let Some(seq) = v.sequence.as_mut()
+                        && seq.picture_wait.take().is_some()
+                        && !seq.clock.paused
+                        && seq.video.loaded.is_some()
+                    {
+                        v.player.set_paused(false);
+                    }
+                });
+            })
+            .detach();
+        }
+        // Picture and sound come from two players: keep them together.
+        if let Some(player) = seq.audio_player.as_ref()
+            && seq.picture_wait.is_none()
+            && let (Some(sound), Some(video)) =
+                (seq.sound.position(&model, player), seq.video.position(&model, &self.player))
+            && (video - sound).abs() > 0.08
+            && seq.video.steady()
+            && seq.sound.steady()
+            && seq.last_correction.elapsed() > Duration::from_secs(2)
+            && let Some(clip) = seq.video.clip(&model)
+        {
+            let recheck = seq.last_correction.elapsed() < Duration::from_secs(3);
+            seq.last_correction = Instant::now();
+            // A sound that came in while the pictures played on (another
+            // camera's, in the grid, or its next file) is moved to them. A
+            // jump opens or moves the sound with the pictures, and from then
+            // on it is the clock: moving it would be heard as a step back.
+            if seq.sound.opened > seq.video.opened
+                && seq.sound.opened.is_some_and(|o| o > seq.jumped && o.elapsed() < Duration::from_secs(3))
+                && let Some(sound_clip) = seq.sound.clip(&model)
+            {
+                log::debug!("sequence: sound {:+.0} ms off the picture; seeking it", (sound - video) * 1000.0);
+                let at = sound_clip.file_time(video);
+                if seq.sound.opened.is_some_and(|o| o.elapsed() < Duration::from_secs(3)) {
+                    seq.lead = (seq.lead + 0.6 * (video - sound)).clamp(0.0, 0.6);
+                }
+                if let Some(player) = seq.audio_player.as_mut() {
+                    player.seek(at, false, true);
+                }
+            } else {
+                log::debug!("sequence: picture {:+.0} ms off the sound; seeking it", (video - sound) * 1000.0);
+                // Just sent there: send it that much further ahead next time.
+                if seq.video.opened.is_some_and(|o| o.elapsed() < Duration::from_secs(3)) {
+                    seq.lead = (seq.lead + 0.6 * (sound - video)).clamp(0.0, 0.6);
+                } else if recheck {
+                    // Still off right after the last correction: its seek
+                    // lands that much behind; aim further ahead next time.
+                    seq.picture_lead = (seq.picture_lead + 0.8 * (sound - video)).clamp(0.0, 0.8);
+                }
+                self.player.seek(clip.file_time(sound + seq.picture_lead), false, true);
+            }
+        }
+        // The grid's other cameras: their clips, in step with the timeline.
+        let mut went = false;
+        let mut holds = Vec::new();
+        for tile in &mut seq.tiles {
+            tile.lane.settle(&model, &tile.player);
+            let track = seq.cameras[tile.camera].video;
+            // Seeking back or ahead shows as a jerk, which looks like a
+            // fault. A camera ahead stands still until the timeline gets
+            // there (as if it joined a moment later); one a little behind
+            // plays a little faster (the tiles are silent). Only one far
+            // behind is sought.
+            let off = tile
+                .lane
+                .position(&model, &tile.player)
+                .filter(|_| tile.lane.steady() && tile.wait.is_none())
+                .map(|at| at - t);
+            let nudge = match off {
+                Some(off) if off > 0.02 && off <= HOLD_FROM => -0.02,
+                Some(off) if (-NUDGE_MAX..-0.02).contains(&off) => (-off / 2.0).min(0.12),
+                _ => 0.0,
+            };
+            let speed = self.player.speed() * (1.0 + nudge);
+            if (tile.player.speed() - speed).abs() > 1e-6 {
+                tile.player.set_speed(speed);
+            }
+            if tile.lane.stale(&model, t, track) {
+                tile.wait = None;
+                tile.lane.go(&model, &mut tile.player, track, t, false);
+                went = true;
+            } else if let Some(off) = off
+                && off > HOLD_FROM
+                && off <= AHEAD_MAX
+                && tile.corrected.elapsed() > Duration::from_secs(1)
+            {
+                tile.corrected = Instant::now();
+                log::debug!("sequence: camera {} {:+.0} ms ahead; holding it", tile.camera, off * 1000.0);
+                let since = Instant::now();
+                tile.wait = Some(since);
+                tile.player.set_paused(true);
+                holds.push((tile.camera, since, hold_for(off, self.player.speed())));
+            } else if let Some(at) = tile.lane.position(&model, &tile.player)
+                && tile.lane.steady()
+                && tile.wait.is_none()
+                && (at - t < -NUDGE_MAX || at - t > AHEAD_MAX)
+                && tile.corrected.elapsed() > Duration::from_secs(2)
+                && let Some(clip) = tile.lane.clip(&model)
+            {
+                tile.corrected = Instant::now();
+                log::debug!(
+                    "sequence: camera {} {:+.0} ms off; seeking {} to {:.2} (at {:.2})",
+                    tile.camera,
+                    (at - t) * 1000.0,
+                    clip.name,
+                    clip.file_time(t),
+                    tile.player.position()
+                );
+                tile.player.seek(clip.file_time(t), false, true);
+            }
+            tile.lane.arm(&model, &mut tile.player);
+        }
+        seq.video.arm(&model, &mut self.player);
+        if let Some(player) = seq.audio_player.as_mut() {
+            seq.sound.arm(&model, player);
+        }
+        for (camera, since, wait) in holds {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |v, _| {
+                    let Some(seq) = v.sequence.as_mut() else { return };
+                    let playing = !seq.clock.paused;
+                    if let Some(tile) = seq.tiles.iter_mut().find(|t| t.camera == camera && t.wait == Some(since)) {
+                        tile.wait = None;
+                        if playing && tile.lane.loaded.is_some() {
+                            tile.player.set_paused(false);
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+        self.sequence_follow(cx);
+        if went {
+            self.sequence_dim_later(cx);
+        }
+    }
+
+    /// Pages the view along with the playhead, unless it was just moved by hand.
+    fn sequence_follow(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if seq.scrub.is_some() || seq.panned.is_some_and(|p| p.elapsed() < Duration::from_secs(4)) {
+            return;
+        }
+        let (a, b) = seq.view;
+        if t < a || t > b {
+            let span = b - a;
+            seq.view = seq.clamp_view((t - span * 0.1, t + span * 0.9));
+            cx.notify();
+        }
+    }
+
+    /// The picture's clip ended.
+    pub(super) fn sequence_end_of_file(&mut self, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let end = seq.video.clip(&seq.model).map(Clip::end);
+        seq.video.loaded = None;
+        if seq.audio == AudioSource::FollowVideo
+            && let Some(end) = end
+        {
+            seq.clock.set(end);
+        }
+        self.sequence_tick(cx);
+    }
+
+    pub(super) fn sequence_advanced(&mut self, src: &MediaSource) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.video.advanced(&seq.model, src);
+    }
+
+    /// The picture's clip could not be opened: go on without it.
+    pub(super) fn sequence_failed(&mut self, error: &str, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some(clip) = seq.video.clip(&seq.model).cloned() else { return };
+        log::warn!("sequence: could not play {}: {error}", clip.path.display());
+        seq.video.loaded = None;
+        if seq.audio == AudioSource::FollowVideo {
+            seq.clock.set(clip.end() + 1e-3);
+        }
+        self.osd(format!("⚠ Skipped {} · {error}", clip.name), cx);
+        self.sequence_tick(cx);
+    }
+
+    /// What the picture area says when there is no picture.
+    pub(super) fn sequence_gap_message(&self) -> Option<(String, Option<String>)> {
+        let seq = self.sequence.as_ref()?;
+        if seq.grid {
+            // The cells say it each.
+            return None;
+        }
+        if seq.video.loaded.is_some() && seq.cameras.get(seq.shown?)?.video.is_some() {
+            return None;
+        }
+        let t = seq.position(&self.player);
+        let model = &seq.model;
+        let sound = seq.sound.clip(model).map(|_| match seq.audio {
+            AudioSource::Camera(i) => format!("sound from {}", seq.cameras[i].name),
+            AudioSource::FollowVideo => String::new(),
+        });
+        let next = model.next_recording(&seq.playing_tracks(), t + 0.01);
+        let detail = match (sound, next) {
+            (Some(sound), _) => sound,
+            (None, Some(next)) => format!(
+                "next recording at {}{}",
+                model.clock_label(next),
+                if seq.skip_gaps { String::new() } else { " · N skips to it".to_owned() }
+            ),
+            (None, None) => "no later recordings".to_owned(),
+        };
+        let title = if seq.sound.loaded.is_some() { "No picture" } else { "No recording" };
+        Some((format!("{title} · {}", model.clock_label(t)), Some(detail)))
+    }
+
+    /// The control bar's title: the camera shown and its clip.
+    pub(super) fn sequence_title(&self) -> Option<String> {
+        let seq = self.sequence.as_ref()?;
+        if seq.grid {
+            // Every camera is on screen: name the chosen one, and its clip.
+            let camera = seq.cameras.get(seq.active)?;
+            let t = seq.position(&self.player);
+            let clip = camera.video.and_then(|track| seq.model.clip_at(track, t).map(|i| (track, i)));
+            return Some(match clip {
+                Some((track, i)) => {
+                    format!("{} · {} · {}", seq.model.name, camera.name, seq.model.tracks[track].clips[i].name)
+                }
+                None => format!("{} · {}", seq.model.name, camera.name),
+            });
+        }
+        let camera = seq.cameras.get(seq.shown.unwrap_or(seq.active))?;
+        let clip = seq.video.clip(&seq.model).map(|c| c.name.clone());
+        Some(match clip {
+            Some(clip) => format!("{} · {} · {clip}", seq.model.name, camera.name),
+            None => format!("{} · {}", seq.model.name, camera.name),
+        })
+    }
+
+    /// The control bar's times: the clock at the playhead and the sequence's end.
+    pub(super) fn sequence_times(&self) -> Option<(String, String)> {
+        let seq = self.sequence.as_ref()?;
+        let t = seq.scrub.or_else(|| self.sequence_position())?;
+        Some((seq.model.clock_label(t), seq.model.clock_label(seq.model.duration())))
+    }
+
+    /// The timeline: a ruler, the events, and a row per camera.
+    /// The timeline above the control bar. `overlay`: over the picture in
+    /// fullscreen, as see-through as the control bar there.
+    pub(super) fn sequence_panel(&mut self, overlay: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = if overlay { super::theme::overlay_theme(&self.theme) } else { self.theme };
+        let position = self.sequence_position().unwrap_or(0.0);
+        let paused = self.sequence_paused();
+        let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
+        let model = seq.model.clone();
+        let playhead = seq.scrub.unwrap_or(position);
+        let (a, b) = seq.view;
+        let lane = self.sequence_lane_h();
+        let rows_h = Self::sequence_rows_h(seq, lane);
+        let scroll = seq.lane_scroll.clamp(0., Self::sequence_scroll_max(seq, lane));
+        let top = lanes_top(seq);
+        let lanes_h = top + rows_h;
+        let lane_bounds = seq.lanes.clone();
+        let width = f32::from(lane_bounds.get().size.width).max(100.);
+        let date = model.date_label(playhead);
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .h(px(28.))
+            .child(div().text_size(px(13.)).text_color(t.text).truncate().child(model.name.clone()))
+            .child(div().text_size(px(13.)).text_color(t.text).child(format!(
+                "{}{}",
+                date.map(|d| format!("{d} · ")).unwrap_or_default(),
+                model.clock_label(playhead)
+            )))
+            .when(paused, |d| d.child(div().text_size(px(11.)).text_color(t.text_dim).child("paused")))
+            .child(div().flex_1())
+            .child(self.sequence_chip(
+                "seq-skip",
+                if seq.skip_gaps { "Skip gaps ✓" } else { "Skip gaps" },
+                seq.skip_gaps,
+                "Skip the time between recordings (G)",
+                cx,
+                |this, cx| this.sequence_toggle_skip_gaps(cx),
+            ))
+            .when(model.wall_clock.is_some(), |d| {
+                d.child(self.sequence_chip("seq-day", "Day", false, "Show the whole day", cx, |this, cx| {
+                    let p = this.sequence_position().unwrap_or(0.0);
+                    if let Some(seq) = this.sequence.as_mut() {
+                        seq.view = seq.fit_day(p);
+                        seq.panned = Some(Instant::now());
+                    }
+                    cx.notify();
+                }))
+            })
+            .when(seq.grid_cameras().len() > 1, |d| {
+                d.child(self.sequence_chip(
+                    "seq-grid",
+                    "All cameras",
+                    seq.grid,
+                    "Show every camera at once (W) · click a picture to choose it, double-click to show it alone",
+                    cx,
+                    |this, cx| this.sequence_toggle_grid(cx),
+                ))
+                .child(self.sequence_chip(
+                    "seq-focus",
+                    "Large",
+                    seq.grid && seq.focus,
+                    "The chosen camera large, the others small in a corner (`)",
+                    cx,
+                    |this, cx| this.sequence_toggle_focus(cx),
+                ))
+            })
+            .when(seq.two_streams, |d| {
+                use StreamQuality::*;
+                let (label, next) = match self.settings.stream_quality {
+                    High => ("Quality: high", Grid),
+                    Grid => ("Quality: low in grid", Low),
+                    Low => ("Quality: low", High),
+                };
+                d.child(self.sequence_chip(
+                    "seq-quality",
+                    label,
+                    false,
+                    "Which stream of the cameras plays: the main one, or the smaller copy (easier to decode) · click for the next",
+                    cx,
+                    move |this, cx| {
+                        this.settings.stream_quality = next;
+                        this.settings.save();
+                        this.sequence_tick(cx);
+                        cx.notify();
+                    },
+                ))
+            })
+            .child(self.sequence_chip(
+                "seq-follow",
+                "Audio follows video",
+                seq.audio == AudioSource::FollowVideo,
+                "Play the sound of the camera on screen (Alt+0); off, the sound stays with the source marked by the speaker",
+                cx,
+                |this, cx| {
+                    let source = match this.sequence.as_ref() {
+                        Some(seq) if seq.audio == AudioSource::FollowVideo => {
+                            seq.model.reference_camera(&seq.cameras).unwrap_or(seq.active)
+                        }
+                        _ => return this.sequence_set_audio(AudioSource::FollowVideo, cx),
+                    };
+                    this.sequence_set_audio(AudioSource::Camera(source), cx)
+                },
+            ))
+            .child(self.sequence_chip(
+                "seq-all",
+                "All",
+                false,
+                "Show every recording · the wheel zooms, Shift+wheel scrolls",
+                cx,
+                |this, cx| {
+                    if let Some(seq) = this.sequence.as_mut() {
+                        seq.view = seq.fit_all();
+                        seq.panned = Some(Instant::now());
+                    }
+                    cx.notify();
+                },
+            ))
+            // Things done once to a sequence (an applause track, …), in a
+            // menu rather than always on screen.
+            .child({
+                let t = self.theme;
+                div()
+                    .id("seq-processes")
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .child(super::widgets::icon(Icon::More, px(14.), t.text_dim))
+                    .tooltip(tooltip("Sequence tools".to_owned(), t))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_sequence_processes(ev.position, cx);
+                        }),
+                    )
+            });
+        // What the event colours mean.
+        let mut legend: Vec<(String, String)> = Vec::new();
+        for marker in &model.markers {
+            if legend.len() < 6 && !legend.iter().any(|(color, _)| *color == marker.color) {
+                legend.push((marker.color.clone(), marker.name.clone()));
+            }
+        }
+        let header = header.when(!legend.is_empty(), |d| {
+            d.child(div().flex().items_center().gap_2().children(legend.into_iter().map(|(color, name)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(11.))
+                    .text_color(t.text_dim)
+                    .child(div().size(px(8.)).rounded(px(2.)).bg(rgb(clip_color(&color).unwrap_or(0x3d7fd6))))
+                    .child(name)
+            })))
+        });
+
+        let has_program = seq.source.is_some() && (seq.program.recording || !seq.program.cuts.is_empty());
+        // Camera names: click to switch, the shown one highlighted.
+        let mut names = div().absolute().left_0().right_0().top(px(-scroll)).flex().flex_col();
+        for (i, camera) in seq.cameras.iter().enumerate() {
+            let active = i == seq.active;
+            // On screen in place of the chosen camera, which isn't recording.
+            let standing_in = seq.shown == Some(i) && !active;
+            let hearing = seq.heard() == Some(i);
+            let kind = if camera.video.is_some() { "" } else { "♪ " };
+            let speaker = div()
+                .id(("seq-audio", i))
+                .flex_none()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .hover(|s| s.bg(t.hover))
+                .child(super::widgets::icon(
+                    if hearing { Icon::VolumeHigh } else { Icon::VolumeMuted },
+                    px(12.),
+                    if hearing { t.text } else { t.text_disabled },
+                ))
+                .tooltip(tooltip(
+                    if i < 9 {
+                        format!("Take the sound from {} (Alt+{})", camera.name, i + 1)
+                    } else {
+                        format!("Take the sound from {}", camera.name)
+                    },
+                    t,
+                ))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus);
+                    cx.stop_propagation();
+                    this.sequence_set_audio(AudioSource::Camera(i), cx)
+                }));
+            names = names.child(
+                div()
+                    .id(("seq-camera", i))
+                    .h(px(lane))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .when(active, |d| d.bg(t.accent_soft).text_color(t.text))
+                    .when(standing_in, |d| d.bg(t.hover).text_color(t.text))
+                    .when(!active && !standing_in, |d| d.text_color(t.text_dim).hover(|s| s.bg(t.hover)))
+                    .child(speaker)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(12.))
+                            .when(camera.video.is_some() && has_program, |d| {
+                                d.border_b_2().border_color(rgb(camera_color(i)))
+                            })
+                            .child(if i < 9 { format!("{}", i + 1) } else { String::new() }),
+                    )
+                    .child(div().truncate().child(format!("{kind}{}", camera.name)))
+                    .tooltip(tooltip(
+                        if standing_in {
+                            format!("{} is on screen while the chosen camera isn't recording", camera.name)
+                        } else {
+                            format!("Show {} (key {})", camera.name, i + 1)
+                        },
+                        t,
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus);
+                        this.sequence_set_camera(i, cx)
+                    })),
+            );
+        }
+
+        // The names scroll with the lanes (the wheel over them).
+        let program_label = seq.source.is_some().then(|| {
+            let (recording, follow) = (seq.program.recording, seq.program.follow);
+            div()
+                .id("seq-program")
+                .h(px(PROGRAM_H))
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .text_size(px(10.))
+                .cursor_pointer()
+                .text_color(if recording || follow { t.text } else { t.text_dim })
+                .hover(|s| s.bg(t.hover))
+                .child(div().size(px(7.)).rounded_full().when(recording, |d| d.bg(rgb(0xe0453a))).when(!recording, |d| {
+                    d.border_1().border_color(if follow { t.accent } else { t.text_disabled })
+                }))
+                .child(if recording {
+                    "Program · recording"
+                } else if follow {
+                    "Program · playing"
+                } else {
+                    "Program"
+                })
+                .tooltip(tooltip(
+                    "The rough cut. Alt+R records cuts as you choose cameras while it plays (again over a stretch replaces it); Alt+P plays it; Ctrl+1…9 gives the part here another camera; Ctrl+Backspace removes its cut; drag a cut to move it; Alt+Z undoes. It is saved into the timeline file (NAVP's copy of another's) as a Program track for editors".to_owned(),
+                    t,
+                ))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus);
+                    this.program_toggle_record(cx)
+                }))
+        });
+        let labels = div()
+            .w(px(LABEL_W))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(div().h(px(RULER_H + MARKER_H)))
+            .children(program_label)
+            .child(div().id("seq-names").relative().h(px(rows_h)).overflow_hidden().child(names).on_scroll_wheel(
+                cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                    let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
+                    let lane = this.sequence_lane_h();
+                    let Some(seq) = this.sequence.as_mut() else { return };
+                    let max = Self::sequence_scroll_max(seq, lane);
+                    let to = (seq.lane_scroll - dy).clamp(0., max);
+                    cx.stop_propagation();
+                    if to != seq.lane_scroll {
+                        seq.lane_scroll = to;
+                        cx.notify();
+                    }
+                }),
+            ));
+
+        // Ruler labels at round times of day (or of timecode).
+        let span = (b - a).max(1e-3);
+        let step = STEPS.iter().copied().find(|s| s / span * width as f64 >= 80.0).unwrap_or(DAY);
+        let origin = model.wall_clock.map_or(model.start_timecode, |w| w as f64);
+        let first = ((a + origin) / step).ceil() * step - origin;
+        let mut ruler = div().absolute().top_0().left_0().right_0().h(px(RULER_H));
+        let mut x_at = first;
+        let mut count = 0;
+        while x_at <= b && count < 60 {
+            let x = ((x_at - a) / span) as f32 * width;
+            let label = model.clock_label(x_at);
+            let label = if step >= 60.0 { label[..5].to_owned() } else { label };
+            let midnight = model.wall_clock.is_some() && ((x_at + origin).rem_euclid(DAY)).abs() < 0.5;
+            let label = match (midnight, model.date_label(x_at)) {
+                (true, Some(date)) => date,
+                _ => label,
+            };
+            ruler = ruler.child(
+                div()
+                    .absolute()
+                    .left(px(x + 3.))
+                    .top(px(2.))
+                    .text_size(px(10.))
+                    .text_color(if midnight { t.text } else { t.text_dim })
+                    .child(label),
+            );
+            x_at += step;
+            count += 1;
+        }
+
+        // What the event under the pointer is.
+        let hover_label = seq.hover_marker.and_then(|(i, x)| {
+            let marker = model.markers.get(i)?;
+            let same: Vec<&str> = model
+                .markers
+                .iter()
+                .filter(|m| {
+                    m.start < marker.start + marker.duration.max(1.0) && m.start + m.duration.max(1.0) > marker.start
+                })
+                .map(|m| m.name.as_str())
+                .fold(Vec::new(), |mut v, n| {
+                    if !v.contains(&n) {
+                        v.push(n);
+                    }
+                    v
+                });
+            let text = format!(
+                "{} · {} · {:.0} s{}",
+                same.join(" + "),
+                model.clock_label(marker.start),
+                marker.duration,
+                if same.len() == 1 { format!(" · {} detected", marker_meaning(&marker.color)) } else { String::new() }
+            );
+            Some(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left(px((x + 8.).min(width - 220.).max(0.)))
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(t.popup)
+                    .border_1()
+                    .border_color(t.border)
+                    .text_size(px(11.))
+                    .text_color(t.text)
+                    .child(text),
+            )
+        });
+        // Where the pointer is on the timeline: a line, the time there, and
+        // the picture of the camera under it (or the chosen one's).
+        let lanes_w = f32::from(seq.lanes.get().size.width);
+        let hover_thumb = seq.hover_x.filter(|_| lanes_w > 0.).map(|x| {
+            let at = a + (x / lanes_w).clamp(0., 1.) as f64 * (b - a);
+            let row = ((seq.hover_y - top + scroll) / lane).floor();
+            let camera = if row >= 0. && (row as usize) < seq.cameras.len() { row as usize } else { seq.active };
+            (at, camera)
+        });
+        let thumb_settings = self.settings.timeline_thumbnails.then(|| {
+            let policy = self.settings.thumbnail_policy();
+            (policy, self.settings.thumbnail_cache_dir())
+        });
+        let hover_thumb = hover_thumb.zip(thumb_settings).and_then(|((at, camera), (policy, dir))| {
+            let seq = self.sequence.as_mut()?;
+            let wake = seq.wake.clone();
+            let (preview, retired) = seq.thumbs.picture(&seq.model, &seq.cameras, camera, at, policy, dir, wake);
+            if let Some(id) = retired {
+                self.retired.push_back((id, super::player::RETIRE_AFTER));
+            }
+            preview
+        });
+        let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
+        let model = seq.model.clone();
+        let hover_time = seq.hover_x.filter(|_| lanes_w > 0.).map(|x| {
+            let at = a + (x / lanes_w).clamp(0., 1.) as f64 * (b - a);
+            let text = model.clock_label(at);
+            let label_w = 8. + text.len() as f32 * 6.5;
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(t.text.opacity(0.55)))
+                .children(hover_thumb.as_ref().map(|(preview, exact)| {
+                    let w = 192f32;
+                    let h = w * preview.height as f32 / preview.width.max(1) as f32;
+                    div()
+                        .absolute()
+                        // Above the timeline's header.
+                        .bottom(px(lanes_h + 30.))
+                        .left(px((x - w / 2. - 2.).clamp(0., (lanes_w - w - 4.).max(0.))))
+                        .p(px(2.))
+                        .rounded(px(4.))
+                        .bg(t.popup)
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .flex_col()
+                        .child(preview.element(w, h))
+                        // Not the picture of this moment: say so.
+                        .when(!*exact, |d| {
+                            d.child(
+                                div()
+                                    .px_1()
+                                    .text_size(px(10.))
+                                    .text_color(t.text_dim)
+                                    .child("The file's picture (no filmstrip yet)"),
+                            )
+                        })
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px((x - label_w / 2.).clamp(0., (lanes_w - label_w).max(0.))))
+                        .px_1()
+                        .rounded(px(3.))
+                        .bg(t.popup)
+                        .border_1()
+                        .border_color(t.border)
+                        .text_size(px(10.))
+                        .text_color(t.text)
+                        .child(text),
+                )
+        });
+        let theme = t;
+        let cameras = seq.cameras.clone();
+        let active = seq.active;
+        let painted = model.clone();
+        let in_out = self.in_out;
+        let program = seq.source.is_some().then(|| seq.program.preview(position));
+        let lanes_canvas = canvas(
+            move |bounds, _, _| lane_bounds.set(bounds),
+            move |bounds, _, window, _| {
+                paint_lanes(
+                    window,
+                    bounds,
+                    &painted,
+                    &cameras,
+                    active,
+                    (a, b),
+                    playhead,
+                    (step, origin),
+                    (lane, scroll),
+                    in_out,
+                    program.as_deref(),
+                    theme,
+                )
+            },
+        )
+        .absolute()
+        .size_full();
+
+        let lanes = div()
+            .id("seq-lanes")
+            .relative()
+            .w_full()
+            .h(px(lanes_h))
+            .cursor_pointer()
+            .child(lanes_canvas)
+            .child(ruler)
+            .children(hover_time)
+            .children(hover_label)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus);
+                    if let Some(index) = this.program_cut_at(ev.position) {
+                        if let Some(time) = this.sequence_time_at(ev.position.x) {
+                            this.program_drag(index, time, false, cx);
+                        }
+                        return;
+                    }
+                    if let Some(time) = this.sequence_time_at(ev.position.x)
+                        && let Some(seq) = this.sequence.as_mut()
+                    {
+                        seq.scrub = Some(time);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered && let Some(seq) = this.sequence.as_mut() {
+                    seq.hover_x = None;
+                    seq.hover_marker = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if let Some(seq) = this.sequence.as_mut() {
+                    let bounds = seq.lanes.get();
+                    let x = f32::from(ev.position.x - bounds.left()).clamp(0., f32::from(bounds.size.width));
+                    seq.hover_y = f32::from(ev.position.y - bounds.top());
+                    if seq.hover_x != Some(x) {
+                        seq.hover_x = Some(x);
+                        cx.notify();
+                    }
+                }
+                if ev.pressed_button == Some(MouseButton::Left)
+                    && let Some(index) = this.sequence.as_ref().and_then(|s| s.program.dragging)
+                {
+                    if let Some(time) = this.sequence_time_at(ev.position.x) {
+                        this.program_drag(index, time, false, cx);
+                    }
+                    return;
+                }
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    let hover = this.sequence_marker_at(ev.position);
+                    if let Some(seq) = this.sequence.as_mut()
+                        && seq.hover_marker != hover
+                    {
+                        seq.hover_marker = hover;
+                        cx.notify();
+                    }
+                    return;
+                }
+                if let Some(time) = this.sequence_time_at(ev.position.x)
+                    && let Some(seq) = this.sequence.as_mut()
+                    && seq.scrub.is_some()
+                {
+                    seq.scrub = Some(time);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                    let time = this.sequence_time_at(ev.position.x);
+                    if let Some(index) = this.sequence.as_ref().and_then(|s| s.program.dragging) {
+                        let at = time.or_else(|| this.sequence.as_ref().map(|s| s.program.cuts[index].at));
+                        if let Some(at) = at {
+                            this.program_drag(index, at, true, cx);
+                        }
+                        return;
+                    }
+                    let Some(seq) = this.sequence.as_mut() else { return };
+                    if seq.scrub.take().is_some()
+                        && let Some(time) = time
+                    {
+                        // Moving by hand shows exactly that moment, even in a gap.
+                        this.sequence_seek_exact(time, cx);
+                    }
+                }),
+            )
+            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, window, cx| {
+                let delta = ev.delta.pixel_delta(px(20.));
+                let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+                let Some(seq) = this.sequence.as_mut() else { return };
+                let bounds = seq.lanes.get();
+                let w = f32::from(bounds.size.width).max(1.);
+                let (a, b) = seq.view;
+                let span = b - a;
+                if ev.modifiers.shift || dx.abs() > dy.abs() {
+                    let shift = -(if dx.abs() > dy.abs() { dx } else { dy }) as f64 / w as f64 * span;
+                    seq.view = seq.clamp_view((a + shift, b + shift));
+                } else {
+                    let anchor = ((f32::from(ev.position.x - bounds.left()) / w).clamp(0., 1.)) as f64;
+                    let factor = (1.0015f64).powf(-dy as f64);
+                    let new_span = span * factor;
+                    let at = a + anchor * span;
+                    seq.view = seq.clamp_view((at - anchor * new_span, at + (1.0 - anchor) * new_span));
+                }
+                seq.panned = Some(Instant::now());
+                let _ = window;
+                cx.stop_propagation();
+                cx.notify();
+            }));
+
+        // A scroll bar under the lanes: where the view is, and by its
+        // thumb's width how far it is zoomed in.
+        let (lo, hi) = seq.bounds();
+        let whole = (hi - lo).max(1e-3);
+        let (thumb_at, thumb_w) = (((a - lo) / whole) as f32, ((b - a) / whole) as f32);
+        let held = seq.bar_drag.is_some();
+        let resizing = matches!(seq.bar_drag, Some(BarDrag { edge: Some(_), .. }));
+        // A dated sequence (surveillance cameras) colours the bar by the time
+        // of day, so night and day stand out at a glance.
+        let dated = seq.model.wall_clock.map(|w| (w as f64 + a, (b - a).max(1e-3)));
+        let weak = cx.entity().downgrade();
+        let bar = canvas(
+            // The thumb's ends, where a press zooms: the resize cursor there.
+            move |bounds, window, _| {
+                let w = f32::from(bounds.size.width);
+                let (tw, tx) = bar_thumb(w, thumb_at, thumb_w);
+                (w > 0. && tw >= 3.0 * GRIP).then(|| {
+                    [tx, tx + tw].map(|x| {
+                        let from = (x - GRIP).max(0.);
+                        let to = (x + GRIP).min(w);
+                        let zone = Bounds::new(
+                            point(bounds.left() + px(from), bounds.top()),
+                            size(px(to - from), bounds.size.height),
+                        );
+                        window.insert_hitbox(zone, gpui::HitboxBehavior::Normal)
+                    })
+                })
+            },
+            move |bounds, ends, window, _| {
+                let w = f32::from(bounds.size.width);
+                if w <= 0. {
+                    return;
+                }
+                if resizing {
+                    window.set_window_cursor_style(gpui::CursorStyle::ResizeLeftRight);
+                } else if let Some(ends) = &ends {
+                    for end in ends {
+                        window.set_cursor_style(gpui::CursorStyle::ResizeLeftRight, end);
+                    }
+                }
+                let (tw, tx) = bar_thumb(w, thumb_at, thumb_w);
+                let thumb = Bounds::new(point(bounds.left() + px(tx), bounds.top() + px(1.)), size(px(tw), px(8.)));
+                // On a light theme muted colours blend together: full strength there.
+                let light = theme.chrome.l > 0.5;
+                let color = if held { theme.text } else { theme.text_dim };
+                if let Some((start, span)) = dated {
+                    // Each slice gets the colour of the time of day right
+                    // above it on the timeline (the cameras' clock), so it
+                    // follows zoom and scrolling.
+                    let step = 3f32;
+                    let mut x = 0f32;
+                    while x < w {
+                        let hours = (start + ((x + step / 2.) / w) as f64 * span) / 3600.0;
+                        let slice = Bounds::new(
+                            point(bounds.left() + px(x), bounds.top() + px(3.5)),
+                            size(px(step.min(w - x)), px(3.)),
+                        );
+                        window.paint_quad(fill(slice, sky(hours.rem_euclid(24.0), light)));
+                        x += step;
+                    }
+                    // The thumb mostly see-through, with an outline, so the
+                    // colours under it still show.
+                    window.paint_quad(
+                        fill(thumb, color.opacity(if held { 0.3 } else { 0.18 }))
+                            .corner_radii(px(4.))
+                            .border_widths(px(1.))
+                            .border_color(color.opacity(0.8)),
+                    );
+                } else {
+                    let track =
+                        Bounds::new(point(bounds.left(), bounds.top() + px(3.)), size(bounds.size.width, px(4.)));
+                    window.paint_quad(fill(track, theme.track).corner_radii(px(2.)));
+                    window.paint_quad(fill(thumb, color.opacity(0.75)).corner_radii(px(4.)));
+                }
+                // Grips at both ends: dragging one zooms (the other end stays).
+                if tw >= 3.0 * GRIP {
+                    let alpha = if resizing { 1.0 } else { 0.8 };
+                    for gx in [tx + 3.0, tx + tw - 5.0] {
+                        let grip =
+                            Bounds::new(point(bounds.left() + px(gx), bounds.top() + px(3.)), size(px(2.), px(4.)));
+                        window.paint_quad(fill(grip, theme.chrome.opacity(alpha)));
+                    }
+                }
+                let down = weak.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || ev.button != MouseButton::Left
+                        || !bounds.contains(&ev.position)
+                    {
+                        return;
+                    }
+                    let x = f32::from(ev.position.x - bounds.left());
+                    let _ = down.update(cx, |this, cx| {
+                        window.focus(&this.focus);
+                        this.sequence_bar_press(x, w, ev.click_count, cx);
+                    });
+                    cx.stop_propagation();
+                });
+                if held {
+                    let moved = weak.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            let x = f32::from(ev.position.x - bounds.left());
+                            let _ = moved.update(cx, |this, cx| this.sequence_bar_drag(x, w, cx));
+                        }
+                    });
+                    let up = weak.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            let _ = up.update(cx, |this, cx| {
+                                if let Some(seq) = this.sequence.as_mut() {
+                                    seq.bar_drag = None;
+                                }
+                                cx.notify();
+                            });
+                        }
+                    });
+                }
+            },
+        )
+        .size_full();
+        let bar = div().id("seq-bar").h(px(BAR_H)).cursor_pointer().child(bar);
+
+        div()
+            .id("sequence-panel")
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(t.chrome)
+            .pb_1()
+            .child(header)
+            .child(div().flex().child(labels).child(div().flex_1().min_w_0().flex().flex_col().child(lanes).child(bar)))
+            .into_any_element()
+    }
+
+    /// The sequence's tools menu (the "…" at the end of its header).
+    pub(super) fn open_sequence_processes(&mut self, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let applause = seq.source.is_some() && seq.cameras.get(seq.active).is_some_and(|c| c.audio.is_some());
+        let items = vec![
+            super::menu::MenuItem::action("Make applause track", |this, window, cx| {
+                this.make_applause_track(window, cx)
+            })
+            .enabled(applause),
+        ];
+        // Below the button, its right edge at the pointer's.
+        let pos = gpui::point(pos.x - px(220.), pos.y + px(14.));
+        self.open_menu(items, pos, None, cx);
+    }
+
+    fn sequence_chip(
+        &self,
+        id: &'static str,
+        label: &str,
+        on: bool,
+        tip: &str,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let t = self.theme;
+        div()
+            .id(id)
+            .px_2()
+            .py(px(2.))
+            .rounded(px(5.))
+            .text_size(px(11.))
+            .cursor_pointer()
+            .when(on, |d| d.bg(t.accent_soft).text_color(t.text))
+            .when(!on, |d| d.text_color(t.text_dim).hover(|s| s.bg(t.hover)))
+            .child(label.to_owned())
+            .tooltip(tooltip(tip.to_owned(), t))
+            .on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
+            .into_any_element()
+    }
+
+    /// The control bar's progress bar: the whole span of the recordings.
+    pub(super) fn sequence_seek_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let position = self.sequence.as_ref().and_then(|s| s.scrub).or_else(|| self.sequence_position()).unwrap_or(0.0);
+        let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
+        let (a, b) = seq.fit_all();
+        let frac = ((position - a) / (b - a).max(1e-3)).clamp(0.0, 1.0) as f32;
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        let measured = bounds.clone();
+        div()
+            .id("seq-seek")
+            .flex_1()
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(
+                div()
+                    .relative()
+                    .h(px(4.))
+                    .w_full()
+                    .rounded_full()
+                    .bg(t.track)
+                    .child(canvas(move |b, _, _| measured.set(b), |_, _, _, _| {}).absolute().size_full())
+                    .child(
+                        div().absolute().top_0().left_0().h_full().w(relative(frac)).rounded_full().bg(t.brand(90.)),
+                    ),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus);
+                    let r = bounds.get();
+                    let w = f32::from(r.size.width);
+                    if w > 0. {
+                        let f = (f32::from(ev.position.x - r.left()) / w).clamp(0., 1.) as f64;
+                        this.sequence_seek_exact(a + f * (b - a), cx);
+                    }
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// The event under a point of the timeline's event row.
+    fn sequence_marker_at(&self, position: gpui::Point<Pixels>) -> Option<(usize, f32)> {
+        let seq = self.sequence.as_ref()?;
+        let bounds = seq.lanes.get();
+        let y = f32::from(position.y - bounds.top());
+        if !(RULER_H - 2. ..=RULER_H + MARKER_H + 2.).contains(&y) {
+            return None;
+        }
+        let w = f32::from(bounds.size.width);
+        let x = f32::from(position.x - bounds.left());
+        let (a, b) = seq.view;
+        let span = (b - a).max(1e-3);
+        let x_of = |time: f64| ((time - a) / span) as f32 * w;
+        seq.model
+            .markers
+            .iter()
+            .position(|m| x >= x_of(m.start) - 3. && x <= x_of(m.start + m.duration).max(x_of(m.start) + 2.) + 3.)
+            .map(|i| (i, x))
+    }
+
+    /// A press on the scroll bar: on the thumb it starts dragging it,
+    /// beside it the view centres there, a double click shows everything.
+    fn sequence_bar_press(&mut self, x: f32, w: f32, clicks: usize, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if clicks > 1 {
+            seq.view = seq.fit_all();
+        } else {
+            let (lo, hi) = seq.bounds();
+            let whole = (hi - lo).max(1e-3);
+            let (a, b) = seq.view;
+            let (tw, tx) = bar_thumb(w, ((a - lo) / whole) as f32, ((b - a) / whole) as f32);
+            if x < tx || x > tx + tw {
+                let at = lo + (x / w) as f64 * whole;
+                let half = (b - a) / 2.0;
+                seq.view = seq.clamp_view((at - half, at + half));
+            }
+            // Near an end of the thumb: that end moves (zoom); elsewhere the whole thumb.
+            let (tw, tx) = bar_thumb(w, ((seq.view.0 - lo) / whole) as f32, ((seq.view.1 - seq.view.0) / whole) as f32);
+            let edge = if tw < 3.0 * GRIP {
+                None
+            } else if (x - tx).abs() <= GRIP {
+                Some(false)
+            } else if (x - (tx + tw)).abs() <= GRIP {
+                Some(true)
+            } else {
+                None
+            };
+            seq.bar_drag = Some(BarDrag { from: x, view: seq.view, edge });
+        }
+        seq.panned = Some(Instant::now());
+        cx.notify();
+    }
+
+    fn sequence_bar_drag(&mut self, x: f32, w: f32, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some(BarDrag { from, view: (start, end), edge }) = seq.bar_drag else { return };
+        let (lo, hi) = seq.bounds();
+        if let Some(right) = edge {
+            // One end follows the pointer, the other stays: zoom.
+            let moved = (x - from) as f64 / w.max(1.0) as f64 * (hi - lo);
+            let min = 5.0;
+            seq.view = if right {
+                (start, (end + moved).clamp(start + min, hi))
+            } else {
+                ((start + moved).clamp(lo, end - min), end)
+            };
+            seq.panned = Some(Instant::now());
+            cx.notify();
+            return;
+        }
+        let (a, b) = (start, end);
+        let span = b - a;
+        let (tw, _) = bar_thumb(w, 0.0, (span / (hi - lo).max(1e-3)) as f32);
+        // The thumb's free travel covers the rest of the range.
+        let per_px = ((hi - lo) - span) / (w - tw).max(1.0) as f64;
+        let to = start + (x - from) as f64 * per_px;
+        seq.view = seq.clamp_view((to, to + span));
+        seq.panned = Some(Instant::now());
+        cx.notify();
+    }
+
+    fn sequence_time_at(&self, x: Pixels) -> Option<f64> {
+        let seq = self.sequence.as_ref()?;
+        let bounds = seq.lanes.get();
+        let w = f32::from(bounds.size.width);
+        if w <= 0. {
+            return None;
+        }
+        let f = (f32::from(x - bounds.left()) / w).clamp(0., 1.) as f64;
+        Some(seq.view.0 + f * (seq.view.1 - seq.view.0))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_lanes(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    model: &Sequence,
+    cameras: &[Camera],
+    active: usize,
+    (a, b): (f64, f64),
+    playhead: f64,
+    (step, origin): (f64, f64),
+    (lane, scroll): (f32, f32),
+    in_out: (Option<f64>, Option<f64>),
+    program: Option<&[super::program::Cut]>,
+    t: Theme,
+) {
+    let width = f32::from(bounds.size.width);
+    if width <= 0. {
+        return;
+    }
+    let span = (b - a).max(1e-3);
+    let x_of = |time: f64| ((time - a) / span) as f32 * width;
+    let mut rect = |x: f32, y: f32, w: f32, h: f32, color: Hsla| {
+        let x0 = x.max(0.);
+        let x1 = (x + w).min(width);
+        if x1 > x0 {
+            window.paint_quad(fill(
+                Bounds::new(point(bounds.left() + px(x0), bounds.top() + px(y)), size(px(x1 - x0), px(h))),
+                color,
+            ));
+        }
+    };
+    // Grid lines at the ruler's steps, brighter at midnight.
+    let mut tick = ((a + origin) / step).ceil() * step - origin;
+    let mut n = 0;
+    while tick <= b && n < 200 {
+        let midnight = ((tick + origin).rem_euclid(DAY)).abs() < 0.5;
+        let color: Hsla = if midnight { t.text_dim } else { t.border.opacity(0.6) };
+        rect(x_of(tick), 0., 1., f32::from(bounds.size.height), color);
+        tick += step;
+        n += 1;
+    }
+    // Events.
+    for marker in model.markers.iter().filter(|m| m.start <= b && m.start + m.duration >= a) {
+        let color: Hsla = rgb(clip_color(&marker.color).unwrap_or(0x3d7fd6)).into();
+        let x = x_of(marker.start);
+        let w = (x_of(marker.start + marker.duration) - x).max(2.);
+        rect(x, RULER_H + 1., w, MARKER_H - 3., color);
+    }
+    // The program: each part in its camera's colour, a dark line at each cut.
+    let mut rows_top = RULER_H + MARKER_H;
+    if let Some(cuts) = program {
+        let y = rows_top + 1.;
+        rect(0., y, width, PROGRAM_H - 2., t.border.opacity(0.35));
+        for (i, cut) in cuts.iter().enumerate() {
+            let end = cuts.get(i + 1).map_or(model.duration(), |c| c.at);
+            if end < a || cut.at > b {
+                continue;
+            }
+            if cut.camera == super::program::NONE {
+                continue;
+            }
+            let (x0, x1) = (x_of(cut.at), x_of(end));
+            rect(x0, y, (x1 - x0).max(1.), PROGRAM_H - 2., rgb(camera_color(cut.camera)).into());
+            rect(x0, y, 1., PROGRAM_H - 2., rgb(0x101010).into());
+        }
+        rows_top += PROGRAM_H;
+    }
+    // A row per camera, scrolled, cut off at the lanes' top and bottom.
+    let rows_bottom = f32::from(bounds.size.height);
+    let mut row_rect = |x: f32, y: f32, w: f32, h: f32, color: Hsla| {
+        let (y0, y1) = (y.max(rows_top), (y + h).min(rows_bottom));
+        if y1 > y0 {
+            rect(x, y0, w, y1 - y0, color);
+        }
+    };
+    for (row, camera) in cameras.iter().enumerate() {
+        let y = rows_top + row as f32 * lane - scroll;
+        if y >= rows_bottom || y + lane <= rows_top {
+            continue;
+        }
+        if row == active {
+            row_rect(0., y, width, lane, t.accent_soft.opacity(0.35));
+        }
+        let Some(track) = SequencePlayback::camera_track(camera) else { continue };
+        let video = camera.video.is_some();
+        let default = if video { 0x4a6fa5 } else { 0x4f8a5b };
+        for clip in model.tracks[track].clips.iter().filter(|c| c.start <= b && c.end() >= a) {
+            let base = clip.color.as_deref().and_then(clip_color).unwrap_or(default);
+            let color: Hsla = rgb(base).into();
+            let color = if row == active { color } else { color.opacity(0.7) };
+            let x = x_of(clip.start);
+            let w = (x_of(clip.end()) - x).max(1.);
+            row_rect(x, y + 3., w, lane - 6., color);
+            if w > 6. {
+                // A thin dark edge between consecutive clips.
+                row_rect(x, y + 3., 1., lane - 6., rgb(0x101010).into());
+            }
+        }
+    }
+    // Where the lanes are scrolled to, when they don't all fit.
+    let total = cameras.len() as f32 * lane;
+    let shown = rows_bottom - rows_top;
+    if total > shown + 0.5 {
+        let h = (shown * shown / total).max(12.);
+        let y = rows_top + (shown - h) * (scroll / (total - shown)).clamp(0., 1.);
+        rect(width - 3., y, 3., h, t.text_dim.opacity(0.6));
+    }
+    // In–Out: shaded between, a line at each with a flag at the top
+    // pointing into the range (In's to the right, Out's to the left).
+    let height = f32::from(bounds.size.height);
+    let mark = Hsla::from(gpui::rgb(0x4fc3f7));
+    if let (Some(i), Some(o)) = in_out {
+        rect(x_of(i), 0., x_of(o) - x_of(i), height, mark.opacity(0.22));
+        rect(x_of(i), 0., x_of(o) - x_of(i), 3., mark);
+    }
+    for (at, is_in) in [(in_out.0, true), (in_out.1, false)] {
+        let Some(at) = at else { continue };
+        let x = x_of(at);
+        rect(x - 1., 0., 2., height, mark);
+        rect(if is_in { x - 1. } else { x - 9. }, 0., 10., 12., mark);
+    }
+    // Playhead.
+    let x = x_of(playhead);
+    rect(x - 1., 0., 2., f32::from(bounds.size.height), t.accent);
+}
+
+/// A grid cell for the chrome: camera, name, whether it records now,
+/// whether its picture is from before a jump still under way, the colour
+/// transform applied to it, and the size setter of the player drawing it.
+pub(super) type GridCell = (usize, String, bool, bool, Option<String>, Box<dyn Fn(u32, u32)>);
+
+/// The scroll bar's thumb in a bar `w` wide: its width and left edge, for a
+/// view starting at `at` and `share` wide (both parts of the whole range).
+/// A thumb is never too small to take hold of.
+/// Dragging the timeline's scroll bar.
+#[derive(Clone, Copy)]
+struct BarDrag {
+    /// Where the press was (x).
+    from: f32,
+    /// The view then.
+    view: (f64, f64),
+    /// An end of the thumb (`true`: the right one) that is dragged to zoom; `None`: the whole thumb.
+    edge: Option<bool>,
+}
+
+/// How near an end of the scroll bar's thumb a press grabs that end (px).
+const GRIP: f32 = 7.0;
+
+fn bar_thumb(w: f32, at: f32, share: f32) -> (f32, f32) {
+    let tw = (share * w).clamp(24f32.min(w), w);
+    let free = (1.0 - share).max(1e-6);
+    let tx = (at / free).clamp(0., 1.) * (w - tw);
+    (tw, tx)
+}
+
+/// Filmstrip pictures of the sequence's files, for hovering over the
+/// timeline: from the cache that playing a file fills, never made here.
+#[derive(Default)]
+struct Thumbs {
+    files: std::collections::HashMap<std::path::PathBuf, ThumbFile>,
+    /// Caches read in the background, to be taken in.
+    inbox: Arc<parking_lot::Mutex<Vec<ReadCache>>>,
+    /// The picture shown: its file and sample.
+    shown: Option<(std::path::PathBuf, usize, super::thumbnails::Preview)>,
+}
+
+/// A file's pictures as read in the background (`None`: there are none yet).
+type ReadCache = (std::path::PathBuf, Option<ThumbFile>);
+
+enum ThumbFile {
+    Reading,
+    /// No pictures yet; playing the file may make them, so look again later.
+    Missing(Instant),
+    /// A filmstrip: pictures through the file.
+    Ready(Arc<HoverCache>),
+    /// Only the file's one picture, as the playlist shows it.
+    Single(crate::engine::thumbnails::Thumbnail),
+}
+
+use crate::engine::thumbnails::cache::HoverCache;
+
+/// Files whose caches are kept at once.
+const THUMB_FILES: usize = 48;
+
+impl Thumbs {
+    /// Whether caches came in since last asked (the view redraws).
+    fn loaded(&self) -> bool {
+        !self.inbox.lock().is_empty()
+    }
+
+    /// The picture of `camera` at timeline time `t`, and the image it
+    /// replaced (to be freed).
+    #[allow(clippy::too_many_arguments)]
+    fn picture(
+        &mut self,
+        model: &Sequence,
+        cameras: &[Camera],
+        camera: usize,
+        t: f64,
+        policy: crate::engine::thumbnails::ThumbnailPolicy,
+        directory: std::path::PathBuf,
+        wake: Option<Wake>,
+    ) -> (Option<(super::thumbnails::Preview, bool)>, Option<gpui::ImageId>) {
+        for (path, file) in self.inbox.lock().drain(..) {
+            self.files.insert(path, file.unwrap_or(ThumbFile::Missing(Instant::now())));
+        }
+        let Some(track) = cameras.get(camera).and_then(|c| c.video) else { return (None, None) };
+        let Some(clip) = model.clip_at(track, t).map(|i| &model.tracks[track].clips[i]) else { return (None, None) };
+        let at = clip.file_time(t);
+        let cache = match self.files.get(&clip.path) {
+            Some(ThumbFile::Ready(cache)) => cache.clone(),
+            Some(ThumbFile::Single(thumbnail)) => {
+                // The same picture wherever the pointer is on the clip.
+                if let Some((path, usize::MAX, preview)) = &self.shown
+                    && *path == clip.path
+                {
+                    return (Some((preview.clone(), false)), None);
+                }
+                let thumbnail =
+                    crate::engine::thumbnails::Thumbnail { time: thumbnail.time, image: thumbnail.image.clone() };
+                let preview = super::thumbnails::Preview::from_bgra(thumbnail);
+                let old = self.shown.replace((clip.path.clone(), usize::MAX, preview.clone()));
+                return (Some((preview, false)), old.map(|(_, _, p)| p.image.id));
+            }
+            Some(ThumbFile::Reading) => return (None, None),
+            Some(ThumbFile::Missing(since)) if since.elapsed() < Duration::from_secs(20) => return (None, None),
+            _ => {
+                self.read(clip.path.clone(), policy, directory, wake);
+                return (None, None);
+            }
+        };
+        let times: Vec<f64> = cache.sample_times().collect();
+        let index = times.partition_point(|time| *time < at);
+        let index = [index.saturating_sub(1), index.min(times.len().saturating_sub(1))]
+            .into_iter()
+            .min_by(|x, y| (times[*x] - at).abs().total_cmp(&(times[*y] - at).abs()));
+        let Some(index) = index.filter(|_| !times.is_empty()) else { return (None, None) };
+        if let Some((path, i, preview)) = &self.shown
+            && *path == clip.path
+            && *i == index
+        {
+            return (Some((preview.clone(), true)), None);
+        }
+        let Ok(mut thumbnail) = cache.decode_at(index, &AtomicBool::new(false)) else { return (None, None) };
+        // Decoded as RGBA; pictures are drawn from BGRA, as the filmstrip's,
+        // with the file's colour transform.
+        crate::engine::color::thumbnail_to_bgra(&clip.path, thumbnail.image.as_mut());
+        let preview = super::thumbnails::Preview::from_bgra(thumbnail);
+        let old = self.shown.replace((clip.path.clone(), index, preview.clone()));
+        (Some((preview, true)), old.map(|(_, _, p)| p.image.id))
+    }
+
+    fn read(
+        &mut self,
+        path: std::path::PathBuf,
+        policy: crate::engine::thumbnails::ThumbnailPolicy,
+        directory: std::path::PathBuf,
+        wake: Option<Wake>,
+    ) {
+        if self.files.len() >= THUMB_FILES {
+            self.files.retain(|_, file| matches!(file, ThumbFile::Reading));
+        }
+        self.files.insert(path.clone(), ThumbFile::Reading);
+        let inbox = self.inbox.clone();
+        let _ = std::thread::Builder::new().name("seq-thumbs".into()).spawn(move || {
+            let stop = AtomicBool::new(false);
+            let source = MediaSource::File(path.clone());
+            let file =
+                crate::engine::probe::probe(&source, &crate::engine::EngineConfig::default()).and_then(|probe| {
+                    read_thumbnails(&path, probe.video_stream?, probe.duration, policy, &directory, &stop)
+                });
+            inbox.lock().push((path, file));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+}
+
+/// The best pictures there are of a file, made by anything before: a
+/// filmstrip as the settings ask for, else any filmstrip of it, else the
+/// one picture the playlist shows for it.
+fn read_thumbnails(
+    path: &Path,
+    stream: usize,
+    duration: f64,
+    policy: crate::engine::thumbnails::ThumbnailPolicy,
+    directory: &Path,
+    stop: &AtomicBool,
+) -> Option<ThumbFile> {
+    use crate::engine::thumbnails::sequence::{SourcePictures, best_cached};
+    Some(match best_cached(path, stream, duration, policy, directory, stop)? {
+        SourcePictures::Filmstrip(cache) => ThumbFile::Ready(Arc::new(cache)),
+        SourcePictures::Single(mut picture) => {
+            // Decoded as RGBA; pictures are drawn from BGRA.
+            crate::engine::color::thumbnail_to_bgra(path, picture.image.as_mut());
+            ThumbFile::Single(picture)
+        }
+    })
+}
+
+/// The colour of the sky at `hours` past midnight: night blue, a rosy
+/// dawn, yellowish day, an orange evening and a violet dusk. Muted on a dark
+/// theme, at full strength on a light one (`light`).
+fn sky(hours: f64, light: bool) -> Hsla {
+    const STOPS: [(f64, [f32; 3]); 9] = [
+        (0.0, [30., 45., 95.]),
+        (4.5, [38., 56., 115.]),
+        (6.5, [196., 118., 96.]),
+        (9.0, [212., 188., 104.]),
+        (16.0, [218., 194., 108.]),
+        (18.5, [228., 140., 62.]),
+        (20.5, [148., 82., 112.]),
+        (22.0, [36., 52., 106.]),
+        (24.0, [30., 45., 95.]),
+    ];
+    let i = STOPS.iter().rposition(|(h, _)| *h <= hours).unwrap_or(0).min(STOPS.len() - 2);
+    let ((h0, c0), (h1, c1)) = (STOPS[i], STOPS[i + 1]);
+    let f = (((hours - h0) / (h1 - h0)).clamp(0.0, 1.0)) as f32;
+    // Muted on dark: enough to tell night from day, not to draw the eye.
+    let strength = if light { 1.0 } else { 0.7 };
+    let mix = |k: usize| ((c0[k] + (c1[k] - c0[k]) * f) * strength).round() as u32;
+    rgb((mix(0) << 16) | (mix(1) << 8) | mix(2)).into()
+}
+
+impl PlayerView {
+    /// Writes each camera clip's colour transform, as the settings now
+    /// resolve it, into the open sequence's timeline when NAVP made it (for
+    /// its Resolve script). Others keep theirs in NAVP's settings only.
+    /// Reads the files' metadata in the background.
+    pub(super) fn sequence_colors_changed(&mut self, _cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let Some(source) = seq.source.clone() else { return };
+        if !seq.model.navp_made {
+            return;
+        }
+        let store = self.media_overrides.read();
+        let global = self.settings.color_transform.clone();
+        let mut files: Vec<(PathBuf, crate::engine::color::ColorTransform, f32)> = Vec::new();
+        for clip in seq.model.tracks.iter().filter(|t| t.video).flat_map(|t| &t.clips) {
+            if !files.iter().any(|(p, ..)| *p == clip.path) {
+                let o = store.effective(&clip.path);
+                files.push((
+                    clip.path.clone(),
+                    o.color.unwrap_or_else(|| global.clone()),
+                    o.exposure.unwrap_or(self.settings.log_exposure),
+                ));
+            }
+        }
+        drop(store);
+        let dir = crate::settings::lut_dir();
+        let last_node = self.settings.resolve_transform_last_node;
+        let spawned = std::thread::Builder::new().name("colour-otio".into()).spawn(move || {
+            super::background_priority::lower();
+            let transforms = files
+                .into_iter()
+                .map(|(path, choice, exposure)| {
+                    let resolved = crate::engine::color::for_file(&path, &choice, exposure, &dir);
+                    (path, resolved)
+                })
+                .collect();
+            if let Err(e) = crate::sequence::write_color_transforms(&source, &transforms, last_node) {
+                log::warn!("colour transforms into {}: {e:#}", source.display());
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("colour transforms: {e}");
+        }
+    }
+}

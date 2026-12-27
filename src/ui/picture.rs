@@ -1,0 +1,423 @@
+//! The video picture, drawn by a view of its own.
+//!
+//! A new video frame used to re-render the whole window: every element of
+//! the menus, control bar, overlays and dialogs was laid out and painted
+//! again 60 times a second, most of the UI thread's time during playback.
+//! Now a frame notifies only this view, which paints the picture beneath the
+//! rest of the window ([`Chrome`]). GPUI re-renders the root (an ancestor),
+//! which only holds the two, and replays the cached chrome as it was. The
+//! chrome is redrawn when the player notifies (state changes, the 200 ms
+//! tick while playing, subtitle changes; see `on_engine_wake`).
+
+use super::player::{Aspect, PlayerView};
+use super::render::video_rect;
+use crate::engine::types::Backdrop;
+use gpui::{
+    Bounds, ContentMask, Context, Corners, IntoElement, Pixels, Render, RenderImage, Styled, WeakEntity, Window,
+    canvas, div, point, px, size,
+};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub struct Picture {
+    pub frame: Option<Arc<RenderImage>>,
+    /// The frame's size in pixels, and the border of repeated edge pixels
+    /// around it (see `engine::present`).
+    pub size: (u32, u32),
+    pub pad: u32,
+    pub aspect: Aspect,
+    pub zoom: f32,
+    /// The video area, as the chrome laid it out. Its prepaint stores it, and
+    /// every prepaint runs before any paint, so painting reads this frame's.
+    pub area: Rc<Cell<Bounds<Pixels>>>,
+    /// Several cameras of a sequence at once, instead of `frame` alone.
+    pub grid: Option<Grid>,
+    /// The picture is from before a seek still under way: shown darker.
+    pub dimmed: bool,
+    /// Set when the picture is transparent: what is drawn beneath it.
+    pub backdrop: Option<Backdrop>,
+    /// The checkerboard drawn beneath transparent pictures (see [`Checker`]),
+    /// and ones replaced, freed a few renders later.
+    checker: Option<Checker>,
+    old_checkers: Vec<(Arc<RenderImage>, u8)>,
+}
+
+/// A checkerboard of squares of one size on screen, whatever the picture's
+/// size: one texture as large as the video area has been, drawn beneath a
+/// transparent picture and clipped to it.
+#[derive(Clone)]
+pub struct Checker {
+    image: Arc<RenderImage>,
+    /// Its size in pixels.
+    size: (u32, u32),
+    scale: f32,
+}
+
+/// The checkerboard's squares, in logical pixels.
+const CHECKER_SQUARE: f32 = 16.0;
+
+impl Checker {
+    fn new(w: u32, h: u32, scale: f32) -> Option<Self> {
+        let cell = ((CHECKER_SQUARE * scale).round() as u32).max(1);
+        let (a, b) = crate::engine::alpha::backdrop_colours(Backdrop::Checkerboard);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        for (y, row) in buf.chunks_exact_mut((w * 4) as usize).enumerate() {
+            for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let c = if (x as u32 / cell + y as u32 / cell).is_multiple_of(2) { a } else { b };
+                // BGRA.
+                px.copy_from_slice(&[c[2], c[1], c[0], 255]);
+            }
+        }
+        let img = image::RgbaImage::from_raw(w, h, buf)?;
+        Some(Self {
+            image: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)])),
+            size: (w, h),
+            scale,
+        })
+    }
+}
+
+impl Picture {
+    pub fn new(area: Rc<Cell<Bounds<Pixels>>>) -> Self {
+        Self {
+            frame: None,
+            size: (0, 0),
+            pad: 0,
+            aspect: Aspect::Auto,
+            zoom: 1.0,
+            area,
+            grid: None,
+            dimmed: false,
+            backdrop: None,
+            checker: None,
+            old_checkers: Vec::new(),
+        }
+    }
+
+    /// A checkerboard covering the video area while a picture on show
+    /// needs one (made again only when the area outgrows it), and textures
+    /// of ones replaced freed once no frame in flight draws them.
+    fn update_checker(&mut self, window: &mut Window) {
+        self.old_checkers.retain_mut(|(image, renders)| {
+            *renders = renders.saturating_sub(1);
+            if *renders == 0 {
+                let _ = window.drop_image(image.clone());
+            }
+            *renders > 0
+        });
+        let wanted = self.backdrop == Some(Backdrop::Checkerboard)
+            || self.grid.as_ref().is_some_and(|g| g.tiles.iter().any(|t| t.backdrop == Some(Backdrop::Checkerboard)));
+        let scale = window.scale_factor();
+        let b = self.area.get();
+        let (w, h) =
+            ((f32::from(b.size.width) * scale).ceil() as u32, (f32::from(b.size.height) * scale).ceil() as u32);
+        let fits = |c: &Checker| c.scale == scale && c.size.0 >= w && c.size.1 >= h;
+        if (!wanted || self.checker.as_ref().is_some_and(|c| !fits(c)))
+            && let Some(old) = self.checker.take()
+        {
+            self.old_checkers.push((old.image, super::player::RETIRE_AFTER));
+        }
+        if wanted && self.checker.is_none() && w > 0 && h > 0 {
+            // A little larger, so growing the window by a little doesn't
+            // make it again.
+            let round = |v: u32| v.div_ceil(256) * 256;
+            self.checker = Checker::new(round(w), round(h), scale);
+        }
+    }
+}
+
+/// Draws the backdrop of a transparent picture in `r` (clipped to `mask`).
+fn paint_backdrop(
+    window: &mut Window,
+    r: Bounds<Pixels>,
+    mask: Bounds<Pixels>,
+    backdrop: Backdrop,
+    checker: Option<&Checker>,
+) {
+    let visible = r.intersect(&mask);
+    let fill = |c: [u8; 3]| gpui::rgb(((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32);
+    match (backdrop, checker) {
+        (Backdrop::Checkerboard, Some(checker)) => {
+            // Squares from the picture's corner, unless zoomed past it.
+            let origin = point(r.origin.x.max(mask.origin.x), r.origin.y.max(mask.origin.y));
+            let size = size(px(checker.size.0 as f32 / checker.scale), px(checker.size.1 as f32 / checker.scale));
+            let (a, _) = crate::engine::alpha::backdrop_colours(backdrop);
+            window.paint_quad(gpui::fill(visible, fill(a)));
+            window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
+                let _ =
+                    window.paint_image(Bounds::new(origin, size), Corners::default(), checker.image.clone(), 0, false);
+            });
+        }
+        _ => {
+            let (a, _) = crate::engine::alpha::backdrop_colours(backdrop);
+            window.paint_quad(gpui::fill(visible, fill(a)));
+        }
+    }
+}
+
+/// Pictures side by side in equal cells.
+#[derive(Clone, Default)]
+pub struct Grid {
+    pub cells: usize,
+    pub tiles: Vec<GridTile>,
+    /// The cell framed as the chosen one.
+    pub highlight: Option<usize>,
+    /// The cell shown large, the others small in a corner.
+    pub focus: Option<usize>,
+    /// Where the small cells go.
+    pub inset: Corner,
+}
+
+#[derive(Clone)]
+pub struct GridTile {
+    pub cell: usize,
+    /// From before a seek still under way: shown darker.
+    pub dimmed: bool,
+    pub frame: Arc<RenderImage>,
+    pub size: (u32, u32),
+    pub pad: u32,
+    pub backdrop: Option<Backdrop>,
+}
+
+/// Columns and rows for `n` 16:9 pictures in `area`, the pictures as large as they can be.
+pub fn grid_shape(area: Bounds<Pixels>, n: usize) -> (usize, usize) {
+    let (w, h) = (f32::from(area.size.width).max(1.), f32::from(area.size.height).max(1.));
+    (1..=n.max(1))
+        .map(|cols| (cols, n.max(1).div_ceil(cols)))
+        .max_by(|a, b| {
+            let fit = |(c, r): (usize, usize)| (w / c as f32 / 16.).min(h / r as f32 / 9.);
+            fit(*a).total_cmp(&fit(*b)).then(b.0.cmp(&a.0))
+        })
+        .unwrap_or((1, 1))
+}
+
+/// Cell `i` of `n` in `area`; with `focus`, that cell fills the area and
+/// the others keep their places in a small grid in its bottom-right corner.
+/// Where the small cells of a grid with one camera large go: their corner and
+/// size, and what covers the bottom of the area (fullscreen controls), which
+/// they stay above.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Corner {
+    pub inset: f32,
+    pub layout: crate::settings::SmallGrid,
+}
+
+pub fn grid_cell(area: Bounds<Pixels>, n: usize, focus: Option<usize>, corner: Corner, i: usize) -> Bounds<Pixels> {
+    let Some(focus) = focus.filter(|f| *f < n) else { return even_cell(area, n, i) };
+    if i == focus {
+        return area;
+    }
+    // The small grid keeps the cameras' places relative to one another (the
+    // large grid's columns and rows), without rows or columns left empty by
+    // the large one, and sits in the bottom-right corner; 16:9 cells, so a
+    // picture fills its cell.
+    let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+    let (cols, _) = grid_shape(area, n);
+    let place = |j: usize| (j % cols, j / cols);
+    let mut used_cols: Vec<usize> = (0..n).filter(|&j| j != focus).map(|j| place(j).0).collect();
+    let mut used_rows: Vec<usize> = (0..n).filter(|&j| j != focus).map(|j| place(j).1).collect();
+    used_cols.sort_unstable();
+    used_cols.dedup();
+    used_rows.sort_unstable();
+    used_rows.dedup();
+    let (cols, rows) = (used_cols.len().max(1), used_rows.len().max(1));
+    let c = used_cols.iter().position(|&x| x == place(i).0).unwrap_or(0);
+    let r = used_rows.iter().position(|&x| x == place(i).1).unwrap_or(0);
+    let (margin, gap) = (12., 2.);
+    let inset = corner.inset;
+    let share = corner.layout.size.share();
+    let cell_w = (w * 0.2 * share / 0.45)
+        .min((w * share - gap * (cols - 1) as f32) / cols as f32)
+        .min(((h - inset) * share - gap * (rows - 1) as f32) / rows as f32 * 16. / 9.);
+    let cell_w = cell_w.max(16.);
+    let cell_h = cell_w * 9. / 16.;
+    let grid_w = cols as f32 * cell_w + (cols - 1) as f32 * gap;
+    let grid_h = rows as f32 * cell_h + (rows - 1) as f32 * gap;
+    use crate::settings::GridCorner;
+    let left = match corner.layout.corner {
+        GridCorner::BottomRight | GridCorner::TopRight => w - grid_w - margin,
+        GridCorner::BottomLeft | GridCorner::TopLeft => margin,
+    };
+    let top = match corner.layout.corner {
+        GridCorner::BottomRight | GridCorner::BottomLeft => (h - grid_h - margin - inset).max(margin),
+        // Below the large picture's name.
+        GridCorner::TopRight | GridCorner::TopLeft => 36.,
+    };
+    Bounds::new(
+        point(
+            area.origin.x + px(left + c as f32 * (cell_w + gap)),
+            area.origin.y + px(top + r as f32 * (cell_h + gap)),
+        ),
+        size(px(cell_w), px(cell_h)),
+    )
+}
+
+/// Cell `i` of `n` equal cells in `area`.
+fn even_cell(area: Bounds<Pixels>, n: usize, i: usize) -> Bounds<Pixels> {
+    let (cols, rows) = grid_shape(area, n);
+    let gap = 2.;
+    let w = (f32::from(area.size.width) - gap * (cols - 1) as f32) / cols as f32;
+    let h = (f32::from(area.size.height) - gap * (rows - 1) as f32) / rows as f32;
+    let (c, r) = (i % cols, i / cols);
+    Bounds::new(
+        point(area.origin.x + px(c as f32 * (w + gap)), area.origin.y + px(r as f32 * (h + gap))),
+        size(px(w.max(1.)), px(h.max(1.))),
+    )
+}
+
+/// Draws one picture in `b`, over its backdrop when it is transparent.
+#[allow(clippy::too_many_arguments)]
+fn paint_frame(
+    window: &mut Window,
+    b: Bounds<Pixels>,
+    img: Arc<RenderImage>,
+    fsize: (u32, u32),
+    pad: f32,
+    aspect: Aspect,
+    zoom: f32,
+    backdrop: Option<(Backdrop, Option<&Checker>)>,
+) {
+    let r = picture_rect(b, fsize, aspect, zoom, window.scale_factor());
+    if let Some((backdrop, checker)) = backdrop {
+        paint_backdrop(window, r, b, backdrop, checker);
+    }
+    // The image carries a border of repeated edge pixels so the
+    // GPU's filtering never reaches past the picture: draw it
+    // that much larger, clipped to the picture (and the area,
+    // when zoomed in).
+    let (px_w, px_h) =
+        (f32::from(r.size.width) / fsize.0.max(1) as f32, f32::from(r.size.height) / fsize.1.max(1) as f32);
+    let padded = Bounds::new(
+        point(r.origin.x - px(pad * px_w), r.origin.y - px(pad * px_h)),
+        size(r.size.width + px(2. * pad * px_w), r.size.height + px(2. * pad * px_h)),
+    );
+    window.with_content_mask(Some(ContentMask { bounds: r.intersect(&b) }), |window| {
+        let _ = window.paint_image(padded, Corners::default(), img, 0, false);
+    });
+}
+
+impl Render for Picture {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.update_checker(window);
+        let (frame, fsize, pad, aspect, zoom) =
+            (self.frame.clone(), self.size, self.pad as f32, self.aspect, self.zoom);
+        let (backdrop, checker) = (self.backdrop, self.checker.clone());
+        let area = self.area.clone();
+        let grid = self.grid.clone();
+        let dimmed = self.dimmed;
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let b = area.get();
+                if b.size.width <= px(0.) || b.size.height <= px(0.) {
+                    return;
+                }
+                window.paint_quad(gpui::fill(b, gpui::black()));
+                if let Some(grid) = grid {
+                    // The large picture first, the small ones over it.
+                    let mut order: Vec<usize> = (0..grid.cells).collect();
+                    order.sort_by_key(|i| Some(*i) != grid.focus);
+                    for i in order {
+                        let cell = grid_cell(b, grid.cells, grid.focus, grid.inset, i);
+                        let tile = grid.tiles.iter().find(|t| t.cell == i);
+                        // A small camera with nothing to show lets the large
+                        // picture beneath show through.
+                        let small = grid.focus.is_some_and(|f| f != i);
+                        let empty =
+                            if small && tile.is_none() { gpui::rgba(0x0c0c0c80) } else { gpui::rgba(0x0c0c0cff) };
+                        window.paint_quad(gpui::fill(cell, empty));
+                        if let Some(tile) = tile {
+                            let (frame, size, pad) = (tile.frame.clone(), tile.size, tile.pad as f32);
+                            let under = tile.backdrop.map(|b| (b, checker.as_ref()));
+                            paint_frame(window, cell, frame, size, pad, Aspect::Auto, 1.0, under);
+                            if tile.dimmed {
+                                window.paint_quad(gpui::fill(cell, gpui::rgba(0x000000b0)));
+                            }
+                        }
+                    }
+                    if let Some(i) = grid.highlight.filter(|i| Some(*i) != grid.focus) {
+                        let cell = grid_cell(b, grid.cells, grid.focus, grid.inset, i);
+                        let mut frame = gpui::outline(cell, gpui::rgb(0xe8803a), gpui::BorderStyle::Solid);
+                        frame.border_widths = (2.).into();
+                        window.paint_quad(frame);
+                    }
+                    return;
+                }
+                let Some(img) = frame else { return };
+                let under = backdrop.map(|b| (b, checker.as_ref()));
+                paint_frame(window, b, img, fsize, pad, aspect, zoom, under);
+                if dimmed {
+                    window.paint_quad(gpui::fill(b, gpui::rgba(0x000000b0)));
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
+/// Where a `fsize` picture is drawn in `area`: [`video_rect`], except that a
+/// rect within a pixel of the picture's own size (its width is rounded to
+/// even, see `engine::present::output_size`) becomes exactly that size, as
+/// stretching it by one pixel blurs it.
+pub fn picture_rect(area: Bounds<Pixels>, fsize: (u32, u32), aspect: Aspect, zoom: f32, scale: f32) -> Bounds<Pixels> {
+    let r = video_rect(area, fsize, aspect, zoom);
+    let (iw, ih) = (fsize.0 as f32 / scale, fsize.1 as f32 / scale);
+    let (rw, rh) = (f32::from(r.size.width), f32::from(r.size.height));
+    if (rw - iw).abs() <= 1.0 / scale + 0.01 && (rh - ih).abs() <= 1.0 / scale + 0.01 {
+        let x = f32::from(r.origin.x) + (rw - iw) / 2.0;
+        let y = f32::from(r.origin.y) + (rh - ih) / 2.0;
+        Bounds::new(point(px((x * scale).round() / scale), px((y * scale).round() / scale)), size(px(iw), px(ih)))
+    } else {
+        r
+    }
+}
+
+/// Everything in the window but the picture: rendered by `PlayerView` and
+/// cached by GPUI between player notifications.
+pub struct Chrome {
+    pub player: WeakEntity<PlayerView>,
+}
+
+impl Render for Chrome {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.player.upgrade() {
+            Some(p) => p.update(cx, |p, cx| p.render_chrome(window, cx)),
+            None => div().into_any_element(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(0.)), size(px(w), px(h)))
+    }
+
+    #[test]
+    fn small_cells_keep_their_order_without_empty_rows() {
+        // Two cameras stacked (a tall area): whichever is large, the other
+        // sits at the same place, at the bottom.
+        let tall = area(800., 1000.);
+        assert_eq!(grid_shape(tall, 2), (1, 2));
+        let (a, b) =
+            (grid_cell(tall, 2, Some(0), Corner::default(), 1), grid_cell(tall, 2, Some(1), Corner::default(), 0));
+        assert_eq!(a, b);
+        // Three cameras, two above and one below: the large one below
+        // leaves one row of two, not an empty row.
+        let wide = area(1600., 900.);
+        assert_eq!(grid_shape(wide, 3), (2, 2));
+        let (first, second) =
+            (grid_cell(wide, 3, Some(2), Corner::default(), 0), grid_cell(wide, 3, Some(2), Corner::default(), 1));
+        assert_eq!(first.origin.y, second.origin.y);
+        assert!(first.origin.x < second.origin.x);
+        // The first one large: the second keeps its place right of the empty
+        // slot, the third below it on the left.
+        let (second, third) =
+            (grid_cell(wide, 3, Some(0), Corner::default(), 1), grid_cell(wide, 3, Some(0), Corner::default(), 2));
+        assert!(third.origin.y > second.origin.y && third.origin.x < second.origin.x);
+    }
+}

@@ -1,0 +1,424 @@
+//! The playlist in a window of its own (Settings::playlist_in_window).
+//!
+//! The window's view only asks `PlayerView` to draw the playlist region in
+//! it: one state, one set of handlers, in two windows. Keys pressed there
+//! that aren't the playlist's go on to the player window. A menu or a
+//! playlist's dialog opens in the window it was asked for from.
+
+use super::dialogs::Dialog;
+use super::player::PlayerView;
+use crate::app_name::APP_DISPLAY_NAME;
+use gpui::Focusable;
+use gpui::prelude::*;
+use gpui::{
+    AnyWindowHandle, App, Bounds, Context, IntoElement, MouseButton, MouseMoveEvent, Render, Subscription,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, px, size,
+};
+
+/// Its default size.
+const SIZE: (f32, f32) = (380., 640.);
+
+/// The windows of the player: which one input came from, and where the
+/// menu and the dialog show.
+pub struct Windows {
+    pub main: AnyWindowHandle,
+    pub playlist: Option<WindowHandle<PlaylistWindow>>,
+    /// Asked to open (it opens after the render that asks).
+    opening: bool,
+    /// Where the last click or key went.
+    pub input: Option<AnyWindowHandle>,
+    menu: Option<AnyWindowHandle>,
+    dialog: Option<AnyWindowHandle>,
+}
+
+impl Windows {
+    pub fn new(main: AnyWindowHandle) -> Self {
+        Self { main, playlist: None, opening: false, input: None, menu: None, dialog: None }
+    }
+
+    fn playlist_handle(&self) -> Option<AnyWindowHandle> {
+        self.playlist.map(|h| h.into())
+    }
+}
+
+fn same(a: Option<AnyWindowHandle>, b: AnyWindowHandle) -> bool {
+    a.is_some_and(|a| a.window_id() == b.window_id())
+}
+
+/// The playlist's window: everything in it comes from the player view.
+pub struct PlaylistWindow {
+    player: WeakEntity<PlayerView>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Render for PlaylistWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.player.upgrade() {
+            Some(p) => p.update(cx, |p, cx| p.render_playlist_window(window, cx)),
+            None => div().into_any_element(),
+        }
+    }
+}
+
+impl Dialog {
+    /// A dialog of the playlist or the collection: shown in the playlist's
+    /// window when asked for there.
+    fn of_the_playlist(&self) -> bool {
+        matches!(
+            self,
+            Dialog::NamePlaylist(_)
+                | Dialog::RenameInactivePlaylist(_)
+                | Dialog::NewCollection
+                | Dialog::PromoteCollection
+                | Dialog::RenameCollection
+                | Dialog::CollectionThumbnailQuality
+                | Dialog::CollectionImportRules(_)
+                | Dialog::PlaylistImportRules(..)
+                | Dialog::PlaylistThumbnailQuality(..)
+                | Dialog::DeleteCollection
+                | Dialog::SwitchCollectionDrafts(..)
+                | Dialog::EditPlaylistItemTitle(_)
+                | Dialog::DuplicatePlaylist
+                | Dialog::DuplicateInactivePlaylist(..)
+                | Dialog::DeletePlaylist
+                | Dialog::DeleteInactivePlaylist(..)
+                | Dialog::RecycleBin
+                | Dialog::ResolveSourceMove(..)
+                | Dialog::ResolveDestinationMove(..)
+        )
+    }
+}
+
+impl PlayerView {
+    /// Whether the playlist shows in a window of its own.
+    pub(super) fn playlist_detached(&self) -> bool {
+        self.settings.playlist_in_window
+    }
+
+    /// Turns the playlist's own window on or off. Either way the playlist
+    /// shows afterwards.
+    pub(super) fn toggle_playlist_window(&mut self, cx: &mut Context<Self>) {
+        self.settings.playlist_in_window = !self.settings.playlist_in_window;
+        self.show_playlist = true;
+        self.settings.set_playlist_visibility(false, true);
+        self.playlist_autohide_open = false;
+        self.playlist_previews.hover = None;
+        self.playlist_hovered = None;
+        if !self.settings.playlist_in_window {
+            self.close_playlist_window(cx);
+        }
+        self.settings.save();
+        cx.notify();
+    }
+
+    /// Opens or closes the playlist's window as the settings ask: called
+    /// at each render of the player window.
+    pub(super) fn sync_playlist_window(&mut self, cx: &mut Context<Self>) {
+        // Closed by its window manager, or never opened.
+        if let Some(h) = self.windows.playlist
+            && !cx.windows().iter().any(|w| w.window_id() == h.window_id())
+        {
+            self.windows.playlist = None;
+        }
+        let wanted = self.playlist_detached() && self.show_playlist && !self.hidden_to_tray;
+        if !wanted {
+            self.close_playlist_window(cx);
+            return;
+        }
+        if self.windows.playlist.is_some() || self.windows.opening {
+            return;
+        }
+        self.windows.opening = true;
+        let me = cx.entity().downgrade();
+        let (w, h) = self.settings.playlist_window_size.unwrap_or(SIZE);
+        let playlist_focus = self.playlist_focus.clone();
+        let collection_focus = self.collection_panel.focus.clone();
+        let browse_focus = self.collection_panel.browse.focus.clone();
+        // Not now: opening draws the window, which asks this view, which is
+        // busy rendering.
+        cx.defer(move |cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(w.max(240.)), px(h.max(200.))),
+                    cx,
+                ))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(format!("Playlist – {APP_DISPLAY_NAME}").into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
+                app_id: Some(crate::app_name::APP_ID.to_string()),
+                window_min_size: Some(size(px(240.), px(200.))),
+                window_decorations: Some(WindowDecorations::Server),
+                focus: true,
+                show: true,
+                ..Default::default()
+            };
+            let player = me.clone();
+            let opened = cx.open_window(options, move |window, cx| {
+                cx.new(|cx| {
+                    let mut subs = Vec::new();
+                    for handle in [&playlist_focus, &collection_focus, &browse_focus] {
+                        subs.push(cx.on_focus(handle, window, |_, _, cx| cx.notify()));
+                        subs.push(cx.on_blur(handle, window, |_, _, cx| cx.notify()));
+                    }
+                    if let Some(p) = player.upgrade() {
+                        subs.push(cx.observe(&p, |_, _, cx| cx.notify()));
+                    }
+                    let closing = player.clone();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        let size = window.bounds().size;
+                        let _ = closing.update(cx, |v, cx| {
+                            // Closing it hides the playlist; showing it again opens it.
+                            v.settings.playlist_window_size = Some((f32::from(size.width), f32::from(size.height)));
+                            v.show_playlist = false;
+                            v.settings.set_playlist_visibility(false, false);
+                            v.windows.playlist = None;
+                            v.settings.save();
+                            cx.notify();
+                        });
+                        true
+                    });
+                    window.focus(&playlist_focus);
+                    PlaylistWindow { player: player.clone(), _subscriptions: subs }
+                })
+            });
+            let _ = me.update(cx, |v, cx| {
+                v.windows.opening = false;
+                match opened {
+                    Ok(handle) => v.windows.playlist = Some(handle),
+                    Err(e) => {
+                        log::warn!("could not open the playlist's window: {e:#}");
+                        v.settings.playlist_in_window = false;
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    /// Closes the playlist's window, if open (its size is kept at each of
+    /// its renders). Afterwards: asked from that window itself (its button),
+    /// it is busy handling the click, and can't be closed now.
+    pub(super) fn close_playlist_window(&mut self, cx: &mut App) {
+        let Some(handle) = self.windows.playlist.take() else { return };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        });
+    }
+
+    /// Whether the menu and the dialog show in `here` (and which of them).
+    fn overlays_in(&mut self, here: AnyWindowHandle) -> (bool, bool) {
+        let w = &mut self.windows;
+        let playlist = w.playlist_handle();
+        // Where they were asked for from, while that window is open.
+        let main = w.main;
+        let input = w.input.filter(|i| playlist.is_some_and(|p| p.window_id() == i.window_id())).unwrap_or(main);
+        match self.menu {
+            None => w.menu = None,
+            Some(_) if w.menu.is_none() => w.menu = Some(input),
+            _ => {}
+        }
+        match self.dialog {
+            None => w.dialog = None,
+            Some(d) if w.dialog.is_none() => w.dialog = Some(if d.of_the_playlist() { input } else { main }),
+            _ => {}
+        }
+        // A window since closed: back to the player's.
+        let open = |h: Option<AnyWindowHandle>| match h {
+            Some(h)
+                if h.window_id() != main.window_id() && !playlist.is_some_and(|p| p.window_id() == h.window_id()) =>
+            {
+                Some(main)
+            }
+            h => h,
+        };
+        w.menu = open(w.menu);
+        w.dialog = open(w.dialog);
+        (same(w.menu, here), same(w.dialog, here))
+    }
+
+    /// Whether the menu and the dialog show in the player's window.
+    pub(super) fn overlays_in_main(&mut self) -> (bool, bool) {
+        let main = self.windows.main;
+        self.overlays_in(main)
+    }
+
+    /// Keys that are the playlist's own (anything else pressed in its
+    /// window goes on to the player's).
+    pub(super) fn playlist_action(name: &str) -> bool {
+        (name.starts_with("Playlist") && name != "PlaylistFocusPlayer")
+            || name.starts_with("Combo")
+            || name.starts_with("Collection")
+            || name == "CloseOverlay"
+    }
+
+    /// The playlist's window.
+    pub(super) fn render_playlist_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let here = window.window_handle();
+        let s = window.viewport_size();
+        self.settings.playlist_window_size = Some((f32::from(s.width), f32::from(s.height)));
+        let (menu_here, dialog_here) = self.overlays_in(here);
+        let overlay_open = menu_here || dialog_here;
+        let width = f32::from(s.width);
+        let playlist_filter_focused = self.playlist_filter_open
+            && self.inputs.get("playlist_filter").is_some_and(|input| input.focus_handle(cx).is_focused(window));
+        let playlist_focused = self.playlist_focus.is_focused(window);
+        let browse_focused = self.browse_keyboard_focused(window, cx);
+        let collection_focused = self.collection_panel.open && self.collection_panel.focus.is_focused(window);
+        let collection_filter_focused = self.collection_panel.open && self.collection_filter_focused(window, cx);
+        let context = if overlay_open {
+            if self.menu.as_ref().is_some_and(|menu| menu.playlist_switch.is_some()) {
+                "Overlay SearchCombo"
+            } else {
+                "Overlay"
+            }
+        } else if collection_filter_focused {
+            "EditingCollectionText"
+        } else if browse_focused {
+            "BrowsingPlaylist"
+        } else if collection_focused {
+            if self.browsed_playlist_id().is_some() {
+                "CollectionBrowser BrowsingPlaylist"
+            } else {
+                "Player CollectionBrowser"
+            }
+        } else if playlist_filter_focused {
+            "EditingText"
+        } else if playlist_focused {
+            "Player Playlist PlaylistVisible"
+        } else {
+            "Player PlaylistVisible"
+        };
+
+        // The collection panel beside the playlist, which takes the rest.
+        let mut row = div().flex_1().min_h_0().flex();
+        let mut rest = width;
+        if self.collection_panel.open {
+            rest -= self.collection_panel_width_in(width);
+            row = row.child(self.render_collection_panel(window, cx));
+        }
+        if let Some(id) = self.browsed_playlist_id() {
+            row = row.child(self.render_browsed_playlist(id, window, cx));
+        } else if self.playlist_shown() {
+            self.collection_panel.browse.hide();
+            self.playlist_fill = Some(rest.max(120.));
+            let panel = self.playlist_panel(window, cx);
+            self.playlist_fill = None;
+            row = row.child(div().flex_1().min_w_0().flex().flex_col().min_h_0().child(panel));
+        }
+
+        let mut root = div()
+            .id("playlist-window")
+            .key_context(context)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(t.surface)
+            .text_color(t.text)
+            .text_size(px(13.))
+            .font_family(".SystemUIFont")
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.validate_collection_scrub(window, cx) {
+                    cx.notify();
+                }
+                this.playlist_previews.pointer = Some(ev.position);
+                if this.cache_badges.audio_hover.as_ref().is_some_and(|h| !h.bounds.contains(&ev.position)) {
+                    this.cache_badges.audio_hover = None;
+                    cx.notify();
+                }
+                if this.menu.is_none()
+                    && this.playlist_previews.hover.as_ref().is_some_and(|h| !h.bounds.contains(&ev.position))
+                {
+                    this.playlist_previews.hover = None;
+                    this.refresh_playlist_hover(cx);
+                    cx.notify();
+                }
+                if this.update_playlist_pan(ev, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                this.handle_drag_move(ev, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_playlist_pan(MouseButton::Left, window, cx);
+                    this.playlist_dragging = false;
+                    this.pl_drop = None;
+                    this.end_drag(window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_playlist_pan(MouseButton::Middle, window, cx);
+                }),
+            )
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.playlist_previews.pointer = None;
+                    let had =
+                        this.playlist_previews.hover.take().is_some() | this.cache_badges.audio_hover.take().is_some();
+                    if had {
+                        this.refresh_playlist_hover(cx);
+                        cx.notify();
+                    }
+                }
+            }))
+            .child(self.input_tracker(cx))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                this.dropping = false;
+                let p = paths.paths().to_vec();
+                this.open_paths(p, window, cx);
+            }));
+        root = self.register_actions_in(root, Some(self.windows.main), cx);
+        root = root.child(row);
+        if self.collection_panel.open
+            && let Some(preview) = self.collection_scrub_popup(window, cx)
+        {
+            root = root.child(preview);
+        }
+        if menu_here && let Some(m) = self.render_menu(window, cx) {
+            root = root.child(m);
+        }
+        if dialog_here {
+            if let Some(d) = self.render_dialog(window, cx) {
+                root = root.child(d);
+            }
+            if let Some(preview) = self.trash_hover_popup() {
+                root = root.child(preview);
+            }
+        }
+        root.into_any_element()
+    }
+
+    /// Notes which window each click and key goes to (see [`Windows`]).
+    pub(super) fn input_tracker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let down = weak.clone();
+                window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let here = window.window_handle();
+                        let _ = down.update(cx, |this, _| this.windows.input = Some(here));
+                    }
+                });
+                let key = weak.clone();
+                window.on_key_event(move |_: &gpui::KeyDownEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture {
+                        let here = window.window_handle();
+                        let _ = key.update(cx, |this, _| this.windows.input = Some(here));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+}

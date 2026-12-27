@@ -1,0 +1,50 @@
+//! Settings for one file in particular, over the player's own: the UI
+//! resolves them for each file it plays (the file, its folders, its camera in
+//! a sequence, then the general setting; see `crate::media_overrides`) and
+//! installs the resolver here, so every session finds its file's, including
+//! gapless next items and a sequence's cameras.
+
+use super::types::{Deinterlace, EngineConfig};
+use std::path::Path;
+use std::sync::Arc;
+
+/// Values set for a file (or inherited from above it); `None` for each
+/// leaves the player's setting.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaSettings {
+    pub deinterlace: Option<Deinterlace>,
+    pub color: Option<super::color::ColorTransform>,
+    /// Exposure compensation for log footage, in stops.
+    pub exposure: Option<f32>,
+}
+
+impl MediaSettings {
+    /// `cfg` with these over it.
+    pub fn apply(&self, cfg: &mut EngineConfig) {
+        if let Some(d) = self.deinterlace {
+            cfg.deinterlace = d;
+        }
+        if let Some(c) = &self.color {
+            cfg.color_transform = c.clone();
+        }
+        if let Some(ev) = self.exposure {
+            cfg.log_exposure = ev;
+        }
+    }
+}
+
+type Resolver = Arc<dyn Fn(&Path) -> MediaSettings + Send + Sync>;
+
+static RESOLVER: parking_lot::RwLock<Option<Resolver>> = parking_lot::RwLock::new(None);
+
+/// Installs the UI's resolver (cheap: it is asked again every second or so
+/// while a file plays, so changes apply without reopening it).
+pub fn set_resolver(resolver: Resolver) {
+    *RESOLVER.write() = Some(resolver);
+}
+
+/// The settings for `path` (nothing without a resolver).
+pub fn resolve(path: &Path) -> MediaSettings {
+    let resolver = RESOLVER.read().clone();
+    resolver.map(|r| r(path)).unwrap_or_default()
+}

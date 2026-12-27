@@ -1,0 +1,12 @@
+* text=auto
+
+*.rs text
+*.toml text
+*.md text
+*.sh text
+
+*.png binary
+*.jpg binary
+
+# Keep the published crate snapshot byte-exact on Windows checkouts.
+* -text

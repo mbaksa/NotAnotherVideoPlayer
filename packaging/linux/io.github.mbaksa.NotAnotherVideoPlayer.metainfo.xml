@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.mbaksa.NotAnotherVideoPlayer</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Not Another Video Player</name>
+  <summary>Advanced media player to play, review and organize video</summary>
+  <developer id="io.github.mbaksa">
+    <name>NAVP contributors</name>
+  </developer>
+  <description>
+    <p>
+      Not Another Video Player (NAVP) is an advanced media player, built on a
+      playback engine on top of FFmpeg. Besides playing most video and audio formats, network
+      streams, DVDs and audio CDs, it helps review and organize footage.
+    </p>
+    <ul>
+      <li>Hardware-accelerated decoding, GPU upscaling and log footage to Rec.709</li>
+      <li>Collections of nested playlists, and linked folders that follow a folder on disk</li>
+      <li>Multicam sequences synchronized by their sound, with a rough cut</li>
+      <li>Surveillance camera footage lined up by its recording time, with the camera's detections as markers</li>
+      <li>Markers, In/Out points and subclips, saved in separate files rather than in your media files</li>
+      <li>Filmstrip, waveform and colour barcode views along the seek bar</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.mbaksa.NotAnotherVideoPlayer.desktop</launchable>
+  <url type="homepage">https://github.com/mbaksa/NotAnotherVideoPlayer</url>
+  <url type="bugtracker">https://github.com/mbaksa/NotAnotherVideoPlayer/issues</url>
+  <url type="vcs-browser">https://github.com/mbaksa/NotAnotherVideoPlayer</url>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>navp</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Player</category>
+  </categories>
+  <keywords>
+    <keyword>navp</keyword>
+    <keyword>video</keyword>
+    <keyword>music</keyword>
+    <keyword>dvd</keyword>
+    <keyword>player</keyword>
+  </keywords>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" type="development" date="2026-12-26"/>
+  </releases>
+</component>

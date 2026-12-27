@@ -1,0 +1,1380 @@
+//! Non-destructive alignment for clips selected from a playlist.
+mod landmarks;
+mod matching;
+mod names;
+mod otio;
+mod report;
+mod resolve;
+
+pub(crate) use resolve::{
+    Colors, SCRIPT_NAME as RESOLVE_SCRIPT_NAME, install as install_resolve_script, save as save_resolve_script,
+    scripts_menu_dir,
+};
+
+use super::{EngineConfig, MediaInfo, TrackId, TrackKind, probe, waveform};
+use anyhow::Context;
+use landmarks::{Landmarks, Outcome};
+use matching::Features;
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+/// The clip colours DaVinci Resolve offers, by the names its API uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum ClipColor {
+    Orange,
+    Apricot,
+    Yellow,
+    Lime,
+    Olive,
+    Green,
+    Teal,
+    Navy,
+    Blue,
+    Purple,
+    Violet,
+    Pink,
+    Tan,
+    Beige,
+    Brown,
+    Chocolate,
+}
+
+impl ClipColor {
+    pub(crate) const ALL: [ClipColor; 16] = [
+        Self::Orange,
+        Self::Apricot,
+        Self::Yellow,
+        Self::Lime,
+        Self::Olive,
+        Self::Green,
+        Self::Teal,
+        Self::Navy,
+        Self::Blue,
+        Self::Purple,
+        Self::Violet,
+        Self::Pink,
+        Self::Tan,
+        Self::Beige,
+        Self::Brown,
+        Self::Chocolate,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Orange => "Orange",
+            Self::Apricot => "Apricot",
+            Self::Yellow => "Yellow",
+            Self::Lime => "Lime",
+            Self::Olive => "Olive",
+            Self::Green => "Green",
+            Self::Teal => "Teal",
+            Self::Navy => "Navy",
+            Self::Blue => "Blue",
+            Self::Purple => "Purple",
+            Self::Violet => "Violet",
+            Self::Pink => "Pink",
+            Self::Tan => "Tan",
+            Self::Beige => "Beige",
+            Self::Brown => "Brown",
+            Self::Chocolate => "Chocolate",
+        }
+    }
+}
+
+/// What to write besides the .otio timeline.
+#[derive(Clone, Debug)]
+pub(crate) struct ExportOptions {
+    /// A plain-text report next to the timeline.
+    pub report: bool,
+    /// Keep NAVP's script in Resolve's Workspace › Scripts › Edit menu.
+    pub resolve_menu: bool,
+    /// Where to note the exported timeline, for that script to offer first.
+    pub last_export_note: Option<PathBuf>,
+    pub colors: Colors,
+    /// Begin clip names with "*" (approximate) or "x" (not synchronized).
+    pub mark_names: bool,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            report: true,
+            resolve_menu: false,
+            last_export_note: None,
+            colors: Colors { synced: None, approximate: Some(ClipColor::Orange), unmatched: Some(ClipColor::Violet) },
+            mark_names: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Sequence {
+    name: String,
+    fps: f64,
+    reference: PathBuf,
+    tracks: Vec<SequenceTrack>,
+    markers: Vec<Marker>,
+    /// The recorder's wall-clock time at the start of the timeline, in
+    /// seconds counted as if UTC, when the clips were placed by it.
+    wall_clock: Option<i64>,
+}
+
+impl Sequence {
+    /// Where the timeline's timecode starts: the time of day of
+    /// `wall_clock`, so timecode reads as the cameras' clock.
+    fn start_samples(&self) -> i64 {
+        self.wall_clock.map_or(0, |t| t.rem_euclid(86_400) * waveform::SYNC_RATE as i64)
+    }
+}
+
+/// A span on the timeline worth a look, such as a camera's detection event.
+#[derive(Clone, Debug)]
+struct Marker {
+    start: i64,
+    duration: i64,
+    name: String,
+    /// One of the marker colours Resolve's API accepts (Red, Blue, Green, Yellow…).
+    color: &'static str,
+}
+
+#[derive(Clone, Debug)]
+struct SequenceTrack {
+    name: String,
+    clips: Vec<SequenceClip>,
+    guide_audio: bool,
+}
+
+#[derive(Clone, Debug)]
+struct SequenceClip {
+    path: PathBuf,
+    start: i64,
+    duration: i64,
+    video: Option<usize>,
+    audio: Option<usize>,
+    confidence: Option<f32>,
+    source_timecode: Option<SourceTimecode>,
+    timestamp_aligned: bool,
+    /// Clock drift against the reference, in parts per million.
+    drift_ppm: Option<f64>,
+    /// Only the larger part of the clip matched: it was cut together from
+    /// more than one moment.
+    edited: bool,
+    /// Placed by the time stamp in its file name (surveillance cameras).
+    file_name_time: bool,
+}
+
+impl SequenceClip {
+    /// Placed from the camera clock or from part of an edited clip.
+    fn approximate(&self) -> bool {
+        self.timestamp_aligned || self.edited
+    }
+
+    fn placed(&self) -> bool {
+        self.confidence.is_some() || self.timestamp_aligned || self.file_name_time
+    }
+
+    /// The largest error, in seconds, at either end of the clip, which is
+    /// placed so that its middle is right.
+    fn drift_error(&self) -> f64 {
+        self.drift_ppm.unwrap_or(0.0).abs() * 1e-6 * self.duration as f64 / waveform::SYNC_RATE as f64 / 2.0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SourceTimecode {
+    frame: i64,
+    rate: f64,
+}
+
+impl SourceTimecode {
+    fn parse(label: &str, rate: f64) -> Option<Self> {
+        let nominal = rate.round() as i64;
+        let mut parts = label.trim().split([':', ';']);
+        let hours: i64 = parts.next()?.parse().ok()?;
+        let minutes: i64 = parts.next()?.parse().ok()?;
+        let seconds: i64 = parts.next()?.parse().ok()?;
+        let frames: i64 = parts.next()?.parse().ok()?;
+        if parts.next().is_some()
+            || !(0..24).contains(&hours)
+            || !(0..60).contains(&minutes)
+            || !(0..60).contains(&seconds)
+            || !(0..nominal).contains(&frames)
+        {
+            return None;
+        }
+        let minutes = 60 * hours + minutes;
+        let mut frame = (60 * minutes + seconds) * nominal + frames;
+        if label.contains(';') {
+            if !matches!(nominal, 30 | 60) || (rate - nominal as f64 * 1000.0 / 1001.0).abs() > 0.02 {
+                return None;
+            }
+            let drop = nominal / 15;
+            if minutes % 10 != 0 && seconds == 0 && frames < drop {
+                return None;
+            }
+            frame -= drop * (minutes - minutes / 10);
+        }
+        Some(Self { frame, rate })
+    }
+}
+
+struct Source {
+    clip: SequenceClip,
+    group: String,
+    label: String,
+    fps: Option<f64>,
+    features: Option<Features>,
+    landmarks: Option<Landmarks>,
+    recording_start: Option<i64>,
+}
+
+pub(crate) struct ExportReport {
+    pub matched: usize,
+    pub timestamp_aligned: usize,
+    pub unmatched: Vec<String>,
+    /// Clips cut together from more than one moment; placed by their larger part.
+    pub edited: Vec<String>,
+    /// The clip whose ends stray furthest because of clock drift: its name,
+    /// drift in ppm, and the error in seconds at its ends.
+    pub largest_drift: Option<(String, f64, f64)>,
+    pub reference: String,
+    /// The plain-text report written next to the timeline.
+    pub summary: Option<PathBuf>,
+    /// NAVP's script in Resolve's menu, when this export put it there or updated it.
+    pub scripts: Vec<PathBuf>,
+    /// Detection events from the cameras' logs, as markers.
+    pub events: usize,
+    /// Lower-quality copies left out because their main stream was there.
+    pub skipped_copies: usize,
+    /// Files with no usable picture or sound, left out.
+    pub unreadable: Vec<String>,
+    /// Files whose name time disagreed with their own clock, placed by the clock.
+    pub corrected: Vec<String>,
+}
+
+pub(crate) fn synchronize_to_otio(
+    paths: Vec<PathBuf>,
+    requested_reference: Option<PathBuf>,
+    cfg: &EngineConfig,
+    directory: &Path,
+    destination: &Path,
+    options: &ExportOptions,
+) -> anyhow::Result<ExportReport> {
+    let mut seen = HashSet::new();
+    let mut sources = Vec::new();
+    for path in paths {
+        let path = path.canonicalize().with_context(|| format!("Could not open {}", path.display()))?;
+        if seen.insert(path.clone()) {
+            sources.push(prepare(path, cfg, directory)?);
+        }
+    }
+    anyhow::ensure!(sources.len() >= 2, "Select at least two distinct local recordings");
+    let requested_reference = requested_reference.map(std::fs::canonicalize).transpose()?;
+    let (sequence, report) = assemble(&mut sources, requested_reference.as_deref(), directory, file_name(destination))?;
+    otio::write(&sequence, destination, options)?;
+    let summary = options.report.then(|| report::write(&sequence, destination)).transpose()?;
+    let scripts = resolve_extras(destination, options);
+    Ok(ExportReport { summary, scripts, ..report })
+}
+
+/// Some recorders name a file a few seconds off now and then (a Reolink
+/// named the first file after a restart 10 s early). Files also carry their
+/// end time in UTC; once the time zone is known from the rest of the batch,
+/// a name that disagrees with its own file's clock by more than 3 s is
+/// replaced by that clock. Returns the names of the files corrected.
+fn correct_name_times(clips: &mut [(&mut Option<names::NameTime>, Option<f64>)]) -> Vec<String> {
+    let mut differences: Vec<f64> =
+        clips.iter().filter_map(|(time, tagged)| Some(time.as_ref()?.start as f64 - (*tagged)?)).collect();
+    if differences.len() < 3 {
+        return Vec::new();
+    }
+    differences.sort_by(f64::total_cmp);
+    let offset = differences[differences.len() / 2];
+    // The batch must agree with itself, or the tags mean something else.
+    let agreeing = differences.iter().filter(|d| (*d - offset).abs() <= 3.0).count();
+    if agreeing * 4 < differences.len() * 3 {
+        return Vec::new();
+    }
+    let mut corrected = Vec::new();
+    for (time, tagged) in clips.iter_mut() {
+        let (Some(time), Some(tagged)) = (time.as_mut(), *tagged) else { continue };
+        let by_clock = (tagged + offset).round() as i64;
+        if (time.start - by_clock).abs() > 3 {
+            let shift = by_clock - time.start;
+            time.start = by_clock;
+            time.end = time.end.map(|end| end + shift);
+            corrected.push(time.file.clone());
+        }
+    }
+    corrected
+}
+
+/// Files of one event on the lenses of one camera end together, but the
+/// later lenses start recording a few seconds after the first, and the camera
+/// names them with the first one's start (or an end a few seconds off): by
+/// their names they would show the same movement seconds apart. A file of
+/// another lens whose name shares the start or the end (or whose own clock
+/// shares the end) belongs to the same event. The longest file is placed by
+/// its name and the others end with it. Returns exact starts, in seconds.
+///
+/// A long recording is cut into files of 5 minutes, each lens on its own
+/// timer: such a file (one the same lens carries on right after) ends at no
+/// shared moment and keeps the time in its name.
+fn lens_starts(clips: &[(Option<&names::NameTime>, Option<f64>, f64)]) -> Vec<Option<f64>> {
+    let mut exact = vec![None; clips.len()];
+    let end = |(time, _, duration): &(Option<&names::NameTime>, Option<f64>, f64)| {
+        time.map(|t| t.end.unwrap_or(t.start + duration.round() as i64))
+    };
+    let continued: Vec<bool> = clips
+        .iter()
+        .map(|clip| {
+            let (Some(time), Some(ends)) = (clip.0, end(clip)) else { return false };
+            clips.iter().any(|next| {
+                next.0.is_some_and(|n| {
+                    n.camera.key == time.camera.key && n.start > time.start && (n.start - ends).abs() <= 2
+                })
+            })
+        })
+        .collect();
+    let mut group: Vec<Option<usize>> = vec![None; clips.len()];
+    for i in 0..clips.len() {
+        let Some(a) = clips[i].0.filter(|t| t.camera.lens_of.is_some() && !continued[i]) else { continue };
+        for j in i + 1..clips.len() {
+            let Some(b) = clips[j].0.filter(|_| !continued[j]) else { continue };
+            if b.camera.lens_of != a.camera.lens_of || b.camera.key == a.camera.key {
+                continue;
+            }
+            let together = (a.start - b.start).abs() <= 1
+                || end(&clips[i]).zip(end(&clips[j])).is_some_and(|(x, y)| (x - y).abs() <= 1)
+                || clips[i].1.zip(clips[j].1).is_some_and(|(x, y)| ((x + clips[i].2) - (y + clips[j].2)).abs() <= 1.5);
+            if together {
+                let g = group[i].or(group[j]).unwrap_or(i);
+                group[i] = Some(g);
+                group[j] = Some(g);
+            }
+        }
+    }
+    for g in 0..clips.len() {
+        let members: Vec<usize> = (0..clips.len()).filter(|&i| group[i] == Some(g)).collect();
+        let Some(&longest) = members.iter().max_by(|&&a, &&b| clips[a].2.total_cmp(&clips[b].2)) else { continue };
+        let Some(anchor) = clips[longest].0 else { continue };
+        let ends = anchor.start as f64 + clips[longest].2;
+        for &i in &members {
+            exact[i] = Some(ends - clips[i].2);
+        }
+    }
+    exact
+}
+
+/// Build a sequence from the time stamps in the file names, as surveillance
+/// cameras write them, and export it like an audio-synchronized one.
+pub(crate) fn sequence_from_names_to_otio(
+    paths: Vec<PathBuf>,
+    cfg: &EngineConfig,
+    destination: &Path,
+    options: &ExportOptions,
+) -> anyhow::Result<ExportReport> {
+    let mut seen = HashSet::new();
+    let paths: Vec<PathBuf> = paths
+        .into_iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| seen.insert(path.clone()))
+        .collect();
+    anyhow::ensure!(!paths.is_empty(), "None of the selected recordings could be opened");
+    // Probing opens every file; recorders leave hundreds of short ones.
+    let probed: Vec<_> = std::thread::scope(|scope| {
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+        let chunks: Vec<_> = paths.chunks(paths.len().div_ceil(workers)).collect();
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|path| (path.clone(), names::parse(path), probe::sequence_media(path, cfg)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|handle| handle.join().unwrap_or_default()).collect()
+    });
+    let rate = waveform::SYNC_RATE as i64;
+    struct Named {
+        clip: SequenceClip,
+        time: Option<names::NameTime>,
+        fps: Option<f64>,
+        /// Start by the file's own clock: its end (`creation_time`, UTC) less its duration.
+        tagged_start: Option<f64>,
+    }
+    let mut clips = Vec::new();
+    let mut unreadable = Vec::new();
+    for (path, time, media) in probed {
+        let Some((result, media, timecode)) = media.filter(|(_, m, _)| m.duration.is_finite() && m.duration > 0.0)
+        else {
+            unreadable.push(file_name(&path));
+            continue;
+        };
+        let fps = media
+            .tracks_of(TrackKind::Video)
+            .find(|track| matches!(track.id, TrackId::Stream(index) if Some(index) == result.video_stream))
+            .map(|track| track.fps)
+            .filter(|fps| fps.is_finite() && *fps > 0.0);
+        let source_timecode = timecode.as_deref().zip(fps).and_then(|(label, rate)| SourceTimecode::parse(label, rate));
+        let tagged_start = media
+            .metadata
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("creation_time"))
+            .and_then(|(_, value)| names::parse_iso_utc(value))
+            .map(|end| end - media.duration);
+        clips.push(Named {
+            clip: SequenceClip {
+                path,
+                start: 0,
+                duration: (media.duration * rate as f64).round() as i64,
+                video: result.video_stream,
+                audio: result.audio_stream,
+                confidence: None,
+                source_timecode,
+                timestamp_aligned: false,
+                drift_ppm: None,
+                edited: false,
+                file_name_time: false,
+            },
+            time,
+            fps,
+            tagged_start,
+        });
+    }
+    let corrected =
+        correct_name_times(&mut clips.iter_mut().map(|c| (&mut c.time, c.tagged_start)).collect::<Vec<_>>());
+    if !corrected.is_empty() {
+        log::info!("File-name times corrected by the files' own clock: {}", corrected.join(", "));
+    }
+    // A sub-stream is a smaller copy of a main stream of the same moment.
+    let mains: Vec<(String, i64, i64)> = clips
+        .iter()
+        .filter_map(|c| {
+            let time = c.time.as_ref()?;
+            (time.camera.sub_stream_of.is_none())
+                .then(|| (time.camera.key.clone(), time.start, time.start + c.clip.duration / rate))
+        })
+        .collect();
+    let mut copies = 0;
+    clips.retain(|c| {
+        let Some(time) = &c.time else { return true };
+        let Some(main) = &time.camera.sub_stream_of else { return true };
+        let end = time.start + c.clip.duration / rate;
+        let covered =
+            mains.iter().any(|(key, s, e)| key == main && (end.min(*e) - time.start.max(*s)) * 2 >= end - time.start);
+        copies += usize::from(covered);
+        !covered
+    });
+    let exact = lens_starts(
+        &clips
+            .iter()
+            .map(|c| (c.time.as_ref(), c.tagged_start, c.clip.duration as f64 / rate as f64))
+            .collect::<Vec<_>>(),
+    );
+    let earliest =
+        clips.iter().filter_map(|c| c.time.as_ref().map(|t| t.start)).min().context(
+            "No time stamps were found in the file names (for example 20260705_140658 or 2026-07-05 14-06-58)",
+        )?;
+    let fps = clips.iter().filter_map(|c| c.fps).next().unwrap_or(25.0);
+    let mut groups: Vec<String> = Vec::new();
+    let mut entries = Vec::new();
+    let mut after = 0;
+    for (named, exact) in clips.iter_mut().zip(exact) {
+        if let Some(time) = &named.time {
+            named.clip.start = match exact {
+                Some(start) => ((start - earliest as f64) * rate as f64).round() as i64,
+                None => (time.start - earliest) * rate,
+            };
+            named.clip.file_name_time = true;
+            after = after.max(named.clip.start + named.clip.duration);
+        }
+    }
+    let mut unnamed = Vec::new();
+    clips.sort_by_key(|c| (c.time.is_none(), c.clip.start));
+    for named in clips {
+        let (key, label) = named.time.as_ref().map_or_else(
+            || ("unnamed".to_owned(), "No time in the file name".to_owned()),
+            |t| (t.camera.key.clone(), t.camera.label.clone()),
+        );
+        if !groups.contains(&key) {
+            groups.push(key.clone());
+        }
+        let mut clip = named.clip;
+        if named.time.is_none() {
+            after += rate;
+            clip.start = after;
+            after += clip.duration;
+            unnamed.push(file_name(&clip.path));
+        }
+        // The cameras of one recorder share a microphone or two; only the
+        // first camera's sound is on by default.
+        let guide = groups.first() != Some(&key) && clip.video.is_some();
+        entries.push((label, key, clip, guide));
+    }
+    // One camera stream cannot record two things at once. Consecutive files
+    // overlap because names give whole seconds and recorders keep a few
+    // seconds from before each event; the later file holds that footage too.
+    let tracks = lay_out(entries, fps, (30.0 * fps).ceil() as i64);
+    let roots: HashSet<PathBuf> = tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter_map(|clip| names::parse(&clip.path).map(|t| t.camera.root))
+        .collect();
+    let spans: Vec<(i64, i64)> = tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter(|c| c.file_name_time)
+        .map(|c| (c.start, c.start + c.duration))
+        .collect();
+    let markers: Vec<Marker> = roots
+        .iter()
+        .flat_map(|root| names::reolink_events(root))
+        .map(|event| (event.clone(), (event.start - earliest) * rate, (event.end - event.start).max(1) * rate))
+        .filter(|(_, start, duration)| spans.iter().any(|(s, e)| start < e && start + duration > *s))
+        .map(|(event, start, duration)| Marker { start, duration, name: event.kind.to_owned(), color: event.color() })
+        .collect();
+    let reference =
+        tracks.first().and_then(|t| t.clips.first()).map(|c| c.path.clone()).context("Nothing to export")?;
+    let placed = tracks.iter().flat_map(|t| &t.clips).filter(|c| c.file_name_time).count();
+    let sequence = Sequence {
+        name: file_name(destination),
+        fps,
+        reference: reference.clone(),
+        tracks,
+        markers,
+        wall_clock: Some(earliest),
+    };
+    otio::write(&sequence, destination, options)?;
+    let summary = options.report.then(|| report::write(&sequence, destination)).transpose()?;
+    let scripts = resolve_extras(destination, options);
+    Ok(ExportReport {
+        matched: placed,
+        timestamp_aligned: 0,
+        unmatched: unnamed,
+        unreadable,
+        corrected,
+        edited: Vec::new(),
+        largest_drift: None,
+        reference: file_name(&reference),
+        summary,
+        scripts,
+        events: sequence.markers.len(),
+        skipped_copies: copies,
+    })
+}
+
+/// Note the timeline for NAVP's Resolve script, and keep that script in
+/// Resolve's menu if asked. Neither is worth failing the export for.
+fn resolve_extras(destination: &Path, options: &ExportOptions) -> Vec<PathBuf> {
+    if let Some(note) = &options.last_export_note
+        && let Err(err) = resolve::note_export(note, destination)
+    {
+        log::warn!("Could not note the exported timeline for Resolve: {err:#}");
+    }
+    if !options.resolve_menu {
+        return Vec::new();
+    }
+    match resolve::install(options.last_export_note.as_deref()) {
+        Ok(path) => path.into_iter().collect(),
+        Err(err) => {
+            log::warn!("Could not put NAVP's script in Resolve's menu: {err:#}");
+            Vec::new()
+        }
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+fn prepare(path: PathBuf, cfg: &EngineConfig, directory: &Path) -> anyhow::Result<Source> {
+    let (result, media, timecode) =
+        probe::sequence_media(&path, cfg).with_context(|| format!("Could not inspect {}", path.display()))?;
+    anyhow::ensure!(
+        media.seekable && media.duration.is_finite() && media.duration > 0.0,
+        "No usable duration for {}",
+        path.display()
+    );
+    let audio = result.audio_stream;
+    let video = result.video_stream;
+    anyhow::ensure!(audio.is_some() || video.is_some(), "No audio or video in {}", path.display());
+    let duration = (media.duration * waveform::SYNC_RATE as f64).round() as i64;
+    let fps = media
+        .tracks_of(TrackKind::Video)
+        .find(|track| matches!(track.id, TrackId::Stream(index) if Some(index) == video))
+        .map(|track| track.fps)
+        .filter(|fps| fps.is_finite() && *fps > 0.0);
+    let source_timecode = timecode.as_deref().zip(fps).and_then(|(label, rate)| SourceTimecode::parse(label, rate));
+    let recording_start = video.and_then(|_| recording_time(&media));
+    let (group, label) = camera_group(&path, &media, video.is_some());
+    let analysis = if let Some(stream) = audio {
+        // Missing or outdated analysis is filled on demand. A bad stream can
+        // still be carried in the sequence as an unmatched clip.
+        let prepared = (|| {
+            if waveform::open_sync_cached(&path, stream, directory).is_err() {
+                waveform::load_or_generate_with_sync(
+                    &path,
+                    cfg,
+                    stream,
+                    directory,
+                    false,
+                    true,
+                    &AtomicBool::new(false),
+                    &waveform::Progress::default(),
+                    &|| true,
+                )?;
+            }
+            anyhow::Ok((matching::features(&path, stream, directory)?, landmarks::landmarks(&path, stream, directory)?))
+        })();
+        match prepared {
+            Ok(analysis) => Some(analysis),
+            Err(err) => {
+                log::warn!("Could not prepare synchronization audio for {}: {err:#}", path.display());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let (features, landmarks) = analysis.unzip();
+    Ok(Source {
+        clip: SequenceClip {
+            path,
+            start: 0,
+            duration,
+            video,
+            audio,
+            confidence: None,
+            source_timecode,
+            timestamp_aligned: false,
+            drift_ppm: None,
+            edited: false,
+            file_name_time: false,
+        },
+        group,
+        label,
+        fps,
+        features,
+        landmarks,
+        recording_start,
+    })
+}
+
+/// FFmpeg exposes a MOV/MP4 recording date in UTC. Filesystem dates are
+/// deliberately excluded, since copying or transcoding changes them.
+fn recording_time(media: &MediaInfo) -> Option<i64> {
+    use super::av::{cstr, ff};
+    let (_, value) = media
+        .metadata
+        .iter()
+        .find(|(key, value)| key.eq_ignore_ascii_case("creation_time") && value.len() >= 20 && value.ends_with('Z'))?;
+    let mut micros = 0;
+    let parsed = unsafe { ff::av_parse_time(&mut micros, cstr(value).as_ptr(), 0) };
+    (parsed >= 0).then(|| micros / (1_000_000 / waveform::SYNC_RATE as i64))
+}
+
+fn estimate_from_same_camera(candidate: &Source, sources: &[Source]) -> Option<i64> {
+    let recorded = candidate.recording_start?;
+    let mut estimates = sources
+        .iter()
+        .filter_map(|anchor| {
+            let delta = recorded.checked_sub(anchor.recording_start?)?;
+            let confidence = anchor.clip.confidence?;
+            // Treat clips from a shared camera clock as belonging to the same
+            // shoot only within a bounded span of the anchored recording.
+            (candidate.group == anchor.group && delta.abs() < 12 * 3600 * waveform::SYNC_RATE as i64)
+                .then_some((anchor.clip.start + delta, confidence))
+        })
+        .collect::<Vec<_>>();
+    estimates.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let estimate = estimates.first()?.0;
+    // Contradictory anchors can indicate a reset camera clock or two same-model
+    // cameras filed together. Keep those clips for audio-only matching.
+    estimates.iter().all(|(other, _)| other.abs_diff(estimate) <= 3 * waveform::SYNC_RATE as u64).then_some(estimate)
+}
+
+/// Check clips that the camera clock places near audio-placed clips of the
+/// same camera against whatever overlaps the estimate. Only a confirmed
+/// clip is placed here; the rest wait for [`place_by_recording_times`].
+fn verify_recording_times(sources: &mut [Source], directory: &Path) -> Vec<usize> {
+    let mut found = Vec::new();
+    for (index, candidate) in sources.iter().enumerate() {
+        if candidate.clip.placed() {
+            continue;
+        }
+        let Some(estimate) = estimate_from_same_camera(candidate, sources) else { continue };
+        let end = estimate + candidate.clip.duration;
+        let mut anchors: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .filter(|(_, anchor)| anchor.clip.confidence.is_some() && anchor.group != candidate.group)
+            .map(|(i, anchor)| (i, end.min(anchor.clip.start + anchor.clip.duration) - estimate.max(anchor.clip.start)))
+            .filter(|(_, overlap)| *overlap > 0)
+            .collect();
+        anchors.sort_by_key(|(_, overlap)| std::cmp::Reverse(*overlap));
+        if let Some((anchor, pairing)) = anchors.iter().find_map(|&(anchor, _)| {
+            let near = estimate - sources[anchor].clip.start;
+            Some((anchor, pair(&sources[anchor], candidate, Some(near), directory)?))
+        }) {
+            found.push((index, anchor, pairing));
+        }
+    }
+    found
+        .into_iter()
+        .map(|(index, anchor, pairing)| {
+            place(sources, anchor, index, &pairing);
+            index
+        })
+        .collect()
+}
+
+/// Place what the audio could not confirm by the camera clock alone.
+fn place_by_recording_times(sources: &mut [Source]) {
+    let estimates: Vec<_> = (0..sources.len())
+        .filter(|&i| !sources[i].clip.placed())
+        .filter_map(|i| Some((i, estimate_from_same_camera(&sources[i], sources)?)))
+        .collect();
+    for (index, estimate) in estimates {
+        let clip = &mut sources[index].clip;
+        clip.start = estimate;
+        clip.timestamp_aligned = true;
+    }
+}
+
+struct Pairing {
+    /// Where the candidate's time zero sits in the anchor, in samples.
+    offset: i64,
+    confidence: f32,
+    drift_ppm: Option<f64>,
+    edited: bool,
+}
+
+/// How far the camera clock may stray from an estimate placed by it.
+const NEAR: i64 = 3 * waveform::SYNC_RATE as i64;
+
+/// Match `candidate` against `anchor`, anywhere or within [`NEAR`] of an
+/// estimated offset. Landmarks decide; the onset correlation is a fallback
+/// for when they have too little to go on, never when they found the music
+/// repeating.
+fn pair(anchor: &Source, candidate: &Source, near: Option<i64>, directory: &Path) -> Option<Pairing> {
+    let window = near.map(|estimate| (estimate - NEAR, estimate + NEAR));
+    let outcome = anchor
+        .landmarks
+        .as_ref()
+        .zip(candidate.landmarks.as_ref())
+        .map_or(Outcome::Weak, |(a, b)| landmarks::align(a, b, window));
+    let (coarse, confidence, edited) = match outcome {
+        Outcome::Found(found) => (found.offset, found.confidence(), found.edited),
+        Outcome::Ambiguous => return None,
+        Outcome::Weak => {
+            let (a, b) = anchor.features.as_ref().zip(candidate.features.as_ref())?;
+            let found = match near {
+                Some(estimate) => matching::align_near(a, b, estimate, 250)?,
+                None => matching::align(a, b)?,
+            };
+            (found.offset, found.confidence, false)
+        }
+    };
+    let timing = match (anchor.clip.audio, candidate.clip.audio) {
+        (Some(a), Some(b)) => matching::measure((&anchor.clip.path, a), (&candidate.clip.path, b), directory, coarse)
+            .unwrap_or_else(|err| {
+                log::debug!("Could not measure {} precisely: {err:#}", candidate.clip.path.display());
+                None
+            }),
+        _ => None,
+    };
+    if let Some(timing) = timing {
+        log::debug!(
+            "{} in {}: {:.4} s, drift {:.1} ppm from {} points{}",
+            file_name(&candidate.clip.path),
+            file_name(&anchor.clip.path),
+            timing.offset as f64 / waveform::SYNC_RATE as f64,
+            timing.drift_ppm,
+            timing.points,
+            if edited { ", edited" } else { "" }
+        );
+    }
+    Some(Pairing {
+        offset: timing.map_or(coarse, |t| t.offset),
+        confidence,
+        drift_ppm: timing.filter(|t| t.drift_ppm != 0.0).map(|t| t.drift_ppm),
+        edited,
+    })
+}
+
+/// Put `index` on the timeline as `found` places it against `anchor`.
+fn place(sources: &mut [Source], anchor: usize, index: usize, found: &Pairing) {
+    let start = sources[anchor].clip.start + found.offset;
+    let anchor_drift = sources[anchor].clip.drift_ppm;
+    let clip = &mut sources[index].clip;
+    clip.start = start;
+    clip.confidence = Some(found.confidence);
+    clip.edited = found.edited;
+    clip.timestamp_aligned = false;
+    clip.drift_ppm = match (anchor_drift, found.drift_ppm) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+    };
+}
+
+fn camera_group(path: &Path, media: &MediaInfo, has_video: bool) -> (String, String) {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    if !has_video {
+        let label = parent.file_name().and_then(|name| name.to_str()).unwrap_or("Recorder");
+        return (format!("audio:{}", parent.display()), label.to_owned());
+    }
+    let model = media.camera.as_ref().and_then(|camera| camera.model.as_deref());
+    let serial = media
+        .metadata
+        .iter()
+        .find(|(key, value)| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "camera_serial_number" | "serial_number" | "com.apple.proapps.serialnumber"
+            ) && !value.trim().is_empty()
+        })
+        .map(|(_, value)| value.trim());
+    if let Some(serial) = serial {
+        let label = model.map_or_else(|| format!("Camera {serial}"), |model| format!("{model} · {serial}"));
+        return (format!("camera:{model:?}:{serial}"), label);
+    }
+    // Spot the root of a copied card even when its clips are in DCIM/100MEDIA or PRIVATE/M4ROOT/CLIP.
+    let card = parent
+        .ancestors()
+        .find(|dir| {
+            dir.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("DCIM") || n.eq_ignore_ascii_case("PRIVATE"))
+        })
+        .and_then(Path::parent)
+        .unwrap_or(parent);
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let prefix = stem
+        .rsplit_once('_')
+        .map(|(prefix, suffix)| (prefix, suffix.trim_start_matches(|c: char| c.is_ascii_digit())))
+        .filter(|(prefix, suffix)| suffix.is_empty() && prefix.to_ascii_lowercase().starts_with("cam"))
+        .map(|(prefix, _)| prefix);
+    let folder = card.file_name().and_then(|n| n.to_str()).unwrap_or("Camera");
+    let label = match (prefix, model) {
+        (Some(prefix), _) => prefix.to_owned(),
+        (None, Some(model)) => format!("{folder} · {model}"),
+        _ => folder.to_owned(),
+    };
+    (format!("video:{}:{model:?}:{prefix:?}", card.display()), label)
+}
+
+/// Park alternate mixes alongside their matching original even if neither
+/// could be placed against the reference. The folder and name only narrow
+/// the candidates; the audio must still agree.
+fn park_unmatched(sources: &mut [Source], remaining: &mut [usize], mut after: i64) {
+    let mut parked = HashSet::new();
+    let title = |path: &Path| {
+        file_name(path).chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>()
+    };
+    remaining.sort_by_key(|&index| sources[index].clip.path.components().count());
+    for &index in remaining.iter() {
+        if !parked.insert(index) {
+            continue;
+        }
+        let source = &sources[index];
+        let mut alternate_starts = Vec::new();
+        if source.clip.video.is_none()
+            && let (Some(a), Some(parent)) = (&source.features, source.clip.path.parent())
+        {
+            let base_title = title(&source.clip.path);
+            for &other in remaining.iter().filter(|i| !parked.contains(i)) {
+                let alternate = &sources[other];
+                let nested = alternate.clip.path.parent().is_some_and(|p| p != parent && p.starts_with(parent));
+                if alternate.clip.video.is_some() || !nested || title(&alternate.clip.path) != base_title {
+                    continue;
+                }
+                if let Some(b) = alternate.features.as_ref()
+                    && let Some(found) = matching::align(a, b)
+                {
+                    alternate_starts.push((other, found.offset));
+                }
+            }
+        }
+        let first = alternate_starts.iter().map(|(_, start)| *start).min().unwrap_or(0).min(0);
+        let start = after + waveform::SYNC_RATE as i64 - first;
+        sources[index].clip.start = start;
+        after = start + sources[index].clip.duration;
+        for (alternate, offset) in alternate_starts {
+            parked.insert(alternate);
+            sources[alternate].clip.start = start + offset;
+            after = after.max(sources[alternate].clip.start + sources[alternate].clip.duration);
+        }
+    }
+}
+
+/// Put `(name, group, clip, guide audio)` entries on tracks: one per group,
+/// plus another wherever clips of a group overlap by more than
+/// `overlap_frames`. Smaller overlaps are trimmed at export.
+fn lay_out(entries: Vec<(String, String, SequenceClip, bool)>, fps: f64, overlap_frames: i64) -> Vec<SequenceTrack> {
+    let mut lanes: Vec<(String, SequenceTrack)> = Vec::new();
+    for (name, group, clip, guide_audio) in entries {
+        // Use the sequence frame grid to avoid a sub-frame overlap quantizing
+        // both clips onto the same frame at export.
+        let frame = |n: i64| (n as f64 * fps / waveform::SYNC_RATE as f64).round() as i64;
+        let lane = lanes
+            .iter_mut()
+            .filter(|(key, lane)| !group.is_empty() && *key == group && lane.guide_audio == guide_audio)
+            .find(|(_, lane)| {
+                lane.clips.iter().all(|other| {
+                    let a = frame(clip.start);
+                    let b = frame(other.start);
+                    (a < b && frame(clip.start + clip.duration) <= b + overlap_frames)
+                        || (b < a && frame(other.start + other.duration) <= a + overlap_frames)
+                })
+            });
+        if let Some((_, lane)) = lane {
+            lane.clips.push(clip);
+        } else {
+            let count = lanes.iter().filter(|(k, _)| *k == group).count();
+            let name = if !group.is_empty() && count > 0 { format!("{name} {}", count + 1) } else { name };
+            lanes.push((group, SequenceTrack { name, clips: vec![clip], guide_audio }));
+        }
+    }
+    let mut tracks: Vec<SequenceTrack> = lanes
+        .into_iter()
+        .map(|(_, mut track)| {
+            track.clips.sort_by_key(|clip| clip.start);
+            if track.clips.iter().all(|clip| !clip.placed()) {
+                track.name = format!("Unmatched · {}", track.name);
+            }
+            track
+        })
+        .collect();
+    // Editors number video and audio tracks separately. Lanes with pictures
+    // come first, so a camera on V2 has its sound on A2, and the recorders
+    // follow on the audio tracks after them.
+    tracks.sort_by_key(|track| !track.clips.iter().any(|clip| clip.video.is_some()));
+    tracks
+}
+
+fn assemble(
+    sources: &mut [Source],
+    requested_reference: Option<&Path>,
+    directory: &Path,
+    name: String,
+) -> anyhow::Result<(Sequence, ExportReport)> {
+    let mut eligible = sources.iter().enumerate().filter(|(_, s)| s.features.as_ref().is_some_and(Features::usable));
+    let reference = if let Some(path) = requested_reference {
+        eligible.find(|(_, s)| s.clip.path == path).context("The selected reference clip has no usable audio")?
+    } else {
+        eligible
+            // The longest recording links the most clips. A separate recorder
+            // wins over a camera of about the same length, but songs cut from
+            // the desk do not stand in for a camera that ran all evening.
+            .max_by_key(|(_, s)| {
+                let samples = s.features.as_ref().map_or(0, |f| f.samples);
+                if s.clip.video.is_none() { samples.saturating_mul(5) / 4 } else { samples }
+            })
+            .context("No usable reference audio was found")?
+    }
+    .0;
+    let mut aligned = VecDeque::from([reference]);
+    sources[reference].clip.confidence = Some(1.0);
+    // Exhaust matching by audio before the camera clock narrows the search,
+    // then let every clip that confirmed it serve as an anchor in turn.
+    loop {
+        let Some(anchor) = aligned.pop_front() else {
+            let confirmed = verify_recording_times(sources, directory);
+            if confirmed.is_empty() {
+                break;
+            }
+            aligned.extend(confirmed);
+            continue;
+        };
+        if sources[anchor].features.is_none() && sources[anchor].landmarks.is_none() {
+            continue;
+        }
+        let anchor_group = &sources[anchor].group;
+        let matches: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| !candidate.clip.placed())
+            .filter(|(_, candidate)| anchor == reference || candidate.group != *anchor_group)
+            .filter_map(|(index, candidate)| Some((index, pair(&sources[anchor], candidate, None, directory)?)))
+            .collect();
+        for (index, found) in matches {
+            place(sources, anchor, index, &found);
+            aligned.push_back(index);
+        }
+    }
+    place_by_recording_times(sources);
+    let matched = sources.iter().filter(|s| s.clip.confidence.is_some()).count();
+    anyhow::ensure!(matched > 1, "No reliable shared audio was found between the selected recordings");
+    let timestamp_aligned = sources.iter().filter(|s| s.clip.timestamp_aligned).count();
+    let placed = |s: &&Source| s.clip.placed();
+    let earliest = sources.iter().filter(placed).map(|s| s.clip.start).min().unwrap_or(0);
+    let after = sources.iter().filter(placed).map(|s| s.clip.start + s.clip.duration - earliest).max().unwrap_or(0);
+    let fps = sources.iter().filter_map(|s| s.fps).next().unwrap_or(25.0);
+    let mut tracks = Vec::new();
+    let reference_path = sources[reference].clip.path.clone();
+    let reference_group = sources[reference].group.clone();
+    let mut unmatched = Vec::new();
+    let (positioned, mut remaining): (Vec<_>, Vec<_>) =
+        (0..sources.len()).filter(|&i| i != reference).partition(|&i| placed(&&sources[i]));
+    park_unmatched(sources, &mut remaining, after);
+    for index in std::iter::once(reference).chain(positioned).chain(remaining) {
+        let source = &mut sources[index];
+        if source.clip.confidence.is_none() && !source.clip.timestamp_aligned {
+            unmatched.push(file_name(&source.clip.path));
+            let guide = source.group != reference_group && source.clip.video.is_some();
+            tracks.push((source.label.clone(), source.group.clone(), source.clip.clone(), guide));
+        } else {
+            source.clip.start -= earliest;
+            let name = if index == reference { format!("{} · Reference", source.label) } else { source.label.clone() };
+            tracks.push((
+                name,
+                source.group.clone(),
+                source.clip.clone(),
+                source.group != reference_group && source.clip.video.is_some(),
+            ));
+        }
+    }
+    let tracks = lay_out(tracks, fps, 3);
+    let clips = || tracks.iter().flat_map(|track| &track.clips);
+    let edited = clips().filter(|clip| clip.edited).map(|clip| file_name(&clip.path)).collect();
+    let largest_drift = clips()
+        .filter(|clip| clip.drift_ppm.is_some())
+        .max_by(|a, b| a.drift_error().total_cmp(&b.drift_error()))
+        .map(|clip| (file_name(&clip.path), clip.drift_ppm.unwrap_or(0.0), clip.drift_error()));
+    let report = ExportReport {
+        matched,
+        timestamp_aligned,
+        unmatched,
+        edited,
+        largest_drift,
+        reference: file_name(&reference_path),
+        summary: None,
+        scripts: Vec::new(),
+        events: 0,
+        skipped_copies: 0,
+        unreadable: Vec::new(),
+        corrected: Vec::new(),
+    };
+    Ok((Sequence { name, fps, reference: reference_path, tracks, markers: Vec::new(), wall_clock: None }, report))
+}
+
+/// A detection a surveillance camera logged while one of its files recorded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileEvent {
+    /// Seconds into the file.
+    pub start: f64,
+    pub end: f64,
+    /// "Person", "Vehicle", "Animal" or "Motion".
+    pub kind: &'static str,
+    /// Its marker colour (a Resolve colour name).
+    pub color: &'static str,
+}
+
+/// The detections logged beside a surveillance camera's file (Reolink's
+/// `ev_log/`), while it recorded. Blocking: reads the recorder's logs.
+/// A timecode label (`04:29:13:11`, `;` for drop frame) as a frame count at `rate`.
+pub fn timecode_frames(label: &str, rate: f64) -> Option<i64> {
+    SourceTimecode::parse(label, rate).map(|tc| tc.frame)
+}
+
+/// The same recording in the camera's other stream: its smaller copy
+/// (`low`), or the main stream of a copy (Reolink's `RecS…` beside `RecM…`).
+/// `None` when there is none, or `path` already is that one.
+pub fn stream_variant(path: &Path, low: bool) -> Option<std::path::PathBuf> {
+    names::stream_variant(path, low)
+}
+
+pub fn file_events(path: &Path, duration: f64) -> Vec<FileEvent> {
+    let Some(name) = names::parse(path) else { return Vec::new() };
+    let start = name.start;
+    let end = name.end.map_or(start as f64 + duration, |e| (e as f64).max(start as f64 + 1.0));
+    names::reolink_events(&name.camera.root)
+        .into_iter()
+        .filter(|e| (e.start as f64) < end && (e.end.max(e.start + 1) as f64) > start as f64)
+        .map(|e| FileEvent {
+            start: (e.start - start) as f64,
+            end: (e.end.max(e.start + 1) - start) as f64,
+            kind: e.kind,
+            color: e.color(),
+        })
+        .collect()
+}
+
+/// A surveillance camera's file (Reolink's file names) as a sequence of its
+/// own: one camera, the recorder's clock, its logged detections as markers.
+/// `None` for any other file. `duration` is the file's own, if known.
+pub fn surveillance_sequence(path: &Path, duration: Option<f64>) -> Option<crate::sequence::Sequence> {
+    let name = names::parse(path)?;
+    if !name.camera.key.starts_with("reolink:") {
+        return None;
+    }
+    let from_name = name.end.map(|end| (end - name.start) as f64).filter(|d| *d > 0.0);
+    let duration = duration.filter(|d| d.is_finite() && *d > 0.0).or(from_name)?;
+    let clip = crate::sequence::Clip {
+        path: path.to_path_buf(),
+        name: name.file.clone(),
+        start: 0.0,
+        duration,
+        source_start: 0.0,
+        color: None,
+        timing: Some("file_name_time".to_owned()),
+    };
+    let track = |video: bool| crate::sequence::Track {
+        name: name.camera.label.clone(),
+        video,
+        enabled: true,
+        clips: vec![clip.clone()],
+    };
+    let markers = file_events(path, duration)
+        .into_iter()
+        .filter(|e| e.start < duration)
+        .map(|e| crate::sequence::Marker {
+            start: e.start.max(0.0),
+            duration: (e.end.min(duration) - e.start.max(0.0)).max(0.0),
+            name: e.kind.to_owned(),
+            color: e.color.to_owned(),
+            note: String::new(),
+        })
+        .collect();
+    Some(crate::sequence::Sequence {
+        name: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        fps: 25.0,
+        wall_clock: Some(name.start),
+        start_timecode: 0.0,
+        tracks: vec![track(true), track(false)],
+        markers,
+        reference: None,
+        navp_made: false,
+        program: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lenses_of_one_camera_end_together() {
+        let name = |file: &str| names::parse(Path::new(&format!("/cams/Reolink/Mp4Record/2026-07-05/{file}.mp4")));
+        // The real files: lens 2 started 9.95, 2.60 and 4.65 s after lens 1
+        // (measured on the pictures), named with the same start, or an end
+        // 10 s off, or starts 2-4 s apart.
+        let files = [
+            (name("RecM0A_DST20260705_140658_140806_0_67_9"), 68.314),
+            (name("RecM1A_DST20260705_140658_140756_0_1F_9"), 58.351),
+            (name("RecM0A_DST20260705_142634_142823_0_67_9"), 109.793),
+            (name("RecM1A_DST20260705_142636_142823_0_1F_9"), 107.199),
+            (name("RecM0A_DST20260705_143228_143345_0_67_9"), 77.95),
+            (name("RecM1A_DST20260705_143232_143345_0_1F_9"), 73.3),
+            // Another camera at the same moment is not a lens of this one.
+            (names::parse(Path::new("/cams/Dahua/2026-07-05/14.06.58-14.08.06.mp4")), 68.0),
+        ];
+        let tagged = [Some(1.0), Some(1.0), None, None, None, None, None];
+        let clips: Vec<_> = files
+            .iter()
+            .zip(tagged)
+            .map(|((time, duration), tag)| (time.as_ref(), tag.map(|t: f64| t), *duration))
+            .collect();
+        let starts = lens_starts(&clips);
+        let gap = |a: usize, b: usize| starts[b].unwrap() - starts[a].unwrap();
+        assert!((gap(0, 1) - 9.963).abs() < 0.01, "{starts:?}");
+        assert!((gap(2, 3) - 2.594).abs() < 0.01, "{starts:?}");
+        assert!((gap(4, 5) - 4.65).abs() < 0.01, "{starts:?}");
+        assert_eq!(starts[6], None);
+
+        // The first 5 minutes of a long recording, carried on in the next
+        // file by both lenses: no shared end, the names stand.
+        let files = [
+            (name("RecM0A_DST20260705_160535_161035_0_67_9"), 300.042),
+            (name("RecM1A_DST20260705_160538_161038_0_1F_9"), 300.004),
+            (name("RecM0A_DST20260705_161034_161158_0_67_9"), 84.656),
+            (name("RecM1A_DST20260705_161037_161158_0_1F_9"), 81.546),
+        ];
+        let clips: Vec<_> = files.iter().map(|(time, duration)| (time.as_ref(), None, *duration)).collect();
+        let starts = lens_starts(&clips);
+        assert_eq!(starts[..2], [None, None]);
+        // Measured on the pictures: 3.10 s.
+        assert!((starts[3].unwrap() - starts[2].unwrap() - 3.11).abs() < 0.01, "{starts:?}");
+    }
+
+    #[test]
+    fn names_trust_the_files_clock_over_a_wrong_name() {
+        let name = |stamp: &str| {
+            names::parse(Path::new(&format!(
+                "/cams/Reolink/Mp4Record/2026-07-05/RecM1A_DST20260705_{stamp}_0_1F_9.mp4"
+            )))
+        };
+        let mut times = [name("140658_140756"), name("161229_161554"), name("172320_172818"), name("183833_184051")];
+        let starts: Vec<i64> = times.iter().map(|t| t.as_ref().unwrap().start).collect();
+        // Tags in UTC (two hours behind), about a second after the names; the first file really began 10 s later.
+        let tagged = [starts[0] + 10 - 7200, starts[1] + 1 - 7200, starts[2] - 7200, starts[3] + 1 - 7200];
+        let mut pairs: Vec<_> = times.iter_mut().zip(tagged).map(|(t, s)| (t, Some(s as f64))).collect();
+        let corrected = correct_name_times(&mut pairs);
+        assert_eq!(corrected.len(), 1, "{corrected:?}");
+        assert!(corrected[0].contains("140658"));
+        assert_eq!(times[0].as_ref().unwrap().start, starts[0] + 9);
+        assert_eq!(times[1].as_ref().unwrap().start, starts[1]);
+    }
+
+    fn write_wav(path: &Path, samples: &[i16]) -> std::io::Result<()> {
+        let size = (samples.len() * 2) as u32;
+        let rate = waveform::SYNC_RATE as u32;
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend((36 + size).to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16u32.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend(1u16.to_le_bytes());
+        bytes.extend(rate.to_le_bytes());
+        bytes.extend((2 * rate).to_le_bytes());
+        bytes.extend(2u16.to_le_bytes());
+        bytes.extend(16u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(size.to_le_bytes());
+        bytes.extend(samples.iter().flat_map(|x| x.to_le_bytes()));
+        std::fs::write(path, bytes)
+    }
+
+    #[test]
+    fn alignment_uses_only_consistent_anchors_from_the_same_camera() {
+        let source = |group: &str, seconds: i64, position, confidence| Source {
+            clip: SequenceClip {
+                path: PathBuf::from(group),
+                start: position,
+                duration: 8000,
+                video: Some(0),
+                audio: Some(1),
+                confidence,
+                source_timecode: None,
+                timestamp_aligned: false,
+                drift_ppm: None,
+                edited: false,
+                file_name_time: false,
+            },
+            group: group.into(),
+            label: group.into(),
+            fps: Some(25.0),
+            features: None,
+            landmarks: None,
+            recording_start: Some(seconds * waveform::SYNC_RATE as i64),
+        };
+        let candidate = source("Camera A", 110, 0, None);
+        let good = source("Camera A", 100, 8_000, Some(0.9));
+        let other_camera = source("Camera B", 111, 95_000, Some(1.0));
+        assert_eq!(estimate_from_same_camera(&candidate, &[good, other_camera]), Some(88_000));
+        let inconsistent = source("Camera A", 120, 99_000, Some(0.8));
+        assert_eq!(
+            estimate_from_same_camera(&candidate, &[inconsistent, source("Camera A", 100, 8_000, Some(0.9))]),
+            None
+        );
+    }
+
+    #[test]
+    fn alignment_exports_a_sequence_from_uncached_recordings() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("navp-sync-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let result = (|| {
+            let recorder = root.join("recorder.wav");
+            let sample = root.join("sample.wav");
+            let silent = root.join("other.wav");
+            let output = root.join("synced.otio");
+            let mut rng = 1340u32;
+            let len = waveform::SYNC_RATE * 12;
+            let pcm: Vec<i16> = (0..len)
+                .map(|i| {
+                    rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                    ((rng >> 16) as i16) / if i % (3000 + i / 950) < 510 { 1 } else { 6 }
+                })
+                .collect();
+            let start = 3 * waveform::SYNC_RATE;
+            let end = 7 * waveform::SYNC_RATE;
+            write_wav(&recorder, &pcm)?;
+            write_wav(&sample, &pcm[start..end])?;
+            write_wav(&silent, &vec![0; waveform::SYNC_RATE * 2])?;
+            let report = synchronize_to_otio(
+                vec![sample.clone(), silent, recorder.clone()],
+                None,
+                &EngineConfig::default(),
+                &root,
+                &output,
+                &ExportOptions::default(),
+            )?;
+            assert_eq!(report.reference, "recorder");
+            assert_eq!(report.matched, 2);
+            assert_eq!(report.unmatched, ["other"]);
+            assert!(waveform::open_sync_cached(&sample, 0, &root).is_ok());
+            let timeline: serde_json::Value = serde_json::from_slice(&std::fs::read(output)?)?;
+            let tracks = timeline["tracks"]["children"].as_array().unwrap();
+            assert_eq!(tracks.len(), 2);
+            assert_eq!(tracks[0]["children"][0]["name"], "recorder.wav");
+            assert_eq!(tracks[1]["children"][0]["source_range"]["duration"]["value"], 75);
+            assert_eq!(tracks[1]["children"][1]["name"], "sample.wav");
+            let parked = &tracks[0]["children"][2];
+            assert_eq!(parked["name"], "x other.wav");
+            assert_eq!(parked["metadata"]["navp"]["timing"], "unmatched");
+            assert_eq!(parked["metadata"]["navp"]["color"], "Violet");
+            assert!(report.scripts.is_empty());
+            let summary = std::fs::read_to_string(report.summary.as_ref().unwrap())?;
+            assert!(summary.contains("Not synchronized (x):   1"), "{summary}");
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&root);
+        result
+    }
+
+    /// Synchronize real recordings: `NAVP_SYNC_FILES` names a file listing one
+    /// path per line, `NAVP_SYNC_CACHE` the cache folder and `NAVP_SYNC_OUTPUT`
+    /// the .otio to write. Run with `cargo test real_recordings -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn alignment_of_real_recordings() -> anyhow::Result<()> {
+        let list = std::env::var("NAVP_SYNC_FILES")?;
+        let paths =
+            std::fs::read_to_string(list)?.lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect();
+        let started = std::time::Instant::now();
+        if std::env::var_os("NAVP_SYNC_BY_NAMES").is_some() {
+            let output = std::env::var("NAVP_SYNC_OUTPUT")?;
+            let report = sequence_from_names_to_otio(
+                paths,
+                &EngineConfig::default(),
+                Path::new(&output),
+                &ExportOptions::default(),
+            )?;
+            eprintln!(
+                "{:.1} s: {} placed by name, {} copies left out, {} events, without time {:?}, unreadable {:?}, corrected {:?}",
+                started.elapsed().as_secs_f64(),
+                report.matched,
+                report.skipped_copies,
+                report.events,
+                report.unmatched,
+                report.unreadable,
+                report.corrected
+            );
+            return Ok(());
+        }
+        let report = synchronize_to_otio(
+            paths,
+            std::env::var_os("NAVP_SYNC_REFERENCE").map(PathBuf::from),
+            &EngineConfig::default(),
+            Path::new(&std::env::var("NAVP_SYNC_CACHE")?),
+            Path::new(&std::env::var("NAVP_SYNC_OUTPUT")?),
+            &ExportOptions::default(),
+        )?;
+        eprintln!(
+            "{:.1} s: {} matched to {}, {} by recording time, edited {:?}, unmatched {:?}, largest drift {:?}",
+            started.elapsed().as_secs_f64(),
+            report.matched,
+            report.reference,
+            report.timestamp_aligned,
+            report.edited,
+            report.unmatched,
+            report.largest_drift
+        );
+        Ok(())
+    }
+}

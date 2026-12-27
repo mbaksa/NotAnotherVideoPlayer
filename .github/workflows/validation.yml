@@ -1,0 +1,161 @@
+# Development validation only. Release packaging stays in build.yml.
+name: Validation
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validation-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux (x86_64, system FFmpeg)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 90
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git python rust clang pkgconf ffmpeg libdvdnav \
+            alsa-lib libpipewire libxkbcommon libxkbcommon-x11 libxcb wayland vulkan-icd-loader fontconfig
+      - uses: actions/checkout@v7
+        timeout-minutes: 15
+        with: { submodules: true }
+      - name: Third-party vendored integrity
+        run: python3 -B scripts/reconstruct-third-party.py --verify-vendored-only
+      - name: Third-party tool tests
+        run: |
+          python3 -B scripts/test_reconstruct_third_party.py
+          python3 -B scripts/test_stage_third_party_upgrade.py
+      - name: Cache original third-party crates
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/third-party-crates
+          key: third-party-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/patches/manifest.json') }}
+          restore-keys: third-party-crates-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Reconstruct and verify original third-party crates
+        run: python3 -B scripts/reconstruct-third-party.py --archives "${{ runner.temp }}/third-party-crates" --download-missing --check-vendored
+      - run: cargo fmt --check
+      - run: cargo check --locked --release --tests
+      # Run these explicitly so concurrency regressions are visible in CI logs.
+      - name: Cross-process cache replacement
+        run: cargo test --locked --release cache_concurrent_process_replacement -- --test-threads=1
+      - name: Background task control and recovery
+        run: cargo test --locked --release background_tasks_
+      - name: Full regression suite
+        run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - name: Check without DVD menus
+        run: NAVP_NO_DVDNAV=1 cargo check --locked --release --tests
+
+  windows:
+    name: Windows (x86_64, shared FFmpeg)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 15
+        with: { submodules: true }
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.11' }
+      - name: Third-party vendored integrity
+        run: python -B scripts/reconstruct-third-party.py --verify-vendored-only
+      - name: Third-party reconstruction tests
+        run: python -B scripts/test_reconstruct_third_party.py
+      - name: Third-party upgrade tests
+        run: python -B scripts/test_stage_third_party_upgrade.py
+      - name: Cache original third-party crates
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/third-party-crates
+          key: third-party-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/patches/manifest.json') }}
+          restore-keys: third-party-crates-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Reconstruct and verify original third-party crates
+        run: python -B scripts/reconstruct-third-party.py --archives "${{ runner.temp }}/third-party-crates" --download-missing --check-vendored
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Prepare FFmpeg and LLVM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ffmpeg = & ./scripts/prepare-ffmpeg-windows.ps1
+          "FFMPEG_DIR=$ffmpeg" >> $env:GITHUB_ENV
+          'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> $env:GITHUB_ENV
+          (Join-Path $ffmpeg 'bin') >> $env:GITHUB_PATH
+      - run: cargo fmt --check
+      - run: cargo check --locked --release --tests
+      # Run these explicitly so concurrency regressions are visible in CI logs.
+      - name: Cross-process cache replacement
+        run: cargo test --locked --release cache_concurrent_process_replacement -- --test-threads=1
+      - name: Background task control and recovery
+        run: cargo test --locked --release background_tasks_
+      - name: Full regression suite
+        run: cargo test --locked --release
+      - run: cargo build --locked --release
+
+  macos:
+    name: macOS (${{ matrix.arch }}, static FFmpeg)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-26 }
+          - { arch: x86_64, runner: macos-26-intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 15
+        with: { submodules: true }
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.11' }
+      - name: Third-party vendored integrity and tool tests
+        run: |
+          python3 -B scripts/reconstruct-third-party.py --verify-vendored-only
+          python3 -B scripts/test_reconstruct_third_party.py
+          python3 -B scripts/test_stage_third_party_upgrade.py
+      - name: Cache original third-party crates
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/third-party-crates
+          key: third-party-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/patches/manifest.json') }}
+          restore-keys: third-party-crates-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Reconstruct and verify original third-party crates
+        run: python3 -B scripts/reconstruct-third-party.py --archives "${{ runner.temp }}/third-party-crates" --download-missing --check-vendored
+      - name: Install build tools
+        run: brew install nasm meson ninja pkg-config autoconf automake libtool
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache FFmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@v6
+        with:
+          path: ffmpeg-build/prefix
+          key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Build FFmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+        run: scripts/build-ffmpeg.sh
+      - name: Set FFmpeg pkg-config path
+        run: echo "PKG_CONFIG_PATH=$PWD/ffmpeg-build/prefix/lib/pkgconfig" >> "$GITHUB_ENV"
+      - run: cargo fmt --check
+      - run: cargo check --locked --release --tests --features static-ffmpeg
+      # Run these explicitly so concurrency regressions are visible in CI logs.
+      - name: Cross-process cache replacement
+        run: cargo test --locked --release --features static-ffmpeg cache_concurrent_process_replacement -- --test-threads=1
+      - name: Background task control and recovery
+        run: cargo test --locked --release --features static-ffmpeg background_tasks_
+      - name: Full regression suite
+        run: cargo test --locked --release --features static-ffmpeg
+      - run: cargo build --locked --release --features static-ffmpeg

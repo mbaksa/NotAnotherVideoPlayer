@@ -1,0 +1,50 @@
+From b8d0fce202d22fc7221c8b3df730b67a6a6284ec Mon Sep 17 00:00:00 2001
+From: NAVP patch inventory <patches@localhost>
+Date: Sat, 26 Dec 2026 13:39:30 +0100
+Subject: [PATCH] Set the Wayland window geometry in logical pixels on resize
+
+---
+ NAVP-PATCH.md                        | 6 ++++++
+ src/platform/linux/wayland/window.rs | 8 +++++---
+ 2 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/NAVP-PATCH.md b/NAVP-PATCH.md
+index 54cc98a..de6324f 100644
+--- a/NAVP-PATCH.md
++++ b/NAVP-PATCH.md
+@@ -62,3 +62,9 @@ mouse drags. A private posted message defers the native caption move until
+ the input callback returns. It finishes the GPUI mouse press and releases
+ capture before entering the Win32 move loop. Native title-bar dragging is
+ left to the existing non-client handling.
++
++On Wayland, `Window::resize` set the xdg window geometry in device pixels,
++while `handle_toplevel_event` (and the protocol) uses surface coordinates,
++i.e. logical pixels. Under fractional scaling the compositor then made the
++window that many times larger than its content, the rest left blank. The
++patch (`0003-wayland-resize-geometry.patch`) sets it in logical pixels.
+diff --git a/src/platform/linux/wayland/window.rs b/src/platform/linux/wayland/window.rs
+index b90d7f4..831a0bd 100644
+--- a/src/platform/linux/wayland/window.rs
++++ b/src/platform/linux/wayland/window.rs
+@@ -932,13 +932,15 @@ impl PlatformWindow for WaylandWindow {
+     fn resize(&mut self, size: Size<Pixels>) {
+         let state = self.borrow();
+         let state_ptr = self.0.clone();
+-        let dp_size = size.to_device_pixels(self.scale_factor());
+ 
++        // NAVP patch: the window geometry is in surface coordinates (logical
++        // pixels), as `handle_toplevel_event` sets it; device pixels made a
++        // window under fractional scaling that much larger than its content.
+         state.xdg_surface.set_window_geometry(
+             state.bounds.origin.x.0 as i32,
+             state.bounds.origin.y.0 as i32,
+-            dp_size.width.0,
+-            dp_size.height.0,
++            (size.width.0 as i32).max(1),
++            (size.height.0 as i32).max(1),
+         );
+ 
+         state
+-- 
+2.98.0
+

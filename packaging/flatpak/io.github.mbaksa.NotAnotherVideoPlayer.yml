@@ -1,0 +1,130 @@
+# Flatpak manifest.
+#
+#   python3 flatpak-cargo-generator.py ../../Cargo.lock -o cargo-sources.json
+#   flatpak-builder --user --install --force-clean build io.github.mbaksa.NotAnotherVideoPlayer.yml
+#
+# flatpak-cargo-generator.py comes from https://github.com/flatpak/flatpak-builder-tools
+# (see HACKING.md). The papirus-icon-theme submodule must be checked out.
+app-id: io.github.mbaksa.NotAnotherVideoPlayer
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm20
+command: navp
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=all            # GPU decoding and optical drives
+  - --filesystem=xdg-run/pipewire-0   # native PipeWire audio
+  - --socket=pulseaudio     # fallback when PipeWire is missing
+  - --share=network         # network streams
+  - --own-name=org.mpris.MediaPlayer2.navp     # media keys (MPRIS)
+  - --own-name=org.mpris.MediaPlayer2.navp.*   # ...for extra windows
+  - --talk-name=org.kde.StatusNotifierWatcher        # system tray icon
+  - --filesystem=host:ro    # open files, sidecar subtitles, DVD folders
+  - --filesystem=xdg-pictures/NAVP:create   # screenshots
+  - --filesystem=xdg-documents/NAVP:create  # the NAVP library (subclips, sequences)
+  - --filesystem=xdg-music:ro
+  - --filesystem=xdg-videos:ro
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm20/bin
+  prepend-ld-library-path: /usr/lib/sdk/llvm20/lib
+  env:
+    CARGO_HOME: /run/build/navp/cargo
+    LIBCLANG_PATH: /usr/lib/sdk/llvm20/lib
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/doc
+  - '*.a'
+  - '*.la'
+
+modules:
+  - name: libdvdread
+    buildsystem: meson
+    config-opts: [-Dbuildtype=release]
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/libdvdread.git
+        tag: 7.1.1
+  - name: libdvdnav
+    buildsystem: meson
+    config-opts: [-Dbuildtype=release]
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/libdvdnav.git
+        tag: 7.0.0
+  - name: zimg
+    config-opts: [--disable-static]
+    # flatpak-builder runs zimg's ./autogen.sh itself (no configure in git)
+    sources:
+      - type: git
+        url: https://github.com/sekrit-twc/zimg.git
+        tag: release-3.0.5
+  # FFmpeg's libplacebo filter runs the GPU upscalers. The SDK provides the
+  # Vulkan headers and loader, shaderc and lcms2; libplacebo's own git
+  # submodules bring the code generators.
+  - name: libplacebo
+    buildsystem: meson
+    config-opts: [-Dbuildtype=release, -Dvulkan=enabled, -Dopengl=disabled, -Dd3d11=disabled,
+                  -Ddemos=false, -Dtests=false]
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/libplacebo.git
+        tag: v7.387.0
+        commit: 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+
+  - name: ffmpeg
+    config-opts:
+      - --enable-shared
+      - --disable-static
+      - --enable-gpl
+      - --enable-version3
+      - --disable-programs
+      - --disable-doc
+      - --disable-debug
+      - --disable-avdevice
+      - --disable-encoders
+      - --disable-muxers
+      - --enable-encoder=png
+      - --enable-muxer=image2
+      - --enable-openssl
+      - --enable-libdav1d
+      - --enable-libzimg
+      - --enable-libdvdread
+      - --enable-libdvdnav
+      - --enable-vaapi
+      - --enable-vdpau
+      - --enable-vulkan
+      - --enable-libplacebo
+    cleanup: [/share/ffmpeg]
+    sources:
+      - type: git
+        url: https://git.ffmpeg.org/ffmpeg.git
+        tag: n9.1
+  - name: navp
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_NET_OFFLINE: 'true'
+        PKG_CONFIG_PATH: /app/lib/pkgconfig
+    build-commands:
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/navp /app/bin/navp
+      - install -Dm644 packaging/linux/io.github.mbaksa.NotAnotherVideoPlayer.desktop /app/share/applications/io.github.mbaksa.NotAnotherVideoPlayer.desktop
+      - install -Dm644 packaging/linux/io.github.mbaksa.NotAnotherVideoPlayer.metainfo.xml /app/share/metainfo/io.github.mbaksa.NotAnotherVideoPlayer.metainfo.xml
+      - install -Dm644 packaging/linux/io.github.mbaksa.NotAnotherVideoPlayer.svg /app/share/icons/hicolor/scalable/apps/io.github.mbaksa.NotAnotherVideoPlayer.svg
+      - for s in 16 32 48 64 128 256 512; do install -Dm644 packaging/icons/navp-$s.png /app/share/icons/hicolor/${s}x${s}/apps/io.github.mbaksa.NotAnotherVideoPlayer.png; done
+      - install -Dm644 LICENSE /app/share/licenses/io.github.mbaksa.NotAnotherVideoPlayer/LICENSE
+      - install -Dm644 NOTICE.md /app/share/licenses/io.github.mbaksa.NotAnotherVideoPlayer/NOTICE.md
+      - install -Dm644 third_party/shaders/LICENSES.txt /app/share/licenses/io.github.mbaksa.NotAnotherVideoPlayer/SHADER-LICENSES.txt
+    sources:
+      - type: dir
+        path: ../..
+        skip: [target, ffmpeg-build, dist, .flatpak-builder, packaging/flatpak/build]
+      - cargo-sources.json

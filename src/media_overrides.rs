@@ -1,0 +1,264 @@
+//! Settings for particular media, inherited down a chain: a file takes its
+//! own, else its folder's (the nearest folder above it with one), else its
+//! camera's in the sequence it plays in, else that sequence's, else the
+//! playlist's, else the general setting. At each level a value is either
+//! set or inherited. Kept in `media-overrides.json` in the config folder
+//! (never next to the user's files, which NAVP doesn't write to).
+//!
+//! Deinterlacing (camcorders that record progressive pictures as
+//! interlaced) and the colour transform of log footage; video filters are
+//! to follow the same way.
+
+use crate::engine::Deinterlace;
+use crate::engine::media_settings::MediaSettings;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// What one level sets; `None`: inherited from the level above.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deinterlace: Option<Deinterlace>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<crate::engine::color::ColorTransform>,
+    /// Exposure compensation for log footage (stops).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<f32>,
+    /// Where NAVP writes its files for this media (`crate::navp_files`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage: Option<crate::navp_files::Storage>,
+}
+
+impl Overrides {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Fills what this leaves inherited from `above`.
+    fn inherit(&mut self, above: &Overrides) {
+        self.deinterlace = self.deinterlace.or(above.deinterlace);
+        self.exposure = self.exposure.or(above.exposure);
+        self.storage = self.storage.or(above.storage);
+        if self.color.is_none() {
+            self.color = above.color.clone();
+        }
+    }
+}
+
+/// A level of the chain, for the menus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Level {
+    File(PathBuf),
+    Folder(PathBuf),
+    /// A camera (track) of a sequence: [`camera_key`].
+    Camera(String),
+    /// A sequence: its file, or its name.
+    Sequence(String),
+    /// A playlist: its id.
+    Playlist(String),
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Store {
+    files: BTreeMap<PathBuf, Overrides>,
+    folders: BTreeMap<PathBuf, Overrides>,
+    cameras: BTreeMap<String, Overrides>,
+    sequences: BTreeMap<String, Overrides>,
+    playlists: BTreeMap<String, Overrides>,
+    /// The camera each file plays as in the sequence open now.
+    #[serde(skip)]
+    in_sequence: HashMap<PathBuf, String>,
+    /// The playlist playing now: its id and name.
+    #[serde(skip)]
+    playlist: Option<(String, String)>,
+}
+
+pub type Shared = Arc<parking_lot::RwLock<Store>>;
+
+/// A sequence's camera: the sequence (its file, or its name) and the camera's name.
+pub fn camera_key(sequence: &str, camera: &str) -> String {
+    format!("{sequence}\u{1f}{camera}")
+}
+
+fn path() -> PathBuf {
+    crate::settings::config_dir().join("media-overrides.json")
+}
+
+impl Store {
+    pub fn load() -> Self {
+        crate::settings::read_json(&path()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Err(e) = crate::settings::write_json(&path(), self) {
+            log::warn!("could not save media settings: {e}");
+        }
+    }
+
+    /// What `level` itself sets.
+    pub fn get(&self, level: &Level) -> Overrides {
+        match level {
+            Level::File(p) => self.files.get(p),
+            Level::Folder(p) => self.folders.get(p),
+            Level::Camera(k) => self.cameras.get(k),
+            Level::Sequence(k) => self.sequences.get(k),
+            Level::Playlist(k) => self.playlists.get(k),
+        }
+        .cloned()
+        .unwrap_or_default()
+    }
+
+    pub fn set(&mut self, level: &Level, value: Overrides) {
+        fn put<K: Ord>(map: &mut BTreeMap<K, Overrides>, key: K, value: Overrides) {
+            if value.is_empty() {
+                map.remove(&key);
+            } else {
+                map.insert(key, value);
+            }
+        }
+        match level {
+            Level::File(p) => put(&mut self.files, p.clone(), value),
+            Level::Folder(p) => put(&mut self.folders, p.clone(), value),
+            Level::Camera(k) => put(&mut self.cameras, k.clone(), value),
+            Level::Sequence(k) => put(&mut self.sequences, k.clone(), value),
+            Level::Playlist(k) => put(&mut self.playlists, k.clone(), value),
+        }
+    }
+
+    /// The playlist playing now (`None`: none), its id and name.
+    pub fn set_playlist(&mut self, playlist: Option<(String, String)>) {
+        self.playlist = playlist;
+    }
+
+    pub fn playlist(&self) -> Option<&(String, String)> {
+        self.playlist.as_ref()
+    }
+
+    /// Which camera each file of the sequence open now plays as (empty: none open).
+    pub fn set_sequence(&mut self, files: HashMap<PathBuf, String>) {
+        self.in_sequence = files;
+    }
+
+    /// The camera `file` plays as in the open sequence.
+    pub fn camera_of(&self, file: &Path) -> Option<&str> {
+        self.in_sequence.get(file).map(String::as_str)
+    }
+
+    /// The sequence `file` plays in now (its key).
+    pub fn sequence_of(&self, file: &Path) -> Option<&str> {
+        self.camera_of(file).and_then(|k| k.split('\u{1f}').next())
+    }
+
+    /// The levels above `level` for `file`, nearest first.
+    fn above(&self, file: &Path, level: &Level) -> Vec<Overrides> {
+        let mut chain = Vec::new();
+        let folders = file.ancestors().skip(1).filter_map(|f| self.folders.get(f));
+        // How far down the chain `level` is: what comes after it is above it.
+        let rank = match level {
+            Level::File(_) => 0,
+            Level::Folder(_) => 1,
+            Level::Camera(_) => 2,
+            Level::Sequence(_) => 3,
+            Level::Playlist(_) => 4,
+        };
+        match level {
+            Level::File(_) => chain.extend(folders.cloned()),
+            Level::Folder(folder) => {
+                chain.extend(folder.ancestors().skip(1).filter_map(|f| self.folders.get(f)).cloned());
+            }
+            _ => {}
+        }
+        if rank < 2
+            && let Some(camera) = self.in_sequence.get(file).and_then(|k| self.cameras.get(k))
+        {
+            chain.push(camera.clone());
+        }
+        if rank < 3
+            && let Some(sequence) = self.sequence_of(file).and_then(|k| self.sequences.get(k))
+        {
+            chain.push(sequence.clone());
+        }
+        if rank < 4
+            && let Some(playlist) = self.playlist.as_ref().and_then(|(id, _)| self.playlists.get(id))
+        {
+            chain.push(playlist.clone());
+        }
+        chain
+    }
+
+    /// What `level` inherits for `file` (from the levels above it; `None`:
+    /// the general setting).
+    pub fn inherited(&self, file: &Path, level: &Level) -> Overrides {
+        let mut out = Overrides::default();
+        for o in self.above(file, level) {
+            out.inherit(&o);
+        }
+        out
+    }
+
+    /// What applies to `file`, down the whole chain.
+    pub fn effective(&self, file: &Path) -> Overrides {
+        let mut out = self.get(&Level::File(file.to_path_buf()));
+        out.inherit(&self.inherited(file, &Level::File(file.to_path_buf())));
+        out
+    }
+}
+
+/// Lets the engine find each file's settings in `store`.
+pub fn install(store: &Shared) {
+    let engine_store = store.clone();
+    crate::engine::media_settings::set_resolver(Arc::new(move |path| {
+        let o = engine_store.read().effective(path);
+        MediaSettings { deinterlace: o.deinterlace, color: o.color, exposure: o.exposure }
+    }));
+    let store = store.clone();
+    crate::navp_files::set_resolver(Arc::new(move |path| store.read().effective(path).storage));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_level_wins_down_the_chain() {
+        let mut s = Store::default();
+        let file = PathBuf::from("/v/Concert/Side/00001.MTS");
+        assert_eq!(s.effective(&file).deinterlace, None);
+        s.set_sequence(HashMap::from([(file.clone(), camera_key("seq", "Side"))]));
+        s.set(
+            &Level::Sequence("seq".into()),
+            Overrides { deinterlace: Some(Deinterlace::Off), color: None, exposure: None, storage: None },
+        );
+        assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Off));
+        s.set(
+            &Level::Camera(camera_key("seq", "Side")),
+            Overrides { deinterlace: Some(Deinterlace::On), color: None, exposure: None, storage: None },
+        );
+        assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::On));
+        s.set(
+            &Level::Folder("/v/Concert".into()),
+            Overrides { deinterlace: Some(Deinterlace::Off), color: None, exposure: None, storage: None },
+        );
+        assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Off));
+        s.set(
+            &Level::Folder("/v/Concert/Side".into()),
+            Overrides { deinterlace: Some(Deinterlace::Auto), color: None, exposure: None, storage: None },
+        );
+        assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Auto));
+        // What the folder level itself inherits: the folder above, not itself.
+        let folder = Level::Folder("/v/Concert/Side".into());
+        assert_eq!(s.inherited(&file, &folder).deinterlace, Some(Deinterlace::Off));
+        s.set(
+            &Level::File(file.clone()),
+            Overrides { deinterlace: Some(Deinterlace::On), color: None, exposure: None, storage: None },
+        );
+        assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::On));
+        // Back to inherited: removed from the store.
+        s.set(&Level::File(file.clone()), Overrides::default());
+        assert!(s.files.is_empty());
+    }
+}

@@ -1,0 +1,197 @@
+[package]
+name = "navp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+description = "Not Another Video Player: an advanced media player for playing, reviewing and organizing video"
+license = "GPL-3.0-or-later"
+authors = ["NAVP contributors"]
+repository = "https://github.com/mbaksa/NotAnotherVideoPlayer"
+readme = "README.md"
+keywords = ["media-player", "video", "audio", "dvd", "ffmpeg"]
+categories = ["multimedia::video", "multimedia::audio"]
+# Keep build output and packaging work folders out of the package (and out of
+# Cargo's file scan; makepkg's pkg/ folder is unreadable while it builds).
+exclude = ["/packaging/arch/src", "/packaging/arch/pkg", "/ffmpeg-build", "/spa-headers", "/dist", "/.flatpak-builder"]
+
+[features]
+default = []
+# Link FFmpeg statically (release builds; see scripts/build-ffmpeg.sh).
+static-ffmpeg = ["ffmpeg-sys-next/static"]
+
+[dependencies]
+navp-build-time = { path = "crates/build-time" }
+cosmic-text = "=0.14.2"
+fontdb = { version = "0.16", default-features = false, features = ["std", "fs"] }
+ttf-parser = "0.20" # Read variable font wght axes (already a transitive dependency)
+gpui = "0.2.2"
+ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec", "avformat", "avfilter", "swscale", "swresample"] }
+cpal = "0.18"
+anyhow = "1"
+log = "0.4"
+parking_lot = { version = "0.12", features = ["arc_lock"] }
+crossbeam-channel = "0.5"
+futures = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+if-addrs = "0.15"
+qrcode = { version = "0.14", default-features = false }
+socket2 = "0.6"
+subtle = "2"
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+url = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18" # Encode one-bit playlist waveform masks
+base64 = "0.22" # Durable, compressed playlist artwork in JSON manifests
+smallvec = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+roxmltree = "0.20"
+dirs = "6"
+unicode-segmentation = "1"
+uuid = { version = "1", features = ["serde", "v4"] }
+# Media keys and now-playing info: MPRIS (Linux), SMTC (Windows), Now Playing (macOS).
+souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+sys-locale = "0.3"
+rustfft = "6.4"
+
+# Native PipeWire audio output (cpal's ALSA host is the fallback).
+[target.'cfg(target_os = "linux")'.dependencies]
+# v0_3_44: target.object (PipeWire 0.3.44+; CI builds on Ubuntu 22.04, which has 0.3.48).
+pipewire = { version = "0.10", features = ["v0_3_44"] }
+# Startup font prefetch (font_prefetch.rs). These are the same fontdb and
+# fontconfig-parser versions cosmic-text (GPUI's Linux text system) uses, so
+# the prefetch parses fonts exactly as GPUI's own scan does.
+fontconfig-parser = "0.5"
+memmap2 = "0.9"
+# System tray icon (StatusNotifierItem over D-Bus; KDE, and GNOME with the
+# AppIndicator extension). Same zbus and async-io as souvlaki's MPRIS.
+ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
+zbus = "5"
+# Native local date/time formatting; Linux also uses libc for tray and media I/O.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The window handle the Windows media controls attach to.
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+# The GPUs to choose from for hardware decoding (DXGI adapters); GPUI uses the same version.
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+
+# System tray icon on Windows (notification area) and macOS (menu bar).
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.26", default-features = false }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[patch.crates-io]
+# xattr 0.2.3 (pulled in by gpui's http client) references libc::ENOATTR,
+# which recent libc releases removed on Linux. See third_party/xattr.
+xattr = { path = "third_party/xattr" }
+# ksni 0.3.7 plus a `dbus_name` option: the tray icon keeps one D-Bus name
+# that the process taking over in the tray inherits, so the icon never blinks
+# out. See src/ui/tray.rs.
+ksni = { path = "third_party/ksni" }
+# blade-graphics 0.7.1 (GPUI's renderer) with ray tracing never enabled: on
+# NVIDIA it costs 50 MB in every process. See third_party/blade-graphics.
+blade-graphics = { path = "third_party/blade-graphics" }
+# gpui 0.2.2 plus `Window::set_window_visible`: "Play in the background"
+# hides the player window to the tray and shows it again, while it plays on.
+# See third_party/gpui/NAVP-PATCH.md.
+gpui = { path = "third_party/gpui" }
+# blade-util 0.3.0, whose staging belt (GPUI uploads every video frame
+# through it) frees big chunks it no longer uses. See third_party/blade-util.
+blade-util = { path = "third_party/blade-util" }
+# souvlaki 0.9.3 (media keys, MPRIS) without its 100 Hz polling loop, which
+# woke the CPU all the time, even when idle. See third_party/souvlaki.
+souvlaki = { path = "third_party/souvlaki" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+# No cross-crate LTO. `src/mem.rs` is the global allocator, and with
+# cross-crate thin LTO, LLVM copies its `__rust_alloc_zeroed` into other
+# crates' modules; when it then turns a `__rust_alloc` + memset there into a
+# call to that copy, LLVM 23's inliner crashes (SIGSEGV in
+# `LazyCallGraph::removeDeadFunctions`). Whether it does depends on chance:
+# `-C target-cpu=native` (CachyOS's makepkg default) and even the build path
+# set it off. Fat LTO avoids it too, but takes seven minutes to link.
+lto = false
+codegen-units = 4
+strip = "symbols"
+panic = "unwind"
+
+# One codegen unit, so the allocator shim never has a copy in another one
+# either (and NAVP's own code is still optimized as a whole).
+[profile.release.package.navp]
+codegen-units = 1
+
+# ── Linux packages ──────────────────────────────────────────────────────────
+# `cargo deb` (cargo install cargo-deb) and `cargo generate-rpm`
+# (cargo install cargo-generate-rpm); see HACKING.md / scripts/package-linux.sh.
+
+[package.metadata.deb]
+name = "navp"
+maintainer = "NAVP contributors <https://github.com/mbaksa/NotAnotherVideoPlayer>"
+copyright = "NAVP contributors; based on MavPlayer by MavPlayer contributors"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+Not Another Video Player (NAVP) is an advanced media player. It plays \
+most video and audio files, network streams and DVDs, and helps review and organize footage: \
+collections of nested playlists, linked folders, multicam sequences \
+synchronized by their sound, surveillance camera footage lined up by its \
+recording time, markers and subclips."""
+section = "video"
+priority = "optional"
+# FFmpeg is linked statically; the rest is detected from the binary.
+depends = "$auto"
+recommends = "libdvdcss2"
+assets = [
+    ["target/release/navp", "usr/bin/", "755"],
+    ["packaging/linux/io.github.mbaksa.NotAnotherVideoPlayer.desktop", "usr/share/applications/", "644"],
+    ["packaging/linux/io.github.mbaksa.NotAnotherVideoPlayer.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["packaging/linux/io.github.mbaksa.NotAnotherVideoPlayer.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["packaging/icons/navp-16.png", "usr/share/icons/hicolor/16x16/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", "644"],
+    ["packaging/icons/navp-32.png", "usr/share/icons/hicolor/32x32/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", "644"],
+    ["packaging/icons/navp-48.png", "usr/share/icons/hicolor/48x48/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", "644"],
+    ["packaging/icons/navp-64.png", "usr/share/icons/hicolor/64x64/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", "644"],
+    ["packaging/icons/navp-128.png", "usr/share/icons/hicolor/128x128/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", "644"],
+    ["packaging/icons/navp-256.png", "usr/share/icons/hicolor/256x256/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", "644"],
+    ["packaging/icons/navp-512.png", "usr/share/icons/hicolor/512x512/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", "644"],
+    ["README.md", "usr/share/doc/navp/", "644"],
+    ["NOTICE.md", "usr/share/doc/navp/", "644"],
+    ["third_party/shaders/LICENSES.txt", "usr/share/doc/navp/SHADER-LICENSES.txt", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "navp"
+license = "GPL-3.0-or-later"
+summary = "Advanced media player for playing, reviewing and organizing video"
+url = "https://github.com/mbaksa/NotAnotherVideoPlayer"
+assets = [
+    { source = "target/release/navp", dest = "/usr/bin/navp", mode = "755" },
+    { source = "packaging/linux/io.github.mbaksa.NotAnotherVideoPlayer.desktop", dest = "/usr/share/applications/io.github.mbaksa.NotAnotherVideoPlayer.desktop", mode = "644" },
+    { source = "packaging/linux/io.github.mbaksa.NotAnotherVideoPlayer.metainfo.xml", dest = "/usr/share/metainfo/io.github.mbaksa.NotAnotherVideoPlayer.metainfo.xml", mode = "644" },
+    { source = "packaging/linux/io.github.mbaksa.NotAnotherVideoPlayer.svg", dest = "/usr/share/icons/hicolor/scalable/apps/io.github.mbaksa.NotAnotherVideoPlayer.svg", mode = "644" },
+    { source = "packaging/icons/navp-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", mode = "644" },
+    { source = "packaging/icons/navp-128.png", dest = "/usr/share/icons/hicolor/128x128/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", mode = "644" },
+    { source = "packaging/icons/navp-48.png", dest = "/usr/share/icons/hicolor/48x48/apps/io.github.mbaksa.NotAnotherVideoPlayer.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/navp/LICENSE", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/navp/README.md", mode = "644", doc = true },
+    { source = "NOTICE.md", dest = "/usr/share/doc/navp/NOTICE.md", mode = "644", doc = true },
+    { source = "third_party/shaders/LICENSES.txt", dest = "/usr/share/licenses/navp/SHADER-LICENSES.txt", mode = "644", doc = true },
+]
+auto-req = "auto"
+
+[package.metadata.generate-rpm.recommends]
+libdvdcss = "*"

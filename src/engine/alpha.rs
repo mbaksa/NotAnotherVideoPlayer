@@ -1,0 +1,511 @@
+//! Pictures with transparency (PNGs with alpha, videos with an alpha
+//! channel) laid over a backdrop as they are decoded: black, white, a
+//! checkerboard or a colour (`Backdrop`). Done before filters and the GPU,
+//! which would drop the alpha channel; the picture memory
+//! (`picture_cache`) keeps them as decoded, so a new backdrop is drawn
+//! without decoding them again.
+
+use std::ffi::c_void;
+use std::os::raw::c_int;
+use std::ptr;
+
+use ffmpeg_sys_next as ff;
+
+use super::av::{self, Frame};
+use super::types::{Backdrop, LinearView};
+
+/// The settings' backdrop, for thumbnails (playback takes it from its config).
+static DEFAULT: parking_lot::Mutex<Backdrop> = parking_lot::Mutex::new(Backdrop::Checkerboard);
+
+static VIEW: parking_lot::Mutex<LinearView> = parking_lot::Mutex::new(LinearView::AgX);
+
+pub fn set_default(backdrop: Backdrop, view: LinearView) {
+    *DEFAULT.lock() = backdrop;
+    *VIEW.lock() = view;
+}
+
+/// The settings' view of linear light, for thumbnails.
+pub fn default_view() -> LinearView {
+    *VIEW.lock()
+}
+
+/// The backdrop `path`'s pictures are laid over: an image sequence's own,
+/// else the settings'.
+pub fn backdrop_for(path: &std::path::Path) -> Backdrop {
+    crate::image_sequence::read(path).and_then(|s| s.backdrop).unwrap_or_else(|| *DEFAULT.lock())
+}
+
+/// What a thumbnail cache records of the backdrop: an image sequence's (so
+/// its thumbnails are made again when it changes); nothing for other files,
+/// whose thumbnails would otherwise all be made again for the few with alpha.
+pub fn thumbnail_key(path: &std::path::Path) -> String {
+    if crate::image_sequence::read(path).is_some() {
+        format!("{} {:?}", backdrop_for(path).to_text(), default_view())
+    } else {
+        String::new()
+    }
+}
+
+/// Whether pictures in `fmt` can be transparent.
+pub fn has_alpha(fmt: c_int) -> bool {
+    unsafe {
+        let d = ff::av_pix_fmt_desc_get(std::mem::transmute::<c_int, ff::AVPixelFormat>(fmt));
+        !d.is_null()
+            && (*d).flags & ff::AV_PIX_FMT_FLAG_ALPHA as u64 != 0
+            && (*d).flags & ff::AV_PIX_FMT_FLAG_HWACCEL as u64 == 0
+    }
+}
+
+/// Whether pictures in `fmt` hold linear light as floats (EXR): they need
+/// encoding for display, which swscale doesn't do.
+fn is_float(fmt: c_int) -> bool {
+    unsafe {
+        let d = ff::av_pix_fmt_desc_get(std::mem::transmute::<c_int, ff::AVPixelFormat>(fmt));
+        !d.is_null() && (*d).flags & ff::AV_PIX_FMT_FLAG_FLOAT as u64 != 0
+    }
+}
+
+/// Whether a picture needs `Compositor::apply`: transparent, or linear
+/// floats (EXR) to be encoded for display.
+pub fn needs_compositing(frame: &Frame) -> bool {
+    let fmt = frame.format();
+    has_alpha(fmt) || is_float(fmt) || frame.raw().color_trc == ff::AVColorTransferCharacteristic::AVCOL_TRC_LINEAR
+}
+
+/// Linear light to sRGB, 8 bits, by table.
+const SRGB_STEPS: usize = 16384;
+
+fn srgb_table() -> &'static [u8] {
+    static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        (0..SRGB_STEPS)
+            .map(|i| {
+                let l = i as f64 / (SRGB_STEPS - 1) as f64;
+                let v = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+                (v * 255.0).round().clamp(0.0, 255.0) as u8
+            })
+            .collect()
+    })
+}
+
+fn srgb_to_linear(v: u8) -> f32 {
+    let v = v as f32 / 255.0;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Lays pictures with alpha over a backdrop (one per video thread).
+pub struct Compositor {
+    sws: *mut ff::SwsContext,
+    key: (c_int, c_int, c_int),
+}
+
+// SAFETY: used by one thread at a time.
+unsafe impl Send for Compositor {}
+
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        unsafe { ff::sws_freeContext(self.sws) };
+    }
+}
+
+impl Default for Compositor {
+    fn default() -> Self {
+        Self { sws: ptr::null_mut(), key: (0, 0, 0) }
+    }
+}
+
+impl Compositor {
+    /// `frame` laid over `backdrop` as opaque RGBA, if it has alpha.
+    /// Without a backdrop the alpha stays (the screen draws the backdrop
+    /// beneath it, on the GPU): linear light is still encoded for display,
+    /// as straight-alpha RGBA, and anything else is left as it is.
+    /// The pictures it came from stay as they were.
+    pub fn apply(&mut self, frame: &mut Frame, backdrop: Option<Backdrop>, view: LinearView) -> bool {
+        let fmt = frame.format();
+        let linear = is_float(fmt) || frame.raw().color_trc == ff::AVColorTransferCharacteristic::AVCOL_TRC_LINEAR;
+        if (!has_alpha(fmt) || backdrop.is_none()) && !linear {
+            return false;
+        }
+        let (w, h) = (frame.width(), frame.height());
+        if w <= 0 || h <= 0 {
+            return false;
+        }
+        // Planar floats (what FFmpeg's EXR decoder gives; swscale can't read
+        // half floats) are read here.
+        if linear && let Some(out) = planar_float(frame, backdrop, view) {
+            frame.unref();
+            let mut out = out;
+            unsafe { ff::av_frame_move_ref(frame.0, out.0) };
+            out.unref();
+            return true;
+        }
+        unsafe {
+            let rgba = ff::AVPixelFormat::AV_PIX_FMT_RGBA;
+            // Linear light is converted as floats and encoded here.
+            let wanted = if linear { ff::AVPixelFormat::AV_PIX_FMT_RGBAF32LE } else { rgba };
+            let key = (w, h, fmt);
+            if self.sws.is_null() || self.key != key {
+                ff::sws_freeContext(self.sws);
+                self.sws = ptr::null_mut();
+                let ctx = ff::sws_alloc_context();
+                if ctx.is_null() {
+                    return false;
+                }
+                let set = |k: &str, v: i64| {
+                    let k = av::cstr(k);
+                    ff::av_opt_set_int(ctx as *mut c_void, k.as_ptr(), v, 0);
+                };
+                set("srcw", w as i64);
+                set("srch", h as i64);
+                set("src_format", fmt as i64);
+                set("dstw", w as i64);
+                set("dsth", h as i64);
+                set("dst_format", wanted as i64);
+                set("sws_flags", ff::SwsFlags::SWS_POINT as i64);
+                if ff::sws_init_context(ctx, ptr::null_mut(), ptr::null_mut()) < 0 {
+                    ff::sws_freeContext(ctx);
+                    log::warn!("cannot lay {} pictures over a backdrop", av::pix_fmt_name(fmt));
+                    return false;
+                }
+                self.sws = ctx;
+                self.key = key;
+            }
+            let out = Frame::new();
+            (*out.0).format = wanted as c_int;
+            (*out.0).width = w;
+            (*out.0).height = h;
+            if ff::av_frame_get_buffer(out.0, 0) < 0 {
+                return false;
+            }
+            let src = frame.raw();
+            let r = ff::sws_scale(
+                self.sws,
+                src.data.as_ptr() as *const *const u8,
+                src.linesize.as_ptr(),
+                0,
+                h,
+                (*out.0).data.as_ptr(),
+                (*out.0).linesize.as_ptr(),
+            );
+            if r <= 0 {
+                return false;
+            }
+            let out = if linear {
+                let encoded = Frame::new();
+                (*encoded.0).format = rgba as c_int;
+                (*encoded.0).width = w;
+                (*encoded.0).height = h;
+                if ff::av_frame_get_buffer(encoded.0, 0) < 0 {
+                    return false;
+                }
+                let (src_stride, dst_stride) = ((*out.0).linesize[0] as usize, (*encoded.0).linesize[0] as usize);
+                let floats = std::slice::from_raw_parts((*out.0).data[0], src_stride * h as usize);
+                let bytes = std::slice::from_raw_parts_mut((*encoded.0).data[0], dst_stride * h as usize);
+                encode_linear(
+                    floats,
+                    src_stride,
+                    bytes,
+                    dst_stride,
+                    w as usize,
+                    h as usize,
+                    has_alpha(fmt),
+                    backdrop,
+                    view,
+                );
+                encoded
+            } else {
+                let stride = (*out.0).linesize[0] as usize;
+                let pixels = std::slice::from_raw_parts_mut((*out.0).data[0], stride * h as usize);
+                if let Some(backdrop) = backdrop {
+                    blend(pixels, stride, w as usize, h as usize, backdrop);
+                }
+                out
+            };
+            ff::av_frame_copy_props(out.0, frame.0);
+            (*out.0).color_trc = ff::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1;
+            (*out.0).colorspace = ff::AVColorSpace::AVCOL_SPC_RGB;
+            (*out.0).color_range = ff::AVColorRange::AVCOL_RANGE_JPEG;
+            let mut out = out;
+            frame.unref();
+            ff::av_frame_move_ref(frame.0, out.0);
+            out.unref();
+        }
+        true
+    }
+}
+
+/// The backdrop's two colours (the checkerboard's squares; one colour twice).
+pub fn backdrop_colours(backdrop: Backdrop) -> ([u8; 3], [u8; 3]) {
+    let colour = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+    match backdrop {
+        Backdrop::Black => ([0; 3], [0; 3]),
+        Backdrop::White => ([255; 3], [255; 3]),
+        Backdrop::Checkerboard => ([0x99; 3], [0x66; 3]),
+        Backdrop::Color(c) => (colour(c), colour(c)),
+    }
+}
+
+/// Blender's AgX view transform (the "minimal AgX" fit of its curve):
+/// linear Rec.709 light to display sRGB, 0–1.
+fn agx(c: [f32; 3]) -> [f32; 3] {
+    const MIN_EV: f32 = -12.473_93;
+    const MAX_EV: f32 = 4.026_069;
+    let inset = [
+        [0.842_479_06, 0.078_433_6, 0.079_223_745],
+        [0.042_328_242, 0.878_468_6, 0.079_166_13],
+        [0.042_375_654, 0.078_433_6, 0.879_143],
+    ];
+    let outset = [
+        [1.196_879, -0.098_020_88, -0.099_029_74],
+        [-0.052_896_85, 1.151_903_1, -0.098_961_18],
+        [-0.052_971_635, -0.098_043_45, 1.151_073_7],
+    ];
+    let mul = |m: [[f32; 3]; 3], v: [f32; 3]| [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2]);
+    let v = mul(inset, c).map(|x| {
+        let x = (x.max(1e-10).log2().clamp(MIN_EV, MAX_EV) - MIN_EV) / (MAX_EV - MIN_EV);
+        let (x2, x4) = (x * x, x * x * x * x);
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
+    });
+    // The curve's output is display-encoded already (its 2.2 power and the
+    // screen's sRGB nearly cancel).
+    mul(outset, v).map(|x| x.clamp(0.0, 1.0))
+}
+
+/// Linear-light RGBA floats (EXR: alpha premultiplied, as OpenEXR stores
+/// it) over the backdrop, encoded for display, opaque. Standard: laid over
+/// in linear light and encoded as sRGB; AgX: the colour (alpha taken out)
+/// through AgX, then laid over as a straight-alpha image is.
+#[allow(clippy::too_many_arguments)]
+fn encode_linear(
+    floats: &[u8],
+    src_stride: usize,
+    bytes: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    alpha: bool,
+    backdrop: Option<Backdrop>,
+    view: LinearView,
+) {
+    let table = srgb_table();
+    // No backdrop: straight alpha kept, for the screen to lay over its own.
+    let keep = backdrop.is_none();
+    let (a8, b8) = backdrop_colours(backdrop.unwrap_or(Backdrop::Black));
+    let lin = |c: [u8; 3]| c.map(srgb_to_linear);
+    let (a, b) = (lin(a8), lin(b8));
+    let size = square(w, h);
+    let encode = |v: f32| table[((v.clamp(0.0, 1.0) * (SRGB_STEPS - 1) as f32) + 0.5) as usize];
+    let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+    let rows_each = h.div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        for (chunk_index, chunk) in bytes.chunks_mut(dst_stride * rows_each).enumerate() {
+            s.spawn(move || {
+                for (r, row) in chunk.chunks_mut(dst_stride).enumerate() {
+                    let y = chunk_index * rows_each + r;
+                    let src = &floats[y * src_stride..y * src_stride + w * 16];
+                    for x in 0..w {
+                        let p = &src[x * 16..x * 16 + 16];
+                        let f = |i: usize| f32::from_le_bytes([p[i * 4], p[i * 4 + 1], p[i * 4 + 2], p[i * 4 + 3]]);
+                        let alpha_v = if alpha { f(3).clamp(0.0, 1.0) } else { 1.0 };
+                        let checker = (x / size + y / size).is_multiple_of(2);
+                        let o = &mut row[x * 4..x * 4 + 4];
+                        if keep {
+                            // EXR colour is premultiplied: taken out here.
+                            let colour = |c: usize| if alpha_v > 0.0 { f(c) / alpha_v } else { 0.0 };
+                            match view {
+                                LinearView::Standard => {
+                                    for (c, o) in o[..3].iter_mut().enumerate() {
+                                        *o = encode(colour(c));
+                                    }
+                                }
+                                LinearView::AgX => {
+                                    let shown = agx([colour(0), colour(1), colour(2)]);
+                                    for (o, v) in o[..3].iter_mut().zip(shown) {
+                                        *o = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                                    }
+                                }
+                            }
+                            o[3] = (alpha_v * 255.0).round() as u8;
+                            continue;
+                        }
+                        match view {
+                            LinearView::Standard => {
+                                let bg = if checker { a } else { b };
+                                for c in 0..3 {
+                                    o[c] = encode(f(c) + bg[c] * (1.0 - alpha_v));
+                                }
+                            }
+                            LinearView::AgX => {
+                                let bg = if checker { a8 } else { b8 };
+                                let shown = if alpha_v > 0.0 {
+                                    agx([f(0) / alpha_v, f(1) / alpha_v, f(2) / alpha_v])
+                                } else {
+                                    [0.0; 3]
+                                };
+                                for c in 0..3 {
+                                    let v = shown[c] * 255.0 * alpha_v + bg[c] as f32 * (1.0 - alpha_v);
+                                    o[c] = v.round().clamp(0.0, 255.0) as u8;
+                                }
+                            }
+                        }
+                        o[3] = 255;
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// IEEE half float to f32.
+fn half(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = ((bits >> 10) & 0x1f) as i32;
+    let mant = (bits & 0x3ff) as f32;
+    match exp {
+        0 => sign * mant * 2f32.powi(-24),
+        31 => {
+            if mant == 0.0 {
+                sign * f32::INFINITY
+            } else {
+                0.0
+            }
+        }
+        e => sign * (1.0 + mant / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+/// A planar float picture (`gbrp(a)f16le`, `gbrp(a)f32le`: planes G, B, R,
+/// A) to linear RGBA floats, then over the backdrop and encoded as
+/// `encode_linear` does. `None` for other formats.
+fn planar_float(frame: &Frame, backdrop: Option<Backdrop>, view: LinearView) -> Option<Frame> {
+    use ff::AVPixelFormat::*;
+    let fmt: ff::AVPixelFormat = unsafe { std::mem::transmute(frame.format()) };
+    let (bytes, alpha) = match fmt {
+        AV_PIX_FMT_GBRPF16LE => (2, false),
+        AV_PIX_FMT_GBRAPF16LE => (2, true),
+        AV_PIX_FMT_GBRPF32LE => (4, false),
+        AV_PIX_FMT_GBRAPF32LE => (4, true),
+        _ => return None,
+    };
+    let (w, h) = (frame.width() as usize, frame.height() as usize);
+    let raw = frame.raw();
+    let planes = if alpha { 4 } else { 3 };
+    // RGBA floats, as `encode_linear` reads them.
+    let src_stride = w * 16;
+    let mut floats = vec![0u8; src_stride * h];
+    for (y, row) in floats.chunks_mut(src_stride).enumerate() {
+        for (i, &plane) in [2usize, 0, 1, 3][..planes].iter().enumerate() {
+            let line =
+                unsafe { std::slice::from_raw_parts(raw.data[plane].add(y * raw.linesize[plane] as usize), w * bytes) };
+            for x in 0..w {
+                let v = if bytes == 2 {
+                    half(u16::from_le_bytes([line[x * 2], line[x * 2 + 1]]))
+                } else {
+                    f32::from_le_bytes([line[x * 4], line[x * 4 + 1], line[x * 4 + 2], line[x * 4 + 3]])
+                };
+                row[x * 16 + i * 4..x * 16 + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
+    unsafe {
+        let out = Frame::new();
+        (*out.0).format = AV_PIX_FMT_RGBA as c_int;
+        (*out.0).width = w as c_int;
+        (*out.0).height = h as c_int;
+        if ff::av_frame_get_buffer(out.0, 0) < 0 {
+            return None;
+        }
+        let dst_stride = (*out.0).linesize[0] as usize;
+        let dst = std::slice::from_raw_parts_mut((*out.0).data[0], dst_stride * h);
+        encode_linear(&floats, src_stride, dst, dst_stride, w, h, alpha, backdrop, view);
+        ff::av_frame_copy_props(out.0, frame.0);
+        (*out.0).color_trc = ff::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1;
+        (*out.0).colorspace = ff::AVColorSpace::AVCOL_SPC_RGB;
+        (*out.0).color_range = ff::AVColorRange::AVCOL_RANGE_JPEG;
+        Some(out)
+    }
+}
+
+/// The checkerboard's squares: about 24 across the shorter side.
+fn square(w: usize, h: usize) -> usize {
+    (w.min(h) / 24).max(8)
+}
+
+/// Straight (not premultiplied) alpha over the backdrop, in place; the
+/// result is opaque.
+fn blend(pixels: &mut [u8], stride: usize, w: usize, h: usize, backdrop: Backdrop) {
+    let (a, b) = backdrop_colours(backdrop);
+    let size = square(w, h);
+    let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+    let rows_each = h.div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        for (chunk_index, chunk) in pixels.chunks_mut(stride * rows_each).enumerate() {
+            s.spawn(move || {
+                for (r, row) in chunk.chunks_mut(stride).enumerate() {
+                    let y = chunk_index * rows_each + r;
+                    for x in 0..w {
+                        let p = &mut row[x * 4..x * 4 + 4];
+                        let alpha = p[3] as u32;
+                        if alpha == 255 {
+                            continue;
+                        }
+                        let bg = if (x / size + y / size).is_multiple_of(2) { a } else { b };
+                        for c in 0..3 {
+                            p[c] = ((p[c] as u32 * alpha + bg[c] as u32 * (255 - alpha) + 127) / 255) as u8;
+                        }
+                        p[3] = 255;
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_transparent_blue_over_white() {
+        let mut px = vec![0, 0, 255, 128, 10, 20, 30, 255, 200, 0, 0, 0, 0, 0, 0, 0];
+        blend(&mut px, 8, 2, 2, Backdrop::White);
+        assert_eq!(&px[0..4], &[127, 127, 255, 255]);
+        assert_eq!(&px[4..8], &[10, 20, 30, 255]);
+        assert_eq!(&px[8..12], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn linear_light_is_encoded_for_display() {
+        // Linear 0.214 is sRGB 127; half-covered white
+        // (premultiplied 0.5) over black is linear 0.5, sRGB 188.
+        let px: Vec<u8> =
+            [0.214f32, 0.214, 0.214, 1.0, 0.5, 0.5, 0.5, 0.5].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut out = vec![0u8; 8];
+        encode_linear(&px, 32, &mut out, 8, 2, 1, true, Some(Backdrop::Black), LinearView::Standard);
+        assert_eq!(&out, &[127, 127, 127, 255, 188, 188, 188, 255]);
+        // Kept transparent: the colour with its alpha (white, half covered).
+        encode_linear(&px, 32, &mut out, 8, 2, 1, true, None, LinearView::Standard);
+        assert_eq!(&out, &[127, 127, 127, 255, 255, 255, 255, 128]);
+        // AgX: mid grey (0.18) near the middle, and 1.0 well short of white.
+        let grey = agx([0.18; 3])[0];
+        assert!((0.42..0.52).contains(&grey), "{grey}");
+        assert!(agx([1.0; 3])[0] < 0.85);
+    }
+
+    #[test]
+    fn half_floats() {
+        assert_eq!(half(0x3c00), 1.0);
+        assert_eq!(half(0x3800), 0.5);
+        assert_eq!(half(0x0000), 0.0);
+        assert!((half(0x3266) - 0.2).abs() < 1e-3);
+    }
+
+    #[test]
+    fn backdrops_as_text() {
+        for b in [Backdrop::Black, Backdrop::White, Backdrop::Checkerboard, Backdrop::Color(0x12abef)] {
+            assert_eq!(Backdrop::from_text(&b.to_text()), Some(b));
+        }
+        assert_eq!(super::super::types::parse_hex_color("#fff"), Some(0xffffff));
+        assert_eq!(super::super::types::parse_hex_color("zz0000"), None);
+    }
+}

@@ -1,0 +1,47 @@
+From d4f7587ac041cb7ad1524731f585d686080090b6 Mon Sep 17 00:00:00 2001
+From: NAVP patch inventory <patches@localhost>
+Date: Sat, 26 Dec 2026 16:15:17 +0100
+Subject: [PATCH] Keep the top-left corner when a macOS window is resized
+
+---
+ NAVP-PATCH.md              | 5 +++++
+ src/platform/mac/window.rs | 6 ++++++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/NAVP-PATCH.md b/NAVP-PATCH.md
+index 9056c1d..d70b523 100644
+--- a/NAVP-PATCH.md
++++ b/NAVP-PATCH.md
+@@ -87,3 +87,8 @@ not affected.
+   corner the side that moved more.
+ - macOS: the delegate's `windowWillResize:toSize:`, the drag ending at
+   `windowDidEndLiveResize:`.
++
++On macOS, `resize` keeps the window's top-left corner in place
++(`setFrameTopLeftPoint:` after `setContentSize:`, which keeps the bottom-left
++one): a window that grows for a side panel or the video's shape keeps its
++title bar where the user left it.
+diff --git a/src/platform/mac/window.rs b/src/platform/mac/window.rs
+index 42d08df..6f7a4e5 100644
+--- a/src/platform/mac/window.rs
++++ b/src/platform/mac/window.rs
+@@ -988,10 +988,16 @@ impl PlatformWindow for MacWindow {
+         this.executor
+             .spawn(async move {
+                 unsafe {
++                    // NAVP patch: keep the window's top-left corner where it
++                    // is; `setContentSize:` keeps the bottom-left one, so the
++                    // title bar moved whenever the height changed.
++                    let frame = NSWindow::frame(window);
++                    let top_left = NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height);
+                     window.setContentSize_(NSSize {
+                         width: size.width.0 as f64,
+                         height: size.height.0 as f64,
+                     });
++                    NSWindow::setFrameTopLeftPoint_(window, top_left);
+                 }
+             })
+             .detach();
+-- 
+2.98.0
+
