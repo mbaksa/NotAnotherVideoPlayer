@@ -6349,7 +6349,7 @@ impl PlayerView {
                     .child(self.section("DaVinci Resolve"))
                     .child(div().text_size(px(12.)).text_color(self.theme.text_dim).child(
                         "Resolve's timeline formats carry no clip colours, so NAVP writes them into the .otio file. \
-                         One script, run from Workspace › Scripts › Edit, asks which .otio to import (the last export \
+                         One script, run from Workspace › Scripts › Edit › Not Another Video Player, asks which .otio to import (the last export \
                          comes first), brings it in with its media, colours the clips and adds the markers.",
                     ))
                     .child(self.row_with_extra(
@@ -6378,7 +6378,7 @@ impl PlayerView {
                             if t.settings.sync_resolve_menu {
                                 let note = crate::settings::resolve_last_export_note();
                                 match crate::engine::audio_alignment::install_resolve_script(Some(&note)) {
-                                    Ok(_) => t.osd("NAVP's script is in Resolve's Workspace › Scripts › Edit", cx),
+                                    Ok(_) => t.osd("NAVP's script is in Resolve's Workspace › Scripts › Edit › Not Another Video Player", cx),
                                     Err(err) => t.osd(format!("Could not install the Resolve script · {err:#}"), cx),
                                 }
                             }

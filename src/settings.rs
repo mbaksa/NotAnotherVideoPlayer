@@ -878,7 +878,7 @@ pub struct Settings {
     /// Sync Files: write a .txt report next to an exported synchronized timeline.
     pub sync_report: bool,
     /// Sync Files: keep NAVP's script, which imports an exported timeline and colours
-    /// its clips, in Resolve's Workspace › Scripts › Edit menu.
+    /// its clips, in Resolve's Workspace › Scripts › Edit › Not Another Video Player menu.
     pub sync_resolve_menu: bool,
     /// Sync Files: begin clip names with "*" (approximate) or "x" (not synchronized).
     pub sync_mark_names: bool,
