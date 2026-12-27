@@ -12,7 +12,8 @@
 # - GPUI's shaders are compiled when the program starts (debug assertions are
 #   on), because fxc.exe exists only on Windows.
 # - The program has a console window with its log.
-# - build.rs runs on Linux, so the exe has no icon and no manifest.
+# - build.rs runs on Linux, so the exe has no icon (the manifest is embedded
+#   below).
 # - No DVD menus (Windows builds never have libdvdnav).
 # Packages for Windows come from scripts/package-windows.ps1, on Windows.
 set -euo pipefail
@@ -28,7 +29,12 @@ if [ ! -f "$ffmpeg/include/libavcodec/avcodec.h" ]; then
     (cd ffmpeg-build && unzip -q -o "$name.zip")
 fi
 
+# GPUI's manifest (Common Controls 6, per-monitor DPI) is embedded by its
+# build script only on Windows; without it the exe doesn't start
+# ("TaskDialogIndirect could not be located"). lld-link embeds it here.
+manifest=$PWD/third_party/gpui/resources/windows/gpui.manifest.xml
 FFMPEG_DIR=$ffmpeg NAVP_NO_DVDNAV=1 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true \
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C link-arg=/MANIFEST:EMBED -C link-arg=/MANIFESTUAC:NO -C link-arg=/MANIFESTINPUT:$manifest" \
     cargo xwin build --release --locked --target x86_64-pc-windows-msvc "$@"
 
 out=target/x86_64-pc-windows-msvc/release
