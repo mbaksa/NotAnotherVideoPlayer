@@ -20,6 +20,7 @@ pub mod dialogs;
 mod display_idle;
 mod exporting;
 mod image_sequences;
+mod joining;
 pub mod keymap;
 mod live_playlists;
 mod marking;

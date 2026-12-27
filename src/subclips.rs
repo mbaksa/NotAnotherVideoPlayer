@@ -105,29 +105,12 @@ pub fn write_file(
     let fps = info.fps;
     let frames = |s: f64| (s * fps).round() as i64;
     let time = |value: i64| json!({"OTIO_SCHEMA": "RationalTime.1", "value": value, "rate": fps});
-    let range = |start: i64, duration: i64| json!({"OTIO_SCHEMA": "TimeRange.1", "start_time": time(start), "duration": time(duration)});
-    let file = source.file_name().unwrap_or(source.as_os_str()).to_string_lossy().into_owned();
     let title = title.map(str::to_owned).unwrap_or_else(|| stem_of(&path));
-    let duration = frames(end - start).max(1);
-    let clip = |linked: bool| {
-        let mut metadata = json!({"navp": {}});
-        if linked {
-            metadata["Resolve_OTIO"] = json!({"Link Group ID": 1});
-        }
-        json!({"OTIO_SCHEMA": "Clip.2", "name": file, "metadata": metadata,
-            "source_range": range(info.timecode + frames(start), duration),
-            "effects": [], "markers": [], "enabled": true,
-            "media_references": {"DEFAULT_MEDIA": {
-                "OTIO_SCHEMA": "ExternalReference.1", "name": file, "metadata": {},
-                "target_url": source.to_string_lossy(),
-                "available_range": range(info.timecode, frames(info.duration).max(duration)),
-                "available_image_bounds": null}},
-            "active_media_reference_key": "DEFAULT_MEDIA"})
-    };
-    let linked = info.video && info.audio;
+    let link = (info.video && info.audio).then_some(1);
     let track = |kind: &str| {
         json!({"OTIO_SCHEMA": "Track.1", "name": kind, "metadata": {}, "source_range": null,
-            "effects": [], "markers": [], "enabled": true, "children": [clip(linked)], "kind": kind})
+            "effects": [], "markers": [], "enabled": true,
+            "children": [file_clip(source, (start, end), info, link)], "kind": kind})
     };
     let mut tracks = Vec::new();
     if info.video {
@@ -150,6 +133,58 @@ pub fn write_file(
             "effects": [], "markers": markers, "enabled": true, "children": tracks}});
     write_new(&path, &timeline)?;
     Ok(path)
+}
+
+/// What a subclip or a sequence needs to know about `path`, probed (`None`
+/// if it can't be read).
+pub fn file_info(path: &Path, cfg: &crate::engine::EngineConfig) -> Option<FileInfo> {
+    use crate::engine::TrackKind;
+    let (_, media, timecode) = crate::engine::probe::sequence_media(path, cfg)?;
+    let fps = media
+        .tracks_of(TrackKind::Video)
+        .find(|t| !t.is_cover_art)
+        .map(|t| t.fps)
+        .filter(|f| f.is_finite() && *f > 1.0);
+    Some(FileInfo {
+        fps: fps.unwrap_or(25.0),
+        timecode: timecode
+            .as_deref()
+            .zip(fps)
+            .and_then(|(tc, rate)| crate::engine::audio_alignment::timecode_frames(tc, rate))
+            .unwrap_or(0),
+        duration: media.duration,
+        video: media.has_video(),
+        audio: media.tracks_of(TrackKind::Audio).next().is_some(),
+    })
+}
+
+/// An OTIO time range of `duration` frames from `start`, at `fps`.
+pub fn range_json(start: i64, duration: i64, fps: f64) -> Value {
+    let time = |value: i64| json!({"OTIO_SCHEMA": "RationalTime.1", "value": value, "rate": fps});
+    json!({"OTIO_SCHEMA": "TimeRange.1", "start_time": time(start), "duration": time(duration)})
+}
+
+/// The clip of `source` from `start` to `end` (seconds in the file), in
+/// its own frames. `link`: Resolve's link group, tying a clip's pictures
+/// to its sound.
+pub fn file_clip(source: &Path, (start, end): (f64, f64), info: &FileInfo, link: Option<u32>) -> Value {
+    let fps = info.fps;
+    let frames = |s: f64| (s * fps).round() as i64;
+    let file = source.file_name().unwrap_or(source.as_os_str()).to_string_lossy().into_owned();
+    let duration = frames(end - start).max(1);
+    let mut metadata = json!({"navp": {}});
+    if let Some(link) = link {
+        metadata["Resolve_OTIO"] = json!({"Link Group ID": link});
+    }
+    json!({"OTIO_SCHEMA": "Clip.2", "name": file, "metadata": metadata,
+        "source_range": range_json(info.timecode + frames(start), duration, fps),
+        "effects": [], "markers": [], "enabled": true,
+        "media_references": {"DEFAULT_MEDIA": {
+            "OTIO_SCHEMA": "ExternalReference.1", "name": file, "metadata": {},
+            "target_url": source.to_string_lossy(),
+            "available_range": range_json(info.timecode, frames(info.duration).max(duration), fps),
+            "available_image_bounds": null}},
+        "active_media_reference_key": "DEFAULT_MEDIA"})
 }
 
 /// Writes a subclip of the sequence in `source` (an .otio) from `start` to

@@ -4651,6 +4651,13 @@ impl PlayerView {
             .iter()
             .filter(|item| ids.contains(&item.id) && matches!(item.source, MediaSource::File(_)))
             .count();
+        if count > 1 {
+            let joining = ids.clone();
+            v.push(
+                M::action("Join into a sequence", move |this, w, cx| this.join_items(&joining, w, cx))
+                    .enabled(self.joinable(&ids) > 1),
+            );
+        }
         if local_sources > 1 {
             let selected = ids.clone();
             v.push(

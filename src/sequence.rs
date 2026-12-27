@@ -192,7 +192,7 @@ impl Sequence {
             tracks.iter().flat_map(|t: &Track| &t.clips).any(|c| c.timing.as_deref() == Some("audio"));
         // Earlier exports by file-name times named their first file the reference.
         let reference = reference.filter(|_| placed_by_sound);
-        Ok(Sequence {
+        let mut sequence = Sequence {
             name: json["name"].as_str().unwrap_or("Sequence").to_owned(),
             fps,
             wall_clock,
@@ -207,7 +207,32 @@ impl Sequence {
                 .flatten()
                 .filter_map(|cut| Some((cut["at"].as_f64()?, cut["camera"].as_str().unwrap_or("").to_owned())))
                 .collect(),
-        })
+        };
+        if json["metadata"]["navp"]["joined"].is_object() {
+            sequence.play_sound_only_clips();
+        }
+        Ok(sequence)
+    }
+
+    /// A joined sequence's sound-only items sit on the audio track with a gap
+    /// on the video track (as editors expect). A camera plays what its video
+    /// track holds, so here the gap gets the sound's clip: it is played, and
+    /// not skipped as a gap. Only in memory; the file stays as it is.
+    fn play_sound_only_clips(&mut self) {
+        for camera in self.cameras() {
+            let (Some(video), Some(audio)) = (camera.video, camera.audio) else { continue };
+            let sound_only: Vec<Clip> = self.tracks[audio]
+                .clips
+                .iter()
+                .filter(|clip| {
+                    !self.tracks[video].clips.iter().any(|v| v.start < clip.end() - 1e-6 && clip.start < v.end() - 1e-6)
+                })
+                .cloned()
+                .collect();
+            let clips = &mut self.tracks[video].clips;
+            clips.extend(sound_only);
+            clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        }
     }
 
     pub fn duration(&self) -> f64 {
@@ -215,19 +240,27 @@ impl Sequence {
     }
 
     /// Cameras: each video track with the audio track that holds the same
-    /// files, then the audio tracks no picture claimed (recorders).
+    /// files (where both have a clip, the same file at the same time; a
+    /// joined sequence's sound-only items and silent ones leave gaps in the
+    /// other), then the audio tracks no picture claimed (recorders).
     pub fn cameras(&self) -> Vec<Camera> {
-        let files = |track: &Track| track.clips.iter().map(|c| c.path.clone()).collect::<Vec<_>>();
+        let same_recordings = |video: &Track, audio: &Track| {
+            let mut shared = false;
+            for clip in &audio.clips {
+                for other in video.clips.iter().filter(|v| v.start < clip.end() - 1e-6 && clip.start < v.end() - 1e-6) {
+                    if other.path != clip.path || (other.start - clip.start).abs() > 1e-3 {
+                        return false;
+                    }
+                    shared = true;
+                }
+            }
+            shared
+        };
         let mut taken = vec![false; self.tracks.len()];
         let mut cameras = Vec::new();
         for (index, track) in self.tracks.iter().enumerate().filter(|(_, t)| t.video) {
-            let paths = files(track);
-            let audio = self
-                .tracks
-                .iter()
-                .enumerate()
-                .position(|(i, t)| !t.video && !taken[i] && !t.clips.is_empty() && files(t) == paths)
-                .filter(|_| !paths.is_empty());
+            let audio =
+                self.tracks.iter().enumerate().position(|(i, t)| !t.video && !taken[i] && same_recordings(track, t));
             if let Some(a) = audio {
                 taken[a] = true;
             }

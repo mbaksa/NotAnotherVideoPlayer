@@ -16,6 +16,7 @@ mod icons;
 mod image_sequence;
 mod instance;
 mod integration;
+mod joined;
 mod legacy_migration;
 mod markers;
 mod media_overrides;

@@ -5,7 +5,7 @@
 
 use super::dialogs::Dialog;
 use super::player::PlayerView;
-use crate::engine::{MediaSource, TrackKind};
+use crate::engine::MediaSource;
 use gpui::{Context, Window};
 use std::path::PathBuf;
 
@@ -44,24 +44,8 @@ impl PlayerView {
         self.osd("Making the subclip…", cx);
         let probe = file.clone();
         let task = cx.background_executor().spawn(async move {
-            let (_, media, timecode) = crate::engine::probe::sequence_media(&probe, &cfg)
+            let info = crate::subclips::file_info(&probe, &cfg)
                 .ok_or_else(|| anyhow::anyhow!("The file could not be read"))?;
-            let fps = media
-                .tracks_of(TrackKind::Video)
-                .find(|t| !t.is_cover_art)
-                .map(|t| t.fps)
-                .filter(|f| f.is_finite() && *f > 1.0);
-            let info = crate::subclips::FileInfo {
-                fps: fps.unwrap_or(25.0),
-                timecode: timecode
-                    .as_deref()
-                    .zip(fps)
-                    .and_then(|(tc, rate)| crate::engine::audio_alignment::timecode_frames(tc, rate))
-                    .unwrap_or(0),
-                duration: media.duration,
-                video: media.has_video(),
-                audio: media.tracks_of(TrackKind::Audio).next().is_some(),
-            };
             crate::subclips::write_file(&probe, (start, end), None, &info, &markers)
         });
         cx.spawn_in(window, async move |this, cx| {
