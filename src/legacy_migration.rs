@@ -63,7 +63,7 @@ pub fn run() {
         return;
     }
     let config = dirs::config_dir().map(|base| (base.join(OLD_DIR_NAME), crate::settings::config_dir()));
-    let cache = dirs::cache_dir().map(|base| (base.join(OLD_DIR_NAME), crate::app_name::cache_root()));
+    let cache = dirs::cache_dir().map(|base| (base.join(OLD_DIR_NAME), crate::settings::cache_root()));
     let mut replace = Vec::new();
     if let Some((old, new)) = &cache {
         // The cache first, so the copied configuration may name its new place.

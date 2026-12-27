@@ -1474,7 +1474,7 @@ impl Settings {
     }
 
     pub fn thumbnail_cache_dir(&self) -> PathBuf {
-        self.thumbnail_cache_dir.clone().unwrap_or_else(|| crate::app_name::cache_root().join("thumbnails"))
+        self.thumbnail_cache_dir.clone().unwrap_or_else(|| crate::settings::cache_root().join("thumbnails"))
     }
 
     pub fn navp_library_dir(&self) -> PathBuf {
@@ -1505,6 +1505,11 @@ pub fn resolve_last_export_note() -> PathBuf {
 /// Resolve refer to them.
 pub fn lut_dir() -> PathBuf {
     config_dir().join("luts")
+}
+
+/// NAVP's cache folder (thumbnails, metadata, shader cache…).
+pub fn cache_root() -> PathBuf {
+    dirs::cache_dir().map(|p| p.join(crate::app_name::DATA_DIR_NAME)).unwrap_or_else(config_dir)
 }
 
 pub fn config_dir() -> PathBuf {

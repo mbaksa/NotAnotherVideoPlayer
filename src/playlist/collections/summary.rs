@@ -212,7 +212,7 @@ pub(crate) struct SummaryCache {
 
 impl Default for SummaryCache {
     fn default() -> Self {
-        let root = crate::app_name::cache_root();
+        let root = crate::settings::cache_root();
         Self::new(&root)
     }
 }

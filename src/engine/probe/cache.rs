@@ -40,7 +40,7 @@ struct Entry {
 }
 
 pub(super) fn directory() -> PathBuf {
-    crate::app_name::cache_root().join("metadata")
+    crate::settings::cache_root().join("metadata")
 }
 
 fn absolute_path(path: &Path) -> Option<PathBuf> {

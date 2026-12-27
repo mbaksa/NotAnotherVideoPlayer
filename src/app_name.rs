@@ -1,4 +1,5 @@
-//! The program's names, in one place.
+//! The program's names, in one place. `build.rs` includes this file on
+//! Windows (the .exe's resources): constants only, nothing from the crate.
 
 /// Human-readable name shown in the UI and system integration.
 pub const APP_DISPLAY_NAME: &str = "Not Another Video Player";
@@ -21,8 +22,3 @@ pub const EXE_NAME: &str = "navp";
 pub const DATA_DIR_NAME: &str = "not-another-video-player";
 #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
 pub const DATA_DIR_NAME: &str = "NotAnotherVideoPlayer";
-
-/// NAVP's cache folder (thumbnails, metadata, shader cache…).
-pub fn cache_root() -> std::path::PathBuf {
-    dirs::cache_dir().map(|p| p.join(DATA_DIR_NAME)).unwrap_or_else(crate::settings::config_dir)
-}
