@@ -183,7 +183,7 @@
         "src/platform/windows/system_settings.rs": "f46ba9a9622e8731b78c3330fc8a9b490d682e0bfa82803e466efbe267ce4ef2",
         "src/platform/windows/util.rs": "89a80fc02c12a268e6d863e36272a7fb050ced331c7d504fa95006026168869f",
         "src/platform/windows/vsync.rs": "1c36a7a7284b96881157b5d17d540d4d724bf37aa695ba5ea500ee7b31ca74d7",
-        "src/platform/windows/window.rs": "da9505eae68dd16fea27a43ef32f79613d5d657e3e069da8a6f6e263ac1de824",
+        "src/platform/windows/window.rs": "8be6ab691c22c945965d485680c2f916cce23e731e0dfbdc173ea95c3eead795",
         "src/platform/windows/wrapper.rs": "a17bfb94697904d650a0db4007880262256d06bf96cb00af387e73fde7536c8b",
         "src/prelude.rs": "c1c1be8eb2f3471fe3deb18ef6d4022d4470ebc84e15129601a0c78f1eb8d99d",
         "src/scene.rs": "aecaa953ed9b2fa291e926647aa34321016ed78967d38af89a371443f3d26530",
@@ -213,7 +213,7 @@
         "0001-local-changes.patch": "1133f11e2f1e3a32e359afe87e71859b9903882c0e1eecd4ce4eb1e88abb2fbb",
         "0002-windows-window-move.patch": "629c7902b841031384243b2ea187316c98111eb989cc532529da18f6aa746cb7",
         "0003-wayland-resize-geometry.patch": "823d150b8b8dd8f388567d3010025d04acf3364290b54a767124eda6af4a9922",
-        "0004-shape-constraint.patch": "96294dabbd8ce1a12a2b474dec6b7f47bcea05b5bcc50bac989a136fe22b5d40",
+        "0004-shape-constraint.patch": "7b43601274af6c05455618974f13d0da206de1e7ecb42bb051fdfb24e61ca69e",
         "0005-macos-resize-top-left.patch": "e2f1025f375e8d846cd05f071b9e3f8e0aa7a6001cfcdb74e0ecc43febd0a11d"
       },
       "file_modes": {
