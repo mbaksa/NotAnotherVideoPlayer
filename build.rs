@@ -4,18 +4,17 @@
 //!   icons come from the Papirus git submodule (`third_party/papirus-icon-theme`)
 //!   or from `NAVP_PAPIRUS_DIR`; nothing from Papirus is committed here
 //!   and nothing needs to be installed at runtime.
-//! * On Windows, embeds the application icon and version info in the .exe.
+//! * For Windows, embeds the application icon and version info in the .exe
+//!   (also when cross-compiling from Linux, where winresource uses llvm-rc).
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[cfg(windows)]
 #[path = "src/app_icon.rs"]
 #[allow(dead_code)]
 mod app_icon;
 
-#[cfg(windows)]
 // Only the display name is used here; the rest is for the program.
 #[allow(dead_code)]
 #[path = "src/app_name.rs"]
@@ -155,8 +154,16 @@ fn main() {
     link_clang_runtime_on_macos();
     detect_dvdnav();
 
-    #[cfg(windows)]
-    {
+    // NAVP_CONSOLE: a Windows release build that keeps its console window
+    // and log (scripts/build-windows-cross.sh, for trying builds in a VM).
+    println!("cargo::rustc-check-cfg=cfg(navp_console)");
+    println!("cargo:rerun-if-env-changed=NAVP_CONSOLE");
+    if env::var_os("NAVP_CONSOLE").is_some() {
+        println!("cargo:rustc-cfg=navp_console");
+    }
+
+    // The target's OS, not this build script's: cross builds get them too.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=src/app_icon.rs");
         println!("cargo:rerun-if-changed=src/app_name.rs");
         println!("cargo:rerun-if-changed=packaging/icons");
@@ -176,7 +183,6 @@ fn main() {
     }
 }
 
-#[cfg(windows)]
 fn windows_icon() -> Vec<u8> {
     // ICO stores each PNG as-is. The single-byte dimension 0 represents 256 pixels.
     let images = &app_icon::PNGS[..app_icon::PNGS.partition_point(|(size, _)| *size <= 256)];

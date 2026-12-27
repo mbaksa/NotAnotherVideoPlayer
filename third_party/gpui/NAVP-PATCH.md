@@ -92,3 +92,12 @@ On macOS, `resize` keeps the window's top-left corner in place
 (`setFrameTopLeftPoint:` after `setContentSize:`, which keeps the bottom-left
 one): a window that grows for a side panel or the video's shape keeps its
 title bar where the user left it.
+
+`GPUI_RUNTIME_SHADERS` (Windows; `0006-runtime-shaders.patch`): the build
+script then emits `cfg(gpui_runtime_shaders)` and runs no fxc.exe. The
+shaders' source (its one include put in place) is compiled into the
+binary, and Windows' own `d3dcompiler_47.dll` compiles it at startup
+(`D3DCompile`, optimized). Upstream's runtime path, taken in debug builds,
+reads the source from the build machine's path, so its binaries run only
+where they were built. This lets a release build be made on Linux for trying
+it on Windows (`scripts/build-windows-cross.sh`); packages still use fxc.

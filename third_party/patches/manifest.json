@@ -18,7 +18,8 @@
         "0002-windows-window-move.patch",
         "0003-wayland-resize-geometry.patch",
         "0004-shape-constraint.patch",
-        "0005-macos-resize-top-left.patch"
+        "0005-macos-resize-top-left.patch",
+        "0006-runtime-shaders.patch"
       ],
       "remove": [
         ".cargo_vcs_info.json",
@@ -63,9 +64,9 @@
         "Cargo.toml": "8711892879cb73d6ba47a2280bae5c0e3073af311c0213d564e5ed3286819ee9",
         "Cargo.toml.orig": "ca26b59db62632cd1e0a60cc5f5bb06ef47e366cf583a60329efc971ccd981e4",
         "LICENSE-APACHE": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a",
-        "NAVP-PATCH.md": "3db7cdc560928ab1a3a7e533d44769603206acb498f5f2c81843c617bc2293ad",
+        "NAVP-PATCH.md": "21d1c46f7bb9c229d5767da3d67e7e38d2421910ed1ac690b23fe40d7237d2ca",
         "README.md": "e6224bbb69e7d4e562d8ba0db473c9b1698781a28c04b1cb907a3c818b146c00",
-        "build.rs": "d29a19372417cbb88381324dc9f1a32916b85f238baaf67668a2ac12197e6962",
+        "build.rs": "1db4ef290cb9b95166d8c15cee72209b445850a1877d7788f79de283b3f46266",
         "docs/contexts.md": "2688efb86472685cf2ea1af254c7c4bc70d53dd369c3d30118bf5e356fe86574",
         "docs/key_dispatch.md": "56189467c43ca57c7cfa507f6ed7cdc31516144cbe648ef1f5fd97696862fe1a",
         "resources/windows/gpui.manifest.xml": "3d2597f06ca85b55b60f94388a570672ccbdb6d20f1c0af3856a0910122e0855",
@@ -173,7 +174,7 @@
         "src/platform/windows/direct_write.rs": "8047a0130272466935edd5c8a57aa309d3a3efbffdfe7c175cc5b3082566820c",
         "src/platform/windows/directx_atlas.rs": "3326387ddbabdf23da5d08b463d874e9ccff5685b554c324b266a5765f41c563",
         "src/platform/windows/directx_devices.rs": "59c05d392ff2c23e4733115a93be40db086a5c0ffb3565c585c56ab2712c3337",
-        "src/platform/windows/directx_renderer.rs": "b4b10b48cd3c31c1fa1390ca7eeb70c2c184db59ce1aeb387ca06563b342b010",
+        "src/platform/windows/directx_renderer.rs": "3a72c878e7baf40d4b55d41cc4b2fa5aa8ec8391748cfbd81637767c7a3410e8",
         "src/platform/windows/dispatcher.rs": "f2bbbfd475c892d21e11d7e3eb9a8ad102cf9b974842425f8b73fd3321e47f10",
         "src/platform/windows/display.rs": "32f5db57ca43a1ee487aa2c965996426f9e25ea8c05eb9a81bb3090d1c154559",
         "src/platform/windows/events.rs": "85d12c1bf220379bbd257179773e5784cc744fc6ee713976dc6fccad56a0ce10",
@@ -214,7 +215,8 @@
         "0002-windows-window-move.patch": "629c7902b841031384243b2ea187316c98111eb989cc532529da18f6aa746cb7",
         "0003-wayland-resize-geometry.patch": "823d150b8b8dd8f388567d3010025d04acf3364290b54a767124eda6af4a9922",
         "0004-shape-constraint.patch": "7b43601274af6c05455618974f13d0da206de1e7ecb42bb051fdfb24e61ca69e",
-        "0005-macos-resize-top-left.patch": "e2f1025f375e8d846cd05f071b9e3f8e0aa7a6001cfcdb74e0ecc43febd0a11d"
+        "0005-macos-resize-top-left.patch": "e2f1025f375e8d846cd05f071b9e3f8e0aa7a6001cfcdb74e0ecc43febd0a11d",
+        "0006-runtime-shaders.patch": "23af4dafcb3bc0c3d3e8922cdf7959b6bbd9820bacecc6ae517e6f0b640b6ec7"
       },
       "file_modes": {
         "Cargo.toml": "0644",

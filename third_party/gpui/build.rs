@@ -9,6 +9,14 @@ use std::env;
 fn main() {
     let target = env::var("CARGO_CFG_TARGET_OS");
     println!("cargo::rustc-check-cfg=cfg(gles)");
+    // GPUI_RUNTIME_SHADERS (Windows): the shaders' source goes into the
+    // binary and Windows' own d3dcompiler_47.dll compiles it at startup, for
+    // builds made where fxc.exe can't run (cross-compiling from Linux).
+    println!("cargo::rustc-check-cfg=cfg(gpui_runtime_shaders)");
+    println!("cargo:rerun-if-env-changed=GPUI_RUNTIME_SHADERS");
+    if target.as_deref() == Ok("windows") && env::var_os("GPUI_RUNTIME_SHADERS").is_some() {
+        println!("cargo:rustc-cfg=gpui_runtime_shaders");
+    }
 
     #[cfg(any(
         not(any(target_os = "macos", target_os = "windows")),
@@ -257,7 +265,9 @@ mod windows {
     pub(super) fn build() {
         // Compile HLSL shaders
         #[cfg(not(debug_assertions))]
-        compile_shaders();
+        if std::env::var_os("GPUI_RUNTIME_SHADERS").is_none() {
+            compile_shaders();
+        }
 
         // Embed the Windows manifest and resource file
         #[cfg(feature = "windows-manifest")]

@@ -3,3 +3,4 @@
 0003-wayland-resize-geometry.patch
 0004-shape-constraint.patch
 0005-macos-resize-top-left.patch
+0006-runtime-shaders.patch

@@ -1,6 +1,6 @@
 //! NAVP — an advanced media player built on FFmpeg and GPUI.
 
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions), not(navp_console)), windows_subsystem = "windows")]
 
 mod app_icon;
 mod app_name;
