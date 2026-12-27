@@ -8,7 +8,6 @@
 use gpui::{AssetSource, SharedString};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 
 include!(concat!(env!("OUT_DIR"), "/bundled_icons.rs"));
@@ -288,7 +287,7 @@ const ALL: &[Icon] = &[
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn data_dirs() -> Vec<PathBuf> {
         let mut v = Vec::new();

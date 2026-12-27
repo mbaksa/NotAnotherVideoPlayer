@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+/// C's `SEEK_CUR`, the same in every C library (`libc` is a Unix-only
+/// dependency here).
+const SEEK_CUR: c_int = 1;
 const MAX_QUEUE_BYTES: usize = 64 * 1024 * 1024;
 const MIN_FRAMES: usize = 25;
 /// Read-ahead for files and discs, in seconds (streams use the network cache setting).
@@ -1102,7 +1105,7 @@ fn read_subtitles_before_reader(
     // Where the playing handle has read to, in bytes.
     let limit = unsafe {
         let pb = (*ic.0).pb;
-        if pb.is_null() { -1 } else { ff::avio_seek(pb, 0, libc::SEEK_CUR) }
+        if pb.is_null() { -1 } else { ff::avio_seek(pb, 0, SEEK_CUR) }
     };
     if limit <= 0 {
         return None;
@@ -1124,7 +1127,7 @@ fn read_subtitles_before_reader(
         }
         let pos = match unsafe { (*pkt.0).pos } {
             pos if pos >= 0 => pos,
-            _ => unsafe { ff::avio_seek((*side.0).pb, 0, libc::SEEK_CUR) },
+            _ => unsafe { ff::avio_seek((*side.0).pb, 0, SEEK_CUR) },
         };
         if pos >= limit {
             break;
