@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Builds navp.exe for Windows on Linux, for trying it in a Windows VM:
+# target/x86_64-pc-windows-msvc/release/ then holds navp.exe and the FFmpeg
+# DLLs beside it, ready to run from that folder.
+#
+# Needs: cargo-xwin (`cargo install cargo-xwin`; on first use it downloads the
+# MSVC CRT and Windows SDK, under Microsoft's license), clang and lld, and
+# `rustup target add x86_64-pc-windows-msvc`. The FFmpeg 9.1 shared build the
+# Windows packages use is downloaded into ffmpeg-build/ if it isn't there.
+#
+# This is not the release build:
+# - GPUI's shaders are compiled when the program starts (debug assertions are
+#   on), because fxc.exe exists only on Windows.
+# - The program has a console window with its log.
+# - build.rs runs on Linux, so the exe has no icon and no manifest.
+# - No DVD menus (Windows builds never have libdvdnav).
+# Packages for Windows come from scripts/package-windows.ps1, on Windows.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+name=ffmpeg-n9.1-latest-win64-gpl-shared-9.1
+ffmpeg=$PWD/ffmpeg-build/$name
+if [ ! -f "$ffmpeg/include/libavcodec/avcodec.h" ]; then
+    mkdir -p ffmpeg-build
+    echo ">> downloading FFmpeg ($name)"
+    curl -fL -o "ffmpeg-build/$name.zip" \
+        "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/$name.zip"
+    (cd ffmpeg-build && unzip -q -o "$name.zip")
+fi
+
+FFMPEG_DIR=$ffmpeg NAVP_NO_DVDNAV=1 CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true \
+    cargo xwin build --release --locked --target x86_64-pc-windows-msvc "$@"
+
+out=target/x86_64-pc-windows-msvc/release
+cp "$ffmpeg"/bin/*.dll "$out/"
+echo ">> $out/navp.exe (with the FFmpeg DLLs beside it)"
