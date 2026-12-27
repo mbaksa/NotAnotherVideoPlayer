@@ -2937,7 +2937,9 @@ impl PlayerView {
                     .w_full()
                     .rounded_full()
                     .bg(t.track)
-                    .child(canvas(move |b, _, _| measured.set(b), |_, _, _, _| {}).absolute().size_full())
+                    .child(
+                        canvas(move |b, _, _| measured.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full(),
+                    )
                     .child(
                         div().absolute().top_0().left_0().h_full().w(relative(frac)).rounded_full().bg(t.brand(90.)),
                     ),

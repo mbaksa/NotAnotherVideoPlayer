@@ -1211,7 +1211,13 @@ impl PlayerView {
             .id("playlist-settings-panel")
             .w(width)
             .relative()
-            .child(canvas(move |bounds, _, _| panel_bounds.set(bounds), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                canvas(move |bounds, _, _| panel_bounds.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .max_h(max_h)
             .flex()
             .flex_col()

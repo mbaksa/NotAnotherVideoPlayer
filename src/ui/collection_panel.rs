@@ -1705,7 +1705,11 @@ impl PlayerView {
                         let measured = Rc::new(Cell::new(Bounds::default()));
                         let measure = measured.clone();
                         let exit_bounds = measured.clone();
-                        let sync = canvas(move |b, _, _| measure.set(b), |_, _, _, _| {}).absolute().size_full();
+                        let sync = canvas(move |b, _, _| measure.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full();
                         let artwork = show_artwork.then(|| {
                             div()
                                 .w(px(thumb_width))

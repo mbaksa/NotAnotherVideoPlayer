@@ -476,7 +476,7 @@ impl PlayerView {
             .items_center()
             .justify_center()
             .size_full()
-            .child(canvas(move |b, _, _| b2.set(b), |_, _, _, _| {}).absolute().size_full())
+            .child(canvas(move |b, _, _| b2.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .child(track)
             .child(thumb);
         div()
@@ -673,7 +673,7 @@ impl PlayerView {
             .gap(px(2.))
             .bg(t.chrome)
             .text_size(px(13.))
-            .child(canvas(move |b, _, _| bar.set(b), |_, _, _, _| {}).absolute().size_full())
+            .child(canvas(move |b, _, _| bar.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             // An open menu leaves the menu bar uncovered (see `render_menu`):
             // a click on its empty part closes the menu.
             .on_any_mouse_down(cx.listener(|this, _, _, cx| {
@@ -697,7 +697,7 @@ impl PlayerView {
                     .cursor_pointer()
                     .when(open_idx == Some(i), |d| d.bg(t.pressed))
                     .hover(|s| s.bg(t.hover))
-                    .child(canvas(move |b, _, _| b1.set(b), |_, _, _, _| {}).absolute().size_full())
+                    .child(canvas(move |b, _, _| b1.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
                     .child(*name)
                     .on_mouse_down(
                         MouseButton::Left,
@@ -2579,7 +2579,13 @@ impl PlayerView {
             .border_color(t.chrome_border)
             .cursor_pointer()
             .hover(|s| s.bg(t.hover))
-            .child(canvas(move |b, _, _| measured_collection.set(b), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                canvas(move |b, _, _| measured_collection.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .child(icon(Icon::OpenFolder, px(16.), t.text_dim))
             .child(
                 div()
@@ -3541,7 +3547,9 @@ impl PlayerView {
         let playlist_bounds = self.playlist_bounds.clone();
         div()
             .id("playlist-panel")
-            .child(canvas(move |b, _, _| playlist_bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                canvas(move |b, _, _| playlist_bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full(),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.playlist_previews.pointer = Some(ev.position);
                 this.update_playlist_autohide(window, cx);
@@ -4964,7 +4972,13 @@ impl PlayerView {
                                 .bg(t.surface)
                                 .shadow_lg()
                         })
-                        .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                        .child(
+                            canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                        )
                         .child(self.render_collection_panel(window, cx));
                     if let Some(id) = self.browsed_playlist_id() {
                         panels = panels.child(self.render_browsed_playlist(id, window, cx));
@@ -5221,7 +5235,11 @@ impl PlayerView {
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child({
                         let cell = self.overlay_bounds.clone();
-                        canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {}).absolute().size_full()
+                        canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {})
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
                     })
                     .child(self.control_bar(ot, true, sequence_panel, window, cx)),
             );
