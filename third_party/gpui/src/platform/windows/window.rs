@@ -787,7 +787,7 @@ impl PlatformWindow for WindowsWindow {
 
     // NAVP patch: kept in `WM_SIZING`.
     fn set_shape_constraint(&self, constraint: Option<ShapeConstraint>) {
-        self.state.borrow_mut().shape = constraint;
+        self.0.state.borrow_mut().shape = constraint;
     }
 
     // MavPlayer patch.
