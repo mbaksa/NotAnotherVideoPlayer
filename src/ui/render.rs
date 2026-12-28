@@ -4878,7 +4878,10 @@ impl PlayerView {
             }
             return None;
         };
-        let (glass, old) = make_glass(&mut self.glass, &frame, (self.frame_size.0, self.frame_size.1, self.frame_pad));
+        let rect = video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.zoom);
+        let under = glass_under(self.frame_backdrop, self.frame_size.0, rect);
+        let size = (self.frame_size.0, self.frame_size.1, self.frame_pad);
+        let (glass, old) = make_glass(&mut self.glass, &frame, size, under);
         if let Some(old) = old {
             self.retired.push_back((old, super::player::RETIRE_AFTER));
         }
@@ -4926,7 +4929,8 @@ impl PlayerView {
                 continue;
             }
             let mut cache = self.grid_glass.remove(&tile.cell);
-            let (glass, old) = make_glass(&mut cache, &tile.frame, (tile.size.0, tile.size.1, tile.pad));
+            let under = glass_under(tile.backdrop, tile.size.0, rect);
+            let (glass, old) = make_glass(&mut cache, &tile.frame, (tile.size.0, tile.size.1, tile.pad), under);
             if let Some(old) = old {
                 self.retired.push_back((old, super::player::RETIRE_AFTER));
             }
@@ -4942,6 +4946,24 @@ impl PlayerView {
     }
 }
 
+/// What lies beneath a transparent picture `width` pixels wide shown at
+/// `rect`, for its glass (`None`: it isn't transparent).
+fn glass_under(
+    backdrop: Option<crate::engine::types::Backdrop>,
+    width: u32,
+    rect: Bounds<Pixels>,
+) -> Option<super::glass::Under> {
+    let backdrop = backdrop?;
+    let colours = crate::engine::alpha::backdrop_colours(backdrop);
+    // The squares are as large on screen whatever the picture's size.
+    let square = if backdrop == crate::engine::types::Backdrop::Checkerboard {
+        super::picture::CHECKER_SQUARE * width as f32 / f32::from(rect.size.width).max(1.)
+    } else {
+        0.
+    };
+    Some(super::glass::Under { colours, square })
+}
+
 /// The frosted glass for `frame` (`size`: its width, height and border):
 /// the one in `cache` if made from the same picture, else made now (the
 /// replaced one returned, to be freed).
@@ -4949,19 +4971,21 @@ fn make_glass(
     cache: &mut Option<super::glass::Made>,
     frame: &Arc<RenderImage>,
     (w, h, pad): (u32, u32, u32),
+    under: Option<super::glass::Under>,
 ) -> (Option<Arc<RenderImage>>, Option<gpui::ImageId>) {
-    if let Some((glass, from)) = cache.as_ref()
-        && *from == frame.id
+    let from = (frame.id, under);
+    if let Some((glass, made)) = cache.as_ref()
+        && *made == from
     {
         return (Some(glass.clone()), None);
     }
     let made = frame
         .as_bytes(0)
-        .and_then(|bytes| super::glass::blurred(bytes, w, h, pad))
+        .and_then(|bytes| super::glass::blurred(bytes, w, h, pad, under))
         .and_then(|(pixels, w, h)| image::RgbaImage::from_raw(w, h, pixels))
         .map(|small| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(small)])));
     let old = cache.take().map(|(old, _)| old.id);
-    *cache = made.clone().map(|glass| (glass, frame.id));
+    *cache = made.clone().map(|glass| (glass, from));
     (made, old)
 }
 

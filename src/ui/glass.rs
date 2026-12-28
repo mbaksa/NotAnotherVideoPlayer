@@ -3,8 +3,33 @@
 //! the GPU stretches back over it, soft diagonal streaks of light over it,
 //! and an edge of light along its top (`picture::paint_glass`).
 
-/// A made glass, and the picture it was made from.
-pub type Made = (std::sync::Arc<gpui::RenderImage>, gpui::ImageId);
+/// A made glass, and what it was made from: the picture, and what lies
+/// beneath it where it is transparent.
+pub type Made = (std::sync::Arc<gpui::RenderImage>, (gpui::ImageId, Option<Under>));
+
+/// What is drawn beneath a transparent picture (`picture::paint_backdrop`),
+/// as the glass must see it: its two colours (`alpha::backdrop_colours`,
+/// RGB) and, for a checkerboard, its squares' side in the picture's pixels
+/// (0: a plain colour). The squares start at the picture's corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Under {
+    pub colours: ([u8; 3], [u8; 3]),
+    pub square: f32,
+}
+
+impl Under {
+    /// Its colour at the picture's pixel (`x`, `y`), in the picture's
+    /// channel order (BGR).
+    fn at(&self, x: u32, y: u32) -> [f32; 3] {
+        let (a, b) = self.colours;
+        let c = if self.square > 0. && ((x as f32 / self.square) as u32 + (y as f32 / self.square) as u32) % 2 == 1 {
+            b
+        } else {
+            a
+        };
+        [c[2] as f32, c[1] as f32, c[0] as f32]
+    }
+}
 
 /// The copy is about this many times smaller than the picture.
 const SHRINK: u32 = 8;
@@ -30,22 +55,23 @@ pub const ABOVE_BAR: f32 = 4.;
 pub const FADE_ROOM: f32 = 40.;
 pub const TOP: f32 = FADE_ROOM - ABOVE_BAR;
 /// The glass is darkened by this much (0 to 1), so the controls read well.
-pub const DARKEN: f32 = 0.5;
+pub const DARKEN: f32 = 0.7;
 /// The glass's edge, as colours 0xRRGGBBAA (the last two digits are how
 /// opaque: 00 none, ff whole): a dark line just above it, a line of light
 /// on it, and a sheen under that, fading out over `EDGE_SHEEN_HEIGHT` px.
-pub const EDGE_SHADOW: u32 = 0x00000040;
-pub const EDGE_LIGHT: u32 = 0xffffff59;
+pub const EDGE_SHADOW: u32 = 0x00000030;
+pub const EDGE_LIGHT: u32 = 0xffffff39;
 pub const EDGE_SHEEN: u32 = 0xffffff1a;
 pub const EDGE_SHEEN_HEIGHT: f32 = 14.;
 /// The streaks' picture is this many times smaller than the glass it covers.
 pub const STREAKS_SHRINK: f32 = 4.;
 
-/// The blurred copy of a `w`×`h` picture in `pixels` (4 bytes a pixel, in
-/// any channel order, kept), which has a border of `pad` repeated pixels
-/// around it. The copy has a border of [`PAD`] repeated pixels; the size
-/// returned includes it. `None` for an empty picture.
-pub fn blurred(pixels: &[u8], w: u32, h: u32, pad: u32) -> Option<(Vec<u8>, u32, u32)> {
+/// The blurred copy of a `w`×`h` picture in `pixels` (BGRA), which has a
+/// border of `pad` repeated pixels around it. A transparent picture
+/// (straight alpha) is laid over what is drawn beneath it (`under`) before
+/// it is blurred, as it is seen. The copy has a border of [`PAD`] repeated
+/// pixels; the size returned includes it. `None` for an empty picture.
+pub fn blurred(pixels: &[u8], w: u32, h: u32, pad: u32, under: Option<Under>) -> Option<(Vec<u8>, u32, u32)> {
     if w == 0 || h == 0 {
         return None;
     }
@@ -59,19 +85,31 @@ pub fn blurred(pixels: &[u8], w: u32, h: u32, pad: u32) -> Option<(Vec<u8>, u32,
     let mut small = vec![[0f32; 3]; (tw * th) as usize];
     for ty in 0..th {
         for tx in 0..tw {
-            let mut sum = [0u32; 3];
+            let mut sum = [0f32; 3];
             for sy in 0..SAMPLES {
-                let y = ((ty * SAMPLES + sy) as u64 * h as u64 / (th * SAMPLES) as u64) as u32 + pad;
-                let row = y as usize * stride;
+                let y = ((ty * SAMPLES + sy) as u64 * h as u64 / (th * SAMPLES) as u64) as u32;
+                let row = (y + pad) as usize * stride;
                 for sx in 0..SAMPLES {
-                    let x = ((tx * SAMPLES + sx) as u64 * w as u64 / (tw * SAMPLES) as u64) as u32 + pad;
-                    let i = row + x as usize * 4;
-                    for c in 0..3 {
-                        sum[c] += pixels[i + c] as u32;
+                    let x = ((tx * SAMPLES + sx) as u64 * w as u64 / (tw * SAMPLES) as u64) as u32;
+                    let i = row + (x + pad) as usize * 4;
+                    match under {
+                        // Over what is beneath it, as it is seen.
+                        Some(under) => {
+                            let alpha = pixels[i + 3] as f32 / 255.;
+                            let beneath = under.at(x, y);
+                            for c in 0..3 {
+                                sum[c] += pixels[i + c] as f32 * alpha + beneath[c] * (1. - alpha);
+                            }
+                        }
+                        None => {
+                            for c in 0..3 {
+                                sum[c] += pixels[i + c] as f32;
+                            }
+                        }
                     }
                 }
             }
-            small[(ty * tw + tx) as usize] = sum.map(|s| s as f32 / (SAMPLES * SAMPLES) as f32);
+            small[(ty * tw + tx) as usize] = sum.map(|s| s / (SAMPLES * SAMPLES) as f32);
         }
     }
     let small = gaussian(&small, tw, th);
@@ -171,7 +209,7 @@ mod tests {
                 pixels[(y * stride + x) * 4..][..4].copy_from_slice(&[v, v, v, 255]);
             }
         }
-        let (out, pw, ph) = blurred(&pixels, w, h, pad).unwrap();
+        let (out, pw, ph) = blurred(&pixels, w, h, pad, None).unwrap();
         let (tw, th) = (pw - 2 * PAD, ph - 2 * PAD);
         assert_eq!((tw, th), (80, 45));
         let at = |x: u32, y: u32| out[(((y + PAD) * pw + x + PAD) * 4) as usize];
@@ -185,7 +223,28 @@ mod tests {
         // Opaque, and the border repeats the edge.
         assert_eq!(out[3], 255);
         assert_eq!(out[((PAD * pw) * 4) as usize], at(0, 0));
-        assert!(blurred(&pixels, 0, h, pad).is_none());
+        assert!(blurred(&pixels, 0, h, pad, None).is_none());
+    }
+
+    #[test]
+    fn a_transparent_picture_is_seen_over_what_is_beneath_it() {
+        // Wholly transparent (and black where it would show).
+        let (w, h) = (320u32, 180u32);
+        let pixels = vec![0u8; (w * h * 4) as usize];
+        let at = |out: &[u8], pw: u32, x: u32, y: u32| {
+            let i = (((y + PAD) * pw + x + PAD) * 4) as usize;
+            [out[i], out[i + 1], out[i + 2]]
+        };
+        // A plain colour (RGB 0x2040c0): the glass is that colour (in BGR).
+        let plain = Under { colours: ([0x20, 0x40, 0xc0], [0x20, 0x40, 0xc0]), square: 0. };
+        let (out, pw, _) = blurred(&pixels, w, h, 0, Some(plain)).unwrap();
+        assert_eq!(at(&out, pw, 20, 10), [0xc0, 0x40, 0x20]);
+        // A checkerboard of squares smaller than the copy's pixels: blurred,
+        // halfway between its two greys.
+        let checker = Under { colours: ([0x99; 3], [0x66; 3]), square: 2. };
+        let (out, pw, _) = blurred(&pixels, w, h, 0, Some(checker)).unwrap();
+        let grey = at(&out, pw, 20, 10)[0] as i32;
+        assert!((grey - 0x80).abs() <= 3, "{grey:#x}");
     }
 
     #[test]

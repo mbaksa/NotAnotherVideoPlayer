@@ -63,7 +63,7 @@ pub struct Checker {
 }
 
 /// The checkerboard's squares, in logical pixels.
-const CHECKER_SQUARE: f32 = 16.0;
+pub const CHECKER_SQUARE: f32 = 16.0;
 
 impl Checker {
     fn new(w: u32, h: u32, scale: f32) -> Option<Self> {
