@@ -134,6 +134,27 @@ pub struct GenerationProgress {
     done: AtomicU32,
     extracted: AtomicU32,
     auto_pass: AtomicU32,
+    /// The pictures made so far, for a filmstrip shown while they are made
+    /// (`keep_partial`); none unless asked for.
+    partial: std::sync::Mutex<Option<PartialSamples>>,
+}
+
+/// One JPEG picture made so far: its time and bytes.
+pub type PartialSample = (f64, std::sync::Arc<[u8]>);
+
+/// The pictures a generation has made so far, in time order.
+#[derive(Clone, Default)]
+pub struct PartialSamples {
+    /// Changes whenever a picture is added or a pass starts again.
+    pub version: u64,
+    /// This pass's pictures. A later picture is never earlier than the last
+    /// one here, so a place on the timeline up to that time already has the
+    /// picture nearest to it.
+    pub current: Vec<PartialSample>,
+    /// A finished earlier pass, when this one samples again more finely (it
+    /// may replace it, or not); its pictures stand where `current` hasn't
+    /// come yet.
+    pub previous: Vec<PartialSample>,
 }
 
 impl GenerationProgress {
@@ -143,7 +164,33 @@ impl GenerationProgress {
             done: AtomicU32::new(0),
             extracted: AtomicU32::new(0),
             auto_pass: AtomicU32::new(0),
+            partial: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Keeps the pictures made so far, for `partial`.
+    pub fn keep_partial(&self) {
+        let mut partial = self.partial.lock().unwrap_or_else(|e| e.into_inner());
+        partial.get_or_insert_with(PartialSamples::default);
+    }
+
+    /// The pictures made so far, if they are kept (`keep_partial`) and
+    /// changed since `version`.
+    pub fn partial(&self, version: u64) -> Option<PartialSamples> {
+        let partial = self.partial.lock().unwrap_or_else(|e| e.into_inner());
+        partial.as_ref().filter(|p| p.version != version).cloned()
+    }
+
+    pub(crate) fn push_partial(&self, time: f64, jpeg: &[u8]) {
+        let mut partial = self.partial.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(partial) = partial.as_mut() else { return };
+        // Pictures out of time order (chapters' pictures, last) are left
+        // for the finished set: they would change places already shown.
+        if partial.current.last().is_some_and(|(last, _)| time <= *last) {
+            return;
+        }
+        partial.current.push((time, jpeg.into()));
+        partial.version += 1;
     }
 
     pub(crate) fn set_total(&self, count: u32) {
@@ -175,6 +222,11 @@ impl GenerationProgress {
     fn start_retry(&self) {
         self.auto_pass.store(2, Ordering::Relaxed);
         self.done.store(0, Ordering::Relaxed);
+        let mut partial = self.partial.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(partial) = partial.as_mut() {
+            partial.previous = std::mem::take(&mut partial.current);
+            partial.version += 1;
+        }
     }
 
     fn finish_sampling(&self) {

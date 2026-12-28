@@ -672,6 +672,8 @@ pub struct PlayerView {
     pub video_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The control bar's time, for its menu above it.
     pub(super) time_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The height the seek bar's filmstrip took in the last layout.
+    pub(super) filmstrip_laid_out: Cell<f32>,
     pub(super) control_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) seek_preview_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) playlist_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -824,6 +826,9 @@ pub struct PlayerView {
     pub disc_scan: Option<(String, Option<disc::DiscContent>)>,
     pub reading_disc: bool,
     pub fitted_for: Option<u64>,
+    /// A load whose fit came too early (`fit_window_if_needed`), tried
+    /// again from the tick.
+    fit_retry_for: Option<u64>,
     /// The window size seen at the last tick, and the shape constraint
     /// given to the window (`follow_video_shape`).
     pub shape_seen: Option<gpui::Size<Pixels>>,
@@ -1303,6 +1308,7 @@ impl PlayerView {
             subs: Vec::new(),
             video_bounds,
             time_bounds: Default::default(),
+            filmstrip_laid_out: Cell::new(0.0),
             control_bounds: Rc::new(Cell::new(Bounds::default())),
             seek_preview_bounds: Default::default(),
             playlist_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -1403,6 +1409,7 @@ impl PlayerView {
             disc_scan: None,
             reading_disc: false,
             fitted_for: None,
+            fit_retry_for: None,
             shape_seen: None,
             shape_set: None,
             shape_ratio: None,
@@ -2387,6 +2394,9 @@ impl PlayerView {
             self.ui_stats = (0, 0, Instant::now());
         }
         self.update_next();
+        if self.fit_retry_for == Some(self.load_counter) {
+            self.fit_window_if_needed(window, cx);
+        }
         if let Some((want, tries)) = self.pending_fit {
             let got = window.viewport_size();
             let off = (f32::from(got.width) - f32::from(want.width)).abs()
@@ -2394,6 +2404,7 @@ impl PlayerView {
             if off < 4.0 || tries == 0 || window.is_fullscreen() || window.is_maximized() {
                 self.pending_fit = None;
             } else {
+                // The size asked for, again (not a new decision).
                 window.resize(want);
                 self.pending_fit = Some((want, tries - 1));
             }
@@ -9030,58 +9041,129 @@ impl PlayerView {
         if self.fitted_for == Some(self.load_counter) || self.hidden_to_tray {
             return;
         }
-        self.fitted_for = Some(self.load_counter);
-        if self.settings.fit_window_to_video {
-            self.fit_window(true, window, cx);
+        // Not yet where the window isn't laid out or the video not known
+        // (a file reopened at startup loads before the first layout): the
+        // tick asks again.
+        if !self.settings.fit_window_to_video || self.fit_window(true, window, cx) {
+            self.fitted_for = Some(self.load_counter);
+            self.fit_retry_for = None;
+        } else {
+            self.fit_retry_for = Some(self.load_counter);
         }
     }
 
     /// Sizes the window to the video (capped to the screen). Opening a file
     /// only grows it (`grow_only`): a small video leaves a larger window as it
     /// is. The Fit Window to Video command fits it exactly, shrinking too.
-    pub fn fit_window(&mut self, grow_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// The video area keeps the picture's shape, and the room beside it is
+    /// what the window will have at its new width (the filmstrip's height
+    /// follows the width): see `resize_main_window`.
+    /// Returns false where it can't tell yet (the video or the window's
+    /// layout not known), to be asked again.
+    pub fn fit_window(&mut self, grow_only: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if window.is_fullscreen() || window.is_maximized() {
-            return;
+            return true;
         }
-        let Some(v) = self.player.with_state(|s| s.video.clone()) else { return };
-        if self.player.with_state(|s| s.media.as_ref().map(|m| !m.has_video()).unwrap_or(true)) {
-            return;
+        if self.player.with_state(|s| s.media.as_ref().is_some_and(|m| !m.has_video())) {
+            return true;
         }
+        let Some(v) = self.player.with_state(|s| s.video.clone()) else { return false };
         let aspect = match self.aspect {
             Aspect::Ratio(r, _) => r,
             _ => v.display_aspect,
         };
-        if v.height <= 0 || !aspect.is_finite() {
-            return;
+        if v.height <= 0 || !aspect.is_finite() || aspect <= 0.0 {
+            return false;
         }
-        let scale = window.scale_factor() as f64;
-        let mut vh = v.height as f64 / scale;
-        let mut vw = vh * aspect;
-        let screen = screen_size(window, cx);
-        let (sw, sh) = (f32::from(screen.width) as f64 * 0.85, f32::from(screen.height) as f64 * 0.85);
-        let chrome_h =
-            f32::from(window.viewport_size().height) as f64 - f32::from(self.video_bounds.get().size.height) as f64;
-        // Whatever beside the picture takes room now (the panels).
-        let side =
-            (f32::from(window.viewport_size().width) - f32::from(self.video_bounds.get().size.width)).max(0.0) as f64;
-        let k = ((sw - side) / vw).min((sh - chrome_h) / vh).min(1.0);
-        vw *= k;
-        vh *= k;
-        // Never narrower than the bottom bar's controls need.
-        let min_w = super::bar::min_window_width(&self.settings.bar_controls) as f64;
-        let (mut w, mut h) = ((vw + side).max(480.0).max(min_w), (vh + chrome_h).max(320.0));
+        let now = window.viewport_size();
+        // A picture too tall for its shape at the controls' width (see
+        // `shape_for_ratio`) is fitted by its height, with bars beside it.
+        let room = self.shape_for_ratio(aspect as f32, true, window, cx, now);
+        let Some(shape) = room.or_else(|| self.shape_for_ratio(aspect as f32, false, window, cx, now)) else {
+            return false;
+        };
+        // The picture at its own size, in logical pixels.
+        let scale = window.scale_factor();
+        let natural_w = v.height as f32 / scale * aspect as f32;
+        let follows = self.settings.window_follows_video;
+        let video_now = f32::from(self.video_bounds.get().size.width);
+        // Growing only: a picture no wider than the video area now leaves
+        // the window as it is; with the window kept to the video's shape
+        // the video area never gets narrower, and its height follows.
+        let video_w = if grow_only && follows { natural_w.max(video_now) } else { natural_w };
+        let width = f32::from(shape.extra.width) + video_w;
+        let target = shape.fit(size(px(width.round()), now.height), true, None);
         if grow_only {
-            let now = window.viewport_size();
-            let (cw, ch) = (f32::from(now.width) as f64, f32::from(now.height) as f64);
-            if w <= cw + 1.0 && h <= ch + 1.0 {
-                return;
+            let (cw, ch) = (f32::from(now.width), f32::from(now.height));
+            let (tw, th) = (f32::from(target.width), f32::from(target.height));
+            if tw <= cw + 1.0 && th <= ch + 1.0 {
+                return true;
             }
-            w = w.max(cw);
-            h = h.max(ch);
+            if !follows || room.is_none() {
+                // Bars beside the picture are fine here: neither side shrinks.
+                let grown = size(px(tw.max(cw)), px(th.max(ch)));
+                self.resize_main_window(WindowSizeWish::free(grown, 0.85, "fit to the video"), window, cx);
+                return true;
+            }
         }
-        let want = size(px(w as f32), px(h as f32));
-        window.resize(want);
-        self.pending_fit = Some((want, 4));
+        let wish = match room {
+            Some(shape) => WindowSizeWish::shaped(target, shape, true, 0.85, "fit to the video"),
+            None => WindowSizeWish::free(target, 0.85, "fit to the video, bars beside"),
+        };
+        self.resize_main_window(wish, window, cx);
+        true
+    }
+
+    /// The one place that changes the player window's size: every other
+    /// part only says what it wants (`WindowSizeWish`). With a shape, the
+    /// size is fitted to it (the side that leads kept, the other following,
+    /// the filmstrip's height at the new width counted), then kept within
+    /// the share of the screen asked for and the controls' minimum width,
+    /// still to the shape. Returns whether the window was resized.
+    pub(super) fn resize_main_window(
+        &mut self,
+        wish: WindowSizeWish,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if window.is_fullscreen() || window.is_maximized() {
+            return false;
+        }
+        let now = window.viewport_size();
+        let screen = screen_size(window, cx);
+        let (max_w, max_h) =
+            (f32::from(screen.width) * wish.screen_share, f32::from(screen.height) * wish.screen_share);
+        let min_w = super::bar::min_window_width(&self.settings.bar_controls).max(480.);
+        let min = size(px(min_w), px(0.));
+        let fitted = match wish.shape {
+            Some(shape) => {
+                let mut s = shape.fit(wish.size, wish.width_leads, Some(min));
+                if f32::from(s.width) > max_w {
+                    s = shape.fit(size(px(max_w.round()), s.height), true, Some(min));
+                }
+                if f32::from(s.height) > max_h {
+                    s = shape.fit(size(s.width, px(max_h.round())), false, Some(min));
+                }
+                s
+            }
+            None => size(
+                px(f32::from(wish.size.width).clamp(min_w, max_w.max(min_w)).round()),
+                px(f32::from(wish.size.height).clamp(320., max_h.max(320.)).round()),
+            ),
+        };
+        if (f32::from(fitted.width) - f32::from(now.width)).abs() <= 1.5
+            && (f32::from(fitted.height) - f32::from(now.height)).abs() <= 1.5
+        {
+            return false;
+        }
+        log::debug!("window size ({}): {now:?} → {fitted:?} (screen {screen:?})", wish.why);
+        window.resize(fitted);
+        self.pending_fit = Some((fitted, 4));
+        // A size of NAVP's own: the chrome may still settle (the bar
+        // rewraps, the filmstrip comes), and the shape follows it then.
+        self.shape_resized = Some(Instant::now());
+        self.shape_own_size = Some(fitted);
+        true
     }
 
     /// Keeps the video area to the picture's shape
@@ -9146,9 +9228,7 @@ impl PlayerView {
         // can still change its height (the filmstrip comes after the first
         // picture), and the window follows it then.
         self.shape_resized = Some(Instant::now());
-        let screen = screen_size(window, cx);
-        let (max_w, max_h) = (f32::from(screen.width) * 0.95, f32::from(screen.height) * 0.95);
-        let min = size(px(super::bar::min_window_width(&self.settings.bar_controls)), px(0.));
+        let max_w = f32::from(screen_size(window, cx).width) * 0.95;
         // A panel opened or closed keeps the video area's width: the window
         // grows or shrinks by the panel, as far as the screen allows. Where
         // the screen stopped it, the width it had is remembered, so closing
@@ -9164,19 +9244,8 @@ impl PlayerView {
             }
             _ => f32::from(now.width),
         };
-        let mut fitted = shape.fit(size(px(width.round()), now.height), true, Some(min));
-        if f32::from(fitted.height) > max_h {
-            fitted = shape.fit(size(px(width.round()), px(max_h.round())), false, Some(min));
-        }
-        if (f32::from(fitted.width) - f32::from(now.width)).abs() > 1.5
-            || (f32::from(fitted.height) - f32::from(now.height)).abs() > 1.5
-        {
-            log::debug!("window follows the video's shape: {now:?} → {fitted:?}");
-            window.resize(fitted);
-            self.pending_fit = Some((fitted, 4));
-            self.shape_resized = Some(Instant::now());
-            self.shape_own_size = Some(fitted);
-        }
+        let wish = WindowSizeWish::shaped(size(px(width.round()), now.height), shape, true, 0.95, "the video's shape");
+        self.resize_main_window(wish, window, cx);
     }
 
     /// The shape the window keeps for the picture now playing, or none
@@ -9212,27 +9281,52 @@ impl PlayerView {
         if f32::from(area.width) < 50.0 || f32::from(area.height) < 50.0 {
             return self.shape_set;
         }
+        self.shape_for_ratio(ratio, true, window, cx, now)
+    }
+
+    /// A picture area of shape `ratio` with the room the window has beside
+    /// it now (`extra` measured from the layout, the filmstrip's height
+    /// following the width as a ramp). With `need_room`, none for a
+    /// picture so tall that the window, as high as the screen allows, would
+    /// be narrower than the controls need (it keeps bars beside it).
+    fn shape_for_ratio(
+        &self,
+        ratio: f32,
+        need_room: bool,
+        window: &Window,
+        cx: &App,
+        now: gpui::Size<Pixels>,
+    ) -> Option<gpui::ShapeConstraint> {
+        let area = self.video_bounds.get().size;
+        if f32::from(area.width) < 1.0 || f32::from(area.height) < 1.0 || ratio.is_nan() || ratio <= 0.0 {
+            return None;
+        }
         let mut extra = size(
             px((f32::from(now.width) - f32::from(area.width)).max(0.0).round()),
             px((f32::from(now.height) - f32::from(area.height)).max(0.0).round()),
         );
-        // A filmstrip whose height follows the window's width: the window's
-        // height is fitted with the filmstrip's height at the new width
-        // (`extra` holds it at its lowest, the ramp adds the rest).
-        let ramp = self
-            .filmstrip_shown(window.is_fullscreen())
-            .then(|| super::thumbnails::filmstrip_ramp(&self.settings, window, cx))
-            .flatten()
-            .map(|r| {
-                let now_h = r.height_at(f32::from(now.width));
-                extra.height = px((f32::from(extra.height) - (now_h - r.min)).max(0.0));
-                gpui::ExtraRamp { from: px(r.from), to: px(r.to), gain: px(r.max - r.min) }
-            });
+        // The filmstrip counts with the height it has, or will have as soon
+        // as its pictures are ready (it hides until then, so the size doesn't
+        // change twice for another file). Where its height follows the
+        // window's width, `extra` holds it at its lowest and the ramp adds
+        // the rest at the new width.
+        let mut base = (f32::from(extra.height) - self.filmstrip_laid_out.get()).max(0.0);
+        let mut ramp = None;
+        if self.filmstrip_expected(window.is_fullscreen()) {
+            match super::thumbnails::filmstrip_ramp(&self.settings, window, cx) {
+                Some(r) => {
+                    base += r.min + 2.0;
+                    ramp = Some(gpui::ExtraRamp { from: px(r.from), to: px(r.to), gain: px(r.max - r.min) });
+                }
+                None => base += self.settings.visualization_height(window.is_fullscreen()) as f32 + 2.0,
+            }
+        }
+        extra.height = px(base.round());
         // A picture so tall that the window, as high as the screen allows,
         // would be narrower than the bottom bar needs keeps bars beside it.
         let max_h = f32::from(screen_size(window, cx).height) * 0.95;
         let widest = f32::from(extra.width) + (max_h - f32::from(extra.height)) * ratio;
-        if widest < super::bar::min_window_width(&self.settings.bar_controls) {
+        if need_room && widest < super::bar::min_window_width(&self.settings.bar_controls) {
             if self.shape_set.is_some() {
                 log::debug!(
                     "window shape: none, the picture at the screen's height ({max_h}) would be narrower ({widest}) than the controls"
@@ -10492,7 +10586,9 @@ impl PlayerView {
             ZoomIn => |this, _w, cx| { this.zoom = (this.zoom * 1.1).min(8.0); let z = this.zoom; this.osd(format!("Zoom {:.0}%", z * 100.0), cx) },
             ZoomOut => |this, _w, cx| { this.zoom = (this.zoom / 1.1).max(0.25); let z = this.zoom; this.osd(format!("Zoom {:.0}%", z * 100.0), cx) },
             ZoomReset => |this, _w, cx| { this.zoom = 1.0; this.aspect = Aspect::Auto; this.osd("Zoom reset", cx) },
-            FitWindow => |this, w, cx| this.fit_window(false, w, cx),
+            FitWindow => |this, w, cx| {
+                this.fit_window(false, w, cx);
+            },
             ShowShortcuts => |this, w, cx| this.show_dialog(Dialog::Settings(super::dialogs::SHORTCUTS_TAB), w, cx),
             ShowAbout => |this, w, cx| this.show_dialog(Dialog::About, w, cx),
             CloseOverlay => |this, w, cx| {
@@ -10675,6 +10771,35 @@ pub fn parse_volume(text: &str) -> Option<f64> {
 /// The size of the screen the window is on. Wayland only reports the
 /// window's output once it has been entered, and never a "primary" one;
 /// then the smallest known output.
+/// A size asked of the player window (`PlayerView::resize_main_window`).
+pub(super) struct WindowSizeWish {
+    /// About the size wanted: the side that leads is kept.
+    size: gpui::Size<Pixels>,
+    /// The shape the video area keeps, if any.
+    shape: Option<gpui::ShapeConstraint>,
+    width_leads: bool,
+    /// The most of the screen the window may take.
+    screen_share: f32,
+    /// What asks, for the log.
+    why: &'static str,
+}
+
+impl WindowSizeWish {
+    fn shaped(
+        size: gpui::Size<Pixels>,
+        shape: gpui::ShapeConstraint,
+        width_leads: bool,
+        screen_share: f32,
+        why: &'static str,
+    ) -> Self {
+        Self { size, shape: Some(shape), width_leads, screen_share, why }
+    }
+
+    fn free(size: gpui::Size<Pixels>, screen_share: f32, why: &'static str) -> Self {
+        Self { size, shape: None, width_leads: true, screen_share, why }
+    }
+}
+
 fn screen_size(window: &Window, cx: &App) -> gpui::Size<Pixels> {
     window
         .display(cx)

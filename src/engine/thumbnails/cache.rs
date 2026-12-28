@@ -377,6 +377,7 @@ fn generate_compressed_records(
         let regular_count = generate_each(path, cfg, spec, hints.as_ref(), stop, progress, |thumbnail| {
             generation_checkpoint(stop, checkpoint)?;
             let record = encode_thumbnail(thumbnail)?;
+            progress.push_partial(record.0, &record.1);
             encoded_bytes += record.1.len() as u64;
             anyhow::ensure!(encoded_bytes <= MAX_BYTES, "thumbnail JPEG set too large");
             records.push(record);
@@ -567,6 +568,11 @@ fn cached(path: &Path, spec: ThumbnailSpec, directory: &Path) -> bool {
 
 fn decode_jpeg(jpeg: Vec<u8>, key: &Key, time: f64) -> anyhow::Result<Thumbnail> {
     decode_jpeg_dimensions(jpeg, key.width, key.height, time)
+}
+
+/// A picture from `GenerationProgress::partial`, at most `spec`'s size.
+pub(crate) fn decode_partial(jpeg: &[u8], spec: ThumbnailSpec, time: f64) -> anyhow::Result<Thumbnail> {
+    decode_jpeg_dimensions(jpeg.to_vec(), spec.width, spec.height, time)
 }
 
 fn decode_jpeg_dimensions(jpeg: Vec<u8>, width: u32, height: u32, time: f64) -> anyhow::Result<Thumbnail> {

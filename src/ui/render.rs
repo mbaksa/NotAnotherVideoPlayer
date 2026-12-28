@@ -1781,6 +1781,20 @@ impl PlayerView {
             )
         });
         let filmstrip = seekable && mode != TimelineVisualization::None;
+        // The filmstrip's room stays while its pictures are still to come
+        // (in a window, so the bar keeps its height and the window its
+        // size; in full screen while they are being made), with a spinning
+        // wheel in it (not a bar filling from the left, which would read as
+        // the playhead) and the pictures made so far.
+        let fullscreen = window.is_fullscreen();
+        let waiting = seekable
+            && !filmstrip
+            && if fullscreen {
+                self.thumbnails.generating_now()
+            } else {
+                self.thumbnails.visualization_expected(&st, &self.settings, false)
+            };
+        let strip_opacity = self.settings.visualization_opacity(fullscreen) as f32 / 100.0;
         let preview_fraction =
             self.seek_hover.filter(|_| filmstrip && self.settings.timeline_hover_playhead && dur > 0.0).and_then(|f| {
                 if mode == TimelineVisualization::Bitrate {
@@ -1797,7 +1811,8 @@ impl PlayerView {
                     .map(|time| self.bar_fraction(time))
             });
         let height = super::thumbnails::filmstrip_height(&self.settings, window, cx);
-        let extra = if filmstrip { height + 2.0 } else { 0.0 };
+        let extra = if filmstrip || waiting { height + 2.0 } else { 0.0 };
+        self.filmstrip_laid_out.set(extra);
         let resizing = self.drag.is_some()
             && (self.timeline_edge_drag
                 || matches!(self.dialog, Some(super::dialogs::Dialog::Settings(1)))
@@ -1841,8 +1856,29 @@ impl PlayerView {
                         .left_0()
                         .w_full()
                         .h(px(height))
-                        .opacity(self.settings.visualization_opacity(window.is_fullscreen()) as f32 / 100.0)
+                        .opacity(strip_opacity * self.thumbnails.finished_fade(window))
                         .child(element),
+                )
+            })
+            .when(waiting, |d| {
+                let partial = self.thumbnails.partial_filmstrip(
+                    self.settings.timeline_visualization(fullscreen),
+                    dur,
+                    height,
+                    strip_opacity,
+                    window,
+                );
+                d.children(partial).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(height))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(super::activity::ring_sized(self.theme.text_disabled, (height * 0.6).clamp(16., 40.))),
                 )
             })
             .when(filmstrip && self.settings.timeline_hover_playhead, |d| {
@@ -2425,7 +2461,7 @@ impl PlayerView {
             }
         }
 
-        let filmstrip = self.filmstrip_shown(fullscreen);
+        let filmstrip = self.filmstrip_expected(fullscreen);
         let height = super::thumbnails::filmstrip_height(&self.settings, window, cx);
         // In a sequence the handle sets its lanes' height instead.
         let lanes = self.sequence.as_ref().map(|seq| seq.cameras.len().clamp(1, 6) as f32);
@@ -4855,6 +4891,20 @@ impl Render for PlayerView {
 impl PlayerView {
     /// Whether the control bar shows the filmstrip (or another timeline
     /// visualization) above the seek bar.
+    /// Whether the filmstrip shows, or will as soon as its pictures are
+    /// ready (`TimelineThumbnails::visualization_expected`).
+    /// In full screen it hides until then.
+    pub(super) fn filmstrip_expected(&self, fullscreen: bool) -> bool {
+        if fullscreen {
+            return self.filmstrip_shown(true);
+        }
+        self.player.duration() > 0.0
+            && self.player.with_state(|st| {
+                st.media.as_ref().is_some_and(|m| m.seekable)
+                    && self.thumbnails.visualization_expected(st, &self.settings, fullscreen)
+            })
+    }
+
     pub(super) fn filmstrip_shown(&self, fullscreen: bool) -> bool {
         self.player.duration() > 0.0
             && self.player.with_state(|st| {

@@ -33,6 +33,11 @@ pub(super) fn tooltip(
 }
 
 pub(super) fn ring(color: Hsla) -> AnyElement {
+    ring_sized(color, 16.)
+}
+
+/// The same wheel, `side` logical pixels square.
+pub(super) fn ring_sized(color: Hsla, side: f32) -> AnyElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
@@ -50,7 +55,7 @@ pub(super) fn ring(color: Hsla) -> AnyElement {
             }
         },
     )
-    .size(px(16.))
+    .size(px(side))
     .flex_none()
     .into_any_element()
 }
@@ -86,11 +91,18 @@ fn dot_ring(bounds: Bounds<Pixels>, window: &mut Window, color: Hsla) {
     let phase = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
         / 100
         % 8) as usize;
+    // Drawn for 16 px and scaled: dots 2 px on a circle of 5 px.
+    let k = f32::from(bounds.size.width.min(bounds.size.height)) / 16.;
+    let dot = 2. * k;
     for i in 0..8 {
         let angle = i as f32 * std::f32::consts::TAU / 8.0;
-        let p = point(bounds.origin.x + px(7. + angle.cos() * 5.), bounds.origin.y + px(7. + angle.sin() * 5.));
+        let p = point(
+            bounds.origin.x + px((8. + angle.cos() * 5.) * k - dot / 2.),
+            bounds.origin.y + px((8. + angle.sin() * 5.) * k - dot / 2.),
+        );
         let mut color = color;
         color.a *= 0.2 + 0.8 * ((i + 8 - phase) % 8) as f32 / 7.0;
-        window.paint_quad(gpui::fill(Bounds::new(p, size(px(2.), px(2.))), color));
+        let quad = gpui::fill(Bounds::new(p, size(px(dot), px(dot))), color);
+        window.paint_quad(if k > 1.5 { quad.corner_radii(px(dot / 2.)) } else { quad });
     }
 }

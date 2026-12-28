@@ -6,7 +6,7 @@ use super::background_tasks::{
 };
 use crate::engine::thumbnails::FrameSampling;
 use crate::engine::thumbnails::{
-    GenerationProgress, Thumbnail, ThumbnailPolicy, ThumbnailSpec,
+    GenerationProgress, PartialSamples, Thumbnail, ThumbnailPolicy, ThumbnailSpec,
     barcode_cache::Barcode,
     cache::{
         GenerationControl, HoverCache, Policy, Stats, generate_compressed, maintain, maintain_with_sync,
@@ -228,6 +228,208 @@ fn chapter_sample_index<T>(samples: &[T], start: f64, end: f64, time: impl Fn(&T
 }
 
 type FilmstripSelection = Rc<RefCell<Option<(usize, f64, Vec<usize>)>>>;
+
+/// Which picture made so far goes in each of `count` places along `duration`
+/// (`(from the earlier pass, index)`), where it is already the one the
+/// finished filmstrip will have there: up to the time of this pass's last
+/// picture (no later picture is earlier, so none can be nearer), and beyond
+/// it, an earlier finished pass's.
+fn partial_cells(samples: &PartialSamples, count: usize, duration: f64) -> Vec<Option<(bool, usize)>> {
+    let last = samples.current.last().map(|(t, _)| *t);
+    (0..count)
+        .map(|i| {
+            let time = (i as f64 + 0.5) / count as f64 * duration;
+            if last.is_some_and(|last| time <= last) {
+                nearest_sorted_index(&samples.current, time, |s| s.0).map(|n| (false, n))
+            } else {
+                nearest_sorted_index(&samples.previous, time, |s| s.0).map(|n| (true, n))
+            }
+        })
+        .collect()
+}
+
+/// The filmstrip while its pictures are being made: each place shows the
+/// picture the finished filmstrip will have there once that is certain
+/// (`partial_cells`), and stays empty before, so the strip never changes a
+/// picture it shows.
+#[derive(Default)]
+struct PartialFilmstrip {
+    samples: PartialSamples,
+    decoded: std::collections::HashMap<(bool, usize), Preview>,
+    display: Rc<RefCell<PartialDisplay>>,
+}
+
+#[derive(Default)]
+struct PartialDisplay {
+    /// Width over height of a place's picture, as the finished filmstrip
+    /// will count its places.
+    aspect: Option<f32>,
+    /// Places along the strip and the media's length, as last painted.
+    layout: Option<(usize, f64)>,
+    cells: Vec<Option<Preview>>,
+    /// When each picture shown first showed, for its fade.
+    appeared: std::collections::HashMap<ImageId, std::time::Instant>,
+}
+
+/// The filmstrip's opacity while its pictures are being made, as a share
+/// of the one set for it; the finished strip fades up from it.
+const GENERATING_OPACITY: f32 = 0.45;
+const PICTURE_FADE_IN: std::time::Duration = std::time::Duration::from_millis(300);
+/// After the wheel goes, before the finished strip fades up.
+const FINISHED_PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
+const FINISHED_FADE: std::time::Duration = std::time::Duration::from_millis(500);
+
+impl PartialFilmstrip {
+    /// `decoded_final`: the finished set will be decoded whole (its places
+    /// counted by its pictures' shape), not read from JPEGs (by `spec`'s).
+    fn update(
+        &mut self,
+        progress: &GenerationProgress,
+        spec: ThumbnailSpec,
+        decoded_final: bool,
+        path: &std::path::Path,
+        retired: &mut Vec<ImageId>,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(samples) = progress.partial(self.samples.version) {
+            if samples.current.len() < self.samples.current.len() {
+                // Another pass: this one's pictures are now the earlier pass's.
+                let old: Vec<_> = self.decoded.drain().collect();
+                for ((previous, i), preview) in old {
+                    if previous {
+                        retired.push(preview.image.id);
+                    } else {
+                        self.decoded.insert((true, i), preview);
+                    }
+                }
+            }
+            self.samples = samples;
+            changed = true;
+        }
+        let mut display = self.display.borrow_mut();
+        if display.aspect.is_none() {
+            display.aspect = if decoded_final {
+                self.samples.current.first().and_then(|(time, jpeg)| {
+                    let t = crate::engine::thumbnails::cache::decode_partial(jpeg, spec, *time).ok()?;
+                    let (w, h) = t.image.dimensions();
+                    (h > 0).then(|| w as f32 / h as f32)
+                })
+            } else {
+                (spec.height > 0).then(|| spec.width as f32 / spec.height as f32)
+            };
+        }
+        let Some((count, duration)) = display.layout else { return changed };
+        let keys = partial_cells(&self.samples, count, duration);
+        // A few at a time: they are decoded here, on the UI's thread.
+        let mut budget = 48;
+        for key in keys.iter().flatten() {
+            if self.decoded.contains_key(key) || budget == 0 {
+                continue;
+            }
+            let list = if key.0 { &self.samples.previous } else { &self.samples.current };
+            let Some((time, jpeg)) = list.get(key.1) else { continue };
+            budget -= 1;
+            if let Ok(mut t) = crate::engine::thumbnails::cache::decode_partial(jpeg, spec, *time) {
+                crate::engine::color::thumbnail_to_bgra(path, t.image.as_mut());
+                self.decoded.insert(*key, Preview::from_bgra(t));
+            }
+        }
+        let cells: Vec<_> = keys.iter().map(|k| k.and_then(|k| self.decoded.get(&k).cloned())).collect();
+        let shown = |c: &Option<Preview>| c.as_ref().map(|p| p.image.id);
+        if cells.len() != display.cells.len() || cells.iter().zip(&display.cells).any(|(a, b)| shown(a) != shown(b)) {
+            display.cells = cells;
+            changed = true;
+        }
+        // Pictures no place shows any more go.
+        let used: std::collections::HashSet<_> = keys.into_iter().flatten().collect();
+        self.decoded.retain(|key, preview| {
+            let keep = used.contains(key);
+            if !keep {
+                retired.push(preview.image.id);
+            }
+            keep
+        });
+        changed
+    }
+
+    fn clear(&mut self) -> Vec<ImageId> {
+        let retired = self.decoded.drain().map(|(_, p)| p.image.id).collect();
+        *self = Self::default();
+        retired
+    }
+
+    /// Each picture fades in on its own, to `opacity` lowered while the
+    /// pictures are being made (`GENERATING_OPACITY`).
+    fn element(&self, duration: f64, filmstrip_height: f32, opacity: f32, window: &gpui::Window) -> AnyElement {
+        let mut display = self.display.borrow_mut();
+        let now = std::time::Instant::now();
+        let shown: Vec<_> = display.cells.iter().enumerate().filter_map(|(i, c)| Some((i, c.clone()?))).collect();
+        display.appeared.retain(|id, _| shown.iter().any(|(_, p)| p.image.id == *id));
+        let n = display.cells.len().max(1) as f32;
+        let mut fading = false;
+        let cells: Vec<_> = shown
+            .into_iter()
+            .map(|(i, preview)| {
+                let since = *display.appeared.entry(preview.image.id).or_insert(now);
+                let t = (now - since).as_secs_f32() / PICTURE_FADE_IN.as_secs_f32();
+                fading |= t < 1.0;
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .left(relative(i as f32 / n))
+                    .w(relative(1.0 / n))
+                    .opacity(opacity * GENERATING_OPACITY * t.clamp(0.0, 1.0))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |b, _, window, _| {
+                                let (cell, height) = (f32::from(b.size.width), f32::from(b.size.height));
+                                let scale =
+                                    ((cell - 1.0).max(0.0) / preview.width as f32).min(height / preview.height as f32);
+                                let (w, h) = (preview.width as f32 * scale, preview.height as f32 * scale);
+                                let target = Bounds::new(
+                                    point(b.origin.x + px((cell - w) * 0.5), b.origin.y + px((height - h) * 0.5)),
+                                    size(px(w), px(h)),
+                                );
+                                let _ = window.paint_image(target, Corners::default(), preview.image.clone(), 0, false);
+                            },
+                        )
+                        .size_full(),
+                    )
+            })
+            .collect();
+        if fading {
+            window.request_animation_frame();
+        }
+        let layout = self.display.clone();
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(filmstrip_height))
+            .overflow_hidden()
+            .child(
+                // The places the strip has room for, as the finished one
+                // counts them.
+                canvas(
+                    |_, _, _| (),
+                    move |b, _, _, _| {
+                        let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
+                        let mut display = layout.borrow_mut();
+                        let Some(aspect) = display.aspect.filter(|_| width > 0.0 && height > 0.0) else { return };
+                        let count = ((width / (height * aspect)).round() as usize).clamp(1, 1024);
+                        display.layout = Some((count, duration));
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(cells)
+            .into_any_element()
+    }
+}
 
 // Only used when the full decoded timeline exceeds the chosen budget.
 const ADAPTIVE_HOVER_LIMIT: usize = 16;
@@ -612,6 +814,10 @@ pub(super) struct TimelineThumbnails {
     adaptive_filmstrip: AdaptiveFilmstrip,
     adaptive_chapters: AdaptiveFilmstrip,
     filmstrip_selection: FilmstripSelection,
+    partial: PartialFilmstrip,
+    /// When pictures made while shown were finished, for the strip's fade
+    /// up to its full opacity (`finished_fade`).
+    generation_finished: Cell<Option<std::time::Instant>>,
     barcodes: Vec<(TimelineVisualization, Arc<Barcode>)>,
     barcode_display: Rc<RefCell<BarcodeDisplay>>,
     source_barcode: SourceBarcodeDisplay,
@@ -620,6 +826,8 @@ pub(super) struct TimelineThumbnails {
     barcode_failed: Vec<TimelineVisualization>,
     barcode_requested: Option<TimelineVisualization>,
     displayed: [Cell<Option<TimelineVisualization>>; 2],
+    /// Hidden only until its data is ready (`visualization_expected`).
+    pending: [Cell<bool>; 2],
     policy: Option<Policy>,
     maintenance: Option<Receiver<anyhow::Result<Stats>>>,
     maintenance_pending: bool,
@@ -695,6 +903,8 @@ impl TimelineThumbnails {
         retired.extend(self.adaptive_chapters.display.borrow_mut().decoded.drain(..).map(|(_, p)| p.image.id));
         self.adaptive_chapters = AdaptiveFilmstrip::default();
         self.filmstrip_selection = Rc::default();
+        retired.extend(self.partial.clear());
+        self.generation_finished.set(None);
         if let Some((_, stop, _)) = self.barcode_worker.take() {
             stop.store(true, Ordering::Relaxed);
         }
@@ -884,6 +1094,15 @@ impl TimelineThumbnails {
         }
         if let Some(worker) = &mut self.worker {
             worker.sync_task(registry);
+            if let Some(request) = &self.request
+                && worker.generating.load(Ordering::Relaxed)
+                && !worker.cancel.load(Ordering::Relaxed)
+            {
+                let spec = request.spec;
+                let decoded_final = u64::from(spec.width) * u64::from(spec.height) * 4 * u64::from(spec.count)
+                    <= request.decoded_budget;
+                changed |= self.partial.update(&worker.progress, spec, decoded_final, &request.path, &mut retired);
+            }
             let result = match worker.result.try_recv() {
                 Ok(result) => result,
                 Err(TryRecvError::Empty) => return (changed || self.generating(), retired),
@@ -891,9 +1110,13 @@ impl TimelineThumbnails {
             };
             worker.finish_task(registry, &result);
             if !worker.cancel.load(Ordering::Relaxed) {
+                let generated = worker.generating.load(Ordering::Relaxed);
                 match result {
                     Ok(images) => {
                         retired.extend(self.take_images());
+                        if generated {
+                            self.generation_finished.set(Some(std::time::Instant::now()));
+                        }
                         match images.samples {
                             WorkerSamples::Decoded(mut thumbnails) => {
                                 thumbnails.sort_by(|a, b| a.time.total_cmp(&b.time));
@@ -912,6 +1135,7 @@ impl TimelineThumbnails {
                 }
             }
             self.worker = None;
+            retired.extend(self.partial.clear());
             changed = true;
         }
         let paused = registry.generation_pauses().is_paused(GenerationQueue::Thumbnails);
@@ -935,6 +1159,7 @@ impl TimelineThumbnails {
             let generating = Arc::new(AtomicBool::new(false));
             let generation_flag = generating.clone();
             let progress = Arc::new(GenerationProgress::new(request.spec.count));
+            progress.keep_partial();
             let generation_progress = progress.clone();
             let (tx, result) = std::sync::mpsc::channel();
             // A cache-only miss can be retried once the active mode requests
@@ -1301,6 +1526,7 @@ impl TimelineThumbnails {
     ) -> TimelineVisualization {
         let mode = settings.timeline_visualization(fullscreen);
         let displayed = &self.displayed[usize::from(fullscreen)];
+        self.pending[usize::from(fullscreen)].set(false);
         if mode == TimelineVisualization::Bitrate {
             displayed.set(None);
             return if self.bitrate.ready(st, settings) { mode } else { TimelineVisualization::None };
@@ -1353,7 +1579,17 @@ impl TimelineThumbnails {
             displayed.get().map_or(TimelineVisualization::None, |old| old.available(video_ready(old), audio));
         let visible = display_during_transition(available, previous, video_pending || audio_pending);
         displayed.set((visible != TimelineVisualization::None).then_some(visible));
+        self.pending[usize::from(fullscreen)]
+            .set(visible == TimelineVisualization::None && (video_pending || audio_pending));
         visible
+    }
+
+    /// Whether the timeline shows a visualization, or will once what it is
+    /// made of is ready (hidden meanwhile, so no empty strip shows): the
+    /// window's size counts its height from the start.
+    pub(super) fn visualization_expected(&self, st: &PlaybackState, settings: &Settings, fullscreen: bool) -> bool {
+        self.available_visualization(st, settings, fullscreen) != TimelineVisualization::None
+            || self.pending[usize::from(fullscreen)].get()
     }
 
     pub(super) fn has_previews(&self, st: &PlaybackState, settings: &Settings, fullscreen: bool) -> bool {
@@ -1576,6 +1812,45 @@ impl TimelineThumbnails {
         .w_full()
         .h(px(filmstrip_height))
         .into_any_element()
+    }
+
+    /// The filmstrip while its pictures are being made (each place filled
+    /// once its picture is certain), at `opacity` lowered meanwhile.
+    pub(super) fn partial_filmstrip(
+        &self,
+        mode: TimelineVisualization,
+        duration: f64,
+        height: f32,
+        opacity: f32,
+        window: &gpui::Window,
+    ) -> Option<AnyElement> {
+        self.worker.as_ref()?;
+        let height = match mode {
+            TimelineVisualization::Filmstrip => height,
+            TimelineVisualization::FilmstripWaveform => height * 0.6,
+            _ => return None,
+        };
+        Some(self.partial.element(duration, height, opacity, window))
+    }
+
+    /// Whether the filmstrip's pictures are being made now (not read from
+    /// the cache).
+    pub(super) fn generating_now(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.generating.load(Ordering::Relaxed) && !w.cancel.load(Ordering::Relaxed))
+    }
+
+    /// The share of its opacity the timeline's strip has: lower while its
+    /// pictures were made, then, a moment after they are all there (the
+    /// wheel gone), fading up to all of it.
+    pub(super) fn finished_fade(&self, window: &gpui::Window) -> f32 {
+        let Some(at) = self.generation_finished.get() else { return 1.0 };
+        let t = (at.elapsed().saturating_sub(FINISHED_PAUSE)).as_secs_f32() / FINISHED_FADE.as_secs_f32();
+        if t >= 1.0 {
+            self.generation_finished.set(None);
+            return 1.0;
+        }
+        window.request_animation_frame();
+        GENERATING_OPACITY + (1.0 - GENERATING_OPACITY) * t
     }
 
     pub(super) fn has_playlist_samples(&self, path: &std::path::Path, spec: ThumbnailSpec) -> bool {
@@ -1912,6 +2187,43 @@ mod tests {
         assert_eq!(hover.requested.get(), Some(0));
         assert!(hover.preview(1.9).is_none());
         assert_eq!(hover.requested.get(), Some(2));
+    }
+
+    #[test]
+    fn partial_filmstrip_shows_only_the_pictures_the_finished_one_will() {
+        use crate::engine::thumbnails::PartialSamples;
+        // Uneven times, as keyframes give them.
+        let mut times = Vec::new();
+        let mut t = 0.3;
+        for i in 0..40 {
+            t += 0.7 + (i * 37 % 11) as f64 * 0.31;
+            times.push(t);
+        }
+        let duration = t + 1.0;
+        let sample = |t: f64| (t, std::sync::Arc::<[u8]>::from(&[][..]));
+        for count in [1, 7, 23, 64, 200] {
+            let finished: Vec<_> = (0..count)
+                .map(|i| super::nearest_sorted_index(&times, (i as f64 + 0.5) / count as f64 * duration, |t| *t))
+                .collect();
+            let mut shown_before = 0;
+            for made in 0..=times.len() {
+                let partial = PartialSamples {
+                    version: 0,
+                    current: times[..made].iter().map(|&t| sample(t)).collect(),
+                    previous: Vec::new(),
+                };
+                let cells = super::partial_cells(&partial, count, duration);
+                let shown = cells.iter().filter(|c| c.is_some()).count();
+                assert!(shown >= shown_before, "a place shown went empty");
+                shown_before = shown;
+                for (cell, want) in cells.iter().zip(&finished) {
+                    if let Some((previous, i)) = cell {
+                        assert!(!previous);
+                        assert_eq!(Some(*i), *want, "count {count}, made {made}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
