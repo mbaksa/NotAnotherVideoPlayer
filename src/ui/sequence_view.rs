@@ -452,6 +452,8 @@ pub(super) struct SequencePlayback {
     thumbs: Thumbs,
     /// The files' sound envelopes, for the audio lanes.
     waves: Waves,
+    /// Files whose filmstrips were asked to be made (once each).
+    asked_made: std::collections::HashMap<PathBuf, Instant>,
     /// Every camera at once.
     pub grid: bool,
     /// In the grid, the chosen camera large and the others small.
@@ -527,6 +529,7 @@ impl SequencePlayback {
             backward: false,
             thumbs: Thumbs::default(),
             waves: Waves::default(),
+            asked_made: Default::default(),
             grid: false,
             focus: false,
             tiles: Vec::new(),
@@ -775,6 +778,8 @@ struct LaneTile {
     /// How much of the clip, from its start, shows pictures: while its
     /// sound is analysed, as far as that is (they appear as it goes).
     shown: f32,
+    /// How far the picture has faded in (it does when it first comes).
+    fade: f32,
     x: f32,
     w: f32,
     image: Arc<RenderImage>,
@@ -941,7 +946,6 @@ impl PlayerView {
         }
         self.sequence_set_tiles(first, cx);
         self.sequence_seek(first, cx);
-        self.sequence_make_filmstrips();
         if colors_to_write {
             self.sequence_colors_changed(cx);
         }
@@ -1111,6 +1115,7 @@ impl PlayerView {
             .and_then(|seq| self.live_sync_of(seq))
             .filter(|live| !live.placed)
             .map(|live| live.analysed.clone());
+        let ui_wake = self.player.ui_waker();
         let Some(seq) = self.sequence.as_mut() else { return tiles };
         let span = (b - a).max(1e-3);
         let x_of = |time: f64| ((time - a) / span) as f32 * width;
@@ -1118,7 +1123,7 @@ impl PlayerView {
         // Device pixels, for a sharp picture on screens up to twice as dense.
         let height = (inner * 2.).round() as u32;
         let (mut budget, mut freed, mut wanting) = (TILES_PER_FRAME, Vec::new(), false);
-        let wake = seq.wake.clone();
+        let wake = seq.wake.clone().or_else(|| Some(ui_wake.clone()));
         let rows = (0, seq.cameras.len());
         for row in rows.0..rows.1 {
             let y = top + row as f32 * lane - scroll;
@@ -1131,12 +1136,22 @@ impl PlayerView {
                     continue;
                 }
                 let (x0, x1) = (x_of(clip.start), x_of(clip.end()));
+                // No room for a picture (a day of surveillance clips): none
+                // asked for, nor read, nor made.
+                if x1 - x0 < inner * 16. / 9. * 0.6 {
+                    continue;
+                }
                 let shown = analysed.as_ref().map_or(1., |done| done.get(&clip.path).copied().unwrap_or(0.));
                 if shown <= 0. {
                     continue;
                 }
                 // The pictures' shape: the first one says it.
                 let mut shape = 16. / 9.;
+                // Taken from a picture once: pictures made at other lane
+                // heights differ a little in shape (rounding), and taking it
+                // again and again went back and forth for ever (a hang while
+                // resizing).
+                let mut shaped = false;
                 let mut k = ((0. - x0) / (inner * shape)).floor().max(0.) as usize;
                 loop {
                     let w = inner * shape;
@@ -1157,19 +1172,36 @@ impl PlayerView {
                         &mut freed,
                     );
                     match got {
-                        Some((image, own)) => {
-                            if (own - shape).abs() > 0.01 && k == ((0. - x0) / w).floor().max(0.) as usize {
+                        Some((image, own, exact)) => {
+                            // A stand-in: the right one is decoded in a next frame.
+                            wanting |= !exact;
+                            if !shaped && (own - shape).abs() > 0.01 && k == ((0. - x0) / w).floor().max(0.) as usize {
                                 // The real shape, before any is placed.
+                                shaped = true;
                                 shape = own;
                                 k = ((0. - x0) / (inner * shape)).floor().max(0.) as usize;
                                 continue;
                             }
-                            tiles.push(LaneTile { row, clip: (x0, x1), shown, x, w, image });
+                            let fade = seq.thumbs.shown(image.id);
+                            wanting |= fade < 1.;
+                            tiles.push(LaneTile { row, clip: (x0, x1), shown, x, w, image, fade });
                         }
                         None => wanting = budget == 0,
                     }
                     k += 1;
                 }
+            }
+        }
+        // Files of clips with room and no pictures: made in the background
+        // (the thumbnail queue), once each.
+        let missing = std::mem::take(&mut seq.thumbs.missing);
+        let policy_now = self.settings.thumbnail_policy();
+        for path in missing {
+            if let Some(seq) = self.sequence.as_mut()
+                && seq.asked_made.get(&path).is_none_or(|at| at.elapsed() > Duration::from_secs(30))
+            {
+                seq.asked_made.insert(path.clone(), Instant::now());
+                self.playlist_previews.generate_missing(path, None, policy_now);
             }
         }
         for id in freed {
@@ -1180,24 +1212,6 @@ impl PlayerView {
             cx.notify();
         }
         tiles
-    }
-
-    /// Has the filmstrips the open sequence's video files lack made, in the
-    /// background (the thumbnail queue, as the playlist's are): its lanes and
-    /// hover pictures show them.
-    fn sequence_make_filmstrips(&mut self) {
-        if !self.settings.timeline_thumbnails {
-            return;
-        }
-        let Some(seq) = self.sequence.as_ref() else { return };
-        let mut files: Vec<PathBuf> =
-            seq.model.tracks.iter().filter(|t| t.video).flat_map(|t| t.clips.iter().map(|c| c.path.clone())).collect();
-        files.sort();
-        files.dedup();
-        let policy = self.settings.thumbnail_policy();
-        for path in files {
-            self.playlist_previews.generate_missing(path, None, policy);
-        }
     }
 
     /// The sound envelopes the lanes draw: while a synchronization analyses
@@ -1215,8 +1229,9 @@ impl PlayerView {
             return waves;
         }
         let directory = self.settings.thumbnail_cache_dir();
+        let ui_wake = self.player.ui_waker();
         let Some(seq) = self.sequence.as_mut() else { return waves };
-        let wake = seq.wake.clone();
+        let wake = seq.wake.clone().or_else(|| Some(ui_wake.clone()));
         let paths: Vec<PathBuf> = seq
             .cameras
             .iter()
@@ -1648,7 +1663,15 @@ impl PlayerView {
         let surveillance = self.sequence.as_ref().is_some_and(|seq| seq.model.wall_clock.is_some());
         let height =
             if surveillance { self.settings.surveillance_lane_height } else { self.settings.sequence_lane_height };
-        (height as f32).clamp(LANE_MIN, LANE_MAX)
+        (height as f32).clamp(LANE_MIN, self.sequence_lane_most())
+    }
+
+    /// The tallest a lane may be made: as tall as lets every lane show
+    /// within the most the lanes take, so making them taller never makes
+    /// them scroll (with very many, they scroll at the least height anyway).
+    pub(super) fn sequence_lane_most(&self) -> f32 {
+        let rows = self.sequence.as_ref().map_or(1, |seq| seq.cameras.len().max(1)) as f32;
+        (LANES_MAX_H / rows).floor().clamp(LANE_MIN, LANE_MAX)
     }
 
     /// Sets the lanes' height the user chose, for the kind of sequence open
@@ -3141,9 +3164,10 @@ impl PlayerView {
             let policy = self.settings.thumbnail_policy();
             (policy, self.settings.thumbnail_cache_dir())
         });
+        let ui_wake = self.player.ui_waker();
         let hover_thumb = hover_thumb.zip(thumb_settings).and_then(|((at, camera), (policy, dir))| {
             let seq = self.sequence.as_mut()?;
-            let wake = seq.wake.clone();
+            let wake = seq.wake.clone().or_else(|| Some(ui_wake.clone()));
             let (preview, retired) = seq.thumbs.picture(&seq.model, &seq.cameras, camera, at, policy, dir, wake);
             if let Some(id) = retired {
                 self.retired.push_back((id, super::player::RETIRE_AFTER));
@@ -3931,6 +3955,10 @@ fn paint_lanes(
         let at = Bounds::new(origin + gpui::point(px(tile.x), px(y)), gpui::size(px(tile.w), px(h)));
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
             let _ = window.paint_image(at, gpui::Corners::default(), tile.image.clone(), 0, false);
+            // Coming in: the clip's frame colour over it, thinning out.
+            if tile.fade < 1. {
+                window.paint_quad(gpui::fill(at, t.surface.opacity(1. - tile.fade)));
+            }
             // Rows not chosen are dimmer, as their colours are.
             if tile.row != active {
                 window.paint_quad(gpui::fill(at, t.surface.opacity(0.3)));
@@ -3989,6 +4017,10 @@ struct Thumbs {
     /// one picture), with when each was last drawn (for making room).
     tiles: std::collections::HashMap<(std::path::PathBuf, usize), (Arc<RenderImage>, u64)>,
     drawn: u64,
+    /// When each lane picture was first decoded (it fades in).
+    born: std::collections::HashMap<gpui::ImageId, Instant>,
+    /// Files found without pictures, for the UI to have them made.
+    missing: Vec<std::path::PathBuf>,
 }
 
 /// A file's pictures as read in the background (`None`: there are none yet).
@@ -4007,7 +4039,11 @@ enum ThumbFile {
 use crate::engine::thumbnails::cache::HoverCache;
 
 /// Files whose caches are kept at once.
-const THUMB_FILES: usize = 48;
+const THUMB_FILES: usize = 256;
+/// Lane pictures are made at most this tall (device pixels).
+const MAX_TILE_H: u32 = 192;
+/// A lane picture fades in over this long when it first comes.
+const TILE_FADE: Duration = Duration::from_millis(180);
 /// A file without pictures is looked at again after this (they may be being made).
 const MISSING_AGAIN: Duration = Duration::from_secs(5);
 /// Pictures kept for the lanes.
@@ -4099,8 +4135,11 @@ impl Thumbs {
         wake: Option<Wake>,
         budget: &mut usize,
         freed: &mut Vec<gpui::ImageId>,
-    ) -> Option<(Arc<RenderImage>, f32)> {
+    ) -> Option<(Arc<RenderImage>, f32, bool)> {
         for (path, read) in self.inbox.lock().drain(..) {
+            if read.is_none() {
+                self.missing.push(path.clone());
+            }
             self.files.insert(path, read.unwrap_or(ThumbFile::Missing(Instant::now())));
         }
         let index = match self.files.get(file) {
@@ -4125,10 +4164,28 @@ impl Thumbs {
         if let Some((image, used)) = self.tiles.get_mut(&key) {
             *used = self.drawn;
             let size = image.size(0);
-            return Some((image.clone(), size.width.0 as f32 / size.height.0.max(1) as f32));
+            let shape = size.width.0 as f32 / size.height.0.max(1) as f32;
+            // Made for lanes much lower than now: made again, sharp, the
+            // old one shown meanwhile (a quarter's leeway: no remaking at
+            // every step of a resize).
+            let sharp = size.height.0 as u32 * 4 >= height.min(MAX_TILE_H) * 3;
+            if sharp || *budget == 0 {
+                return Some((image.clone(), shape, sharp));
+            }
         }
+        // The file's first picture fades in; later ones replace a stand-in.
+        let first = !self.tiles.keys().any(|(path, _)| path == file);
         if *budget == 0 {
-            return None;
+            // Not this frame: the nearest picture of the file already made
+            // stands in (rather than a gap of the clip's colour).
+            let near = self
+                .tiles
+                .iter()
+                .filter(|((path, _), _)| path == file)
+                .min_by_key(|((_, i), _)| i.abs_diff(index))
+                .map(|(_, (image, _))| image.clone())?;
+            let size = near.size(0);
+            return Some((near, size.width.0 as f32 / size.height.0.max(1) as f32, false));
         }
         *budget -= 1;
         let mut picture = match self.files.get(file)? {
@@ -4144,6 +4201,7 @@ impl Thumbs {
         };
         // No larger than it is drawn: hundreds are kept.
         let (w, h) = picture.image.dimensions();
+        let height = height.min(MAX_TILE_H);
         if h > height.max(16) {
             let nw = ((w as f32 * height as f32 / h as f32).round() as u32).max(1);
             picture.image = image::imageops::resize(&picture.image, nw, height, image::imageops::FilterType::Triangle);
@@ -4155,12 +4213,29 @@ impl Thumbs {
             by_age.sort_by_key(|(used, _)| *used);
             for (_, old) in by_age.into_iter().take(TILES_KEPT / 4) {
                 if let Some((image, _)) = self.tiles.remove(&old) {
+                    self.born.remove(&image.id);
                     freed.push(image.id);
                 }
             }
         }
-        self.tiles.insert(key, (image.clone(), self.drawn));
-        Some((image, shape))
+        if let Some((old, _)) = self.tiles.insert(key, (image.clone(), self.drawn)) {
+            self.born.remove(&old.id);
+            freed.push(old.id);
+        }
+        if first {
+            self.born.insert(image.id, Instant::now());
+        }
+        Some((image, shape, true))
+    }
+
+    /// How far a lane picture has faded in (0 to 1).
+    fn shown(&mut self, image: gpui::ImageId) -> f32 {
+        let Some(born) = self.born.get(&image) else { return 1. };
+        let t = born.elapsed().as_secs_f32() / TILE_FADE.as_secs_f32();
+        if t >= 1. {
+            self.born.remove(&image);
+        }
+        t.min(1.)
     }
 
     fn read(
@@ -4171,7 +4246,11 @@ impl Thumbs {
         wake: Option<Wake>,
     ) {
         if self.files.len() >= THUMB_FILES {
-            self.files.retain(|_, file| matches!(file, ThumbFile::Reading));
+            // Those without pictures first; only if that isn't enough, the rest.
+            self.files.retain(|_, file| !matches!(file, ThumbFile::Missing(_)));
+            if self.files.len() >= THUMB_FILES {
+                self.files.retain(|_, file| matches!(file, ThumbFile::Reading));
+            }
         }
         self.files.insert(path.clone(), ThumbFile::Reading);
         let inbox = self.inbox.clone();

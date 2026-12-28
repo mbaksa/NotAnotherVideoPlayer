@@ -2592,6 +2592,10 @@ impl PlayerView {
                     }));
                 }
             }
+            // The open sequence's cameras: their lanes' pictures are made too.
+            if let Some(seq) = self.sequence.as_ref() {
+                paths.extend(seq.model.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.path.as_path())));
+            }
             let keep = |path: &Path| current.as_deref() == Some(path) || paths.contains(path);
             waveform_changed =
                 self.playlist_previews.retain_generation(keep) | self.thumbnails.waveform.retain_generation(keep);

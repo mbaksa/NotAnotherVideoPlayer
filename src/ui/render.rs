@@ -2440,8 +2440,9 @@ impl PlayerView {
         let filmstrip = self.filmstrip_expected(fullscreen);
         let height = super::thumbnails::filmstrip_height(&self.settings, window, cx);
         // In a sequence the handle sets its lanes' height instead.
-        let lanes = self.sequence.as_ref().map(|seq| seq.cameras.len().clamp(1, 6) as f32);
+        let lanes = self.sequence.as_ref().map(|seq| seq.cameras.len().max(1) as f32);
         let lane = self.sequence_lane_h();
+        let lane_most = self.sequence_lane_most();
         let control_bounds = self.control_bounds.clone();
         div()
             .id(if overlay { "controls-overlay" } else { "controls" })
@@ -2480,9 +2481,11 @@ impl PlayerView {
                             cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                 window.focus(&this.focus);
                                 if let Some(rows) = lanes {
-                                    // Every visible lane grows with the pointer.
-                                    use super::sequence_view::{LANE_MAX, LANE_MIN};
-                                    let travel = (LANE_MAX - LANE_MIN) * rows;
+                                    // Every lane grows with the pointer, up to the
+                                    // lanes' most height: there the edge stops.
+                                    use super::sequence_view::LANE_MIN;
+                                    let most = lane_most.max(LANE_MIN + 1.);
+                                    let travel = (most - LANE_MIN) * rows;
                                     let bottom = ev.position.y + px((lane - LANE_MIN) * rows);
                                     let bounds = Rc::new(Cell::new(Bounds::new(
                                         point(px(0.), bottom - px(travel)),
@@ -2494,15 +2497,13 @@ impl PlayerView {
                                         shield: Some(gpui::CursorStyle::ResizeUpDown),
                                         bounds,
                                         vertical: true,
-                                        last: (lane - LANE_MIN) / (LANE_MAX - LANE_MIN),
-                                        on_change: Rc::new(|this, f, _, _| {
+                                        last: ((lane - LANE_MIN) / (most - LANE_MIN)).clamp(0., 1.),
+                                        on_change: Rc::new(move |this, f, _, _| {
                                             // The user's height from now on, not a synchronization's.
                                             if let Some(seq) = this.sequence.as_mut() {
                                                 seq.tall = false;
                                             }
-                                            this.set_sequence_lane_h(
-                                                (LANE_MIN + f * (LANE_MAX - LANE_MIN)).round() as u32
-                                            );
+                                            this.set_sequence_lane_h((LANE_MIN + f * (most - LANE_MIN)).round() as u32);
                                         }),
                                         on_release: Some(Rc::new(|this, _, _, _| this.settings.save())),
                                     });
