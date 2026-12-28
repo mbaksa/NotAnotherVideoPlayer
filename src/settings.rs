@@ -276,6 +276,8 @@ pub enum MusicVisualizerStyle {
     /// A ring of light around the cover art.
     #[default]
     Ring,
+    /// A wide ring of fine threads, swelling on kicks.
+    Ribbon,
 }
 
 /// Pictures in a sequence timeline's camera lanes.

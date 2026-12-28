@@ -129,6 +129,33 @@ impl PlayerView {
 
     /// The right-click menu. With the menu bar showing it only has what is
     /// handy over the picture; without, it holds every menu.
+    /// How sound alone is pictured: none, or one of the visualizer's styles.
+    fn visualization_items(&self) -> Vec<M> {
+        use crate::settings::MusicVisualizerStyle as S;
+        let (on, style) = (self.settings.music_visualizer, self.settings.music_visualizer_style);
+        let pick = |label: &str, choice: Option<S>| {
+            M::action(label.to_string(), move |this, _, cx| {
+                this.settings.music_visualizer = choice.is_some();
+                if let Some(style) = choice {
+                    this.settings.music_visualizer_style = style;
+                }
+                this.settings.save();
+                cx.notify();
+            })
+            .selected(match choice {
+                None => !on,
+                Some(choice) => on && style == choice,
+            })
+        };
+        vec![
+            pick("None", None),
+            M::Separator,
+            pick("Ribbon", Some(S::Ribbon)),
+            pick("Ring", Some(S::Ring)),
+            pick("Bars", Some(S::Bars)),
+        ]
+    }
+
     pub fn context_menu(&self, menubar: bool, cx: &mut Context<Self>) -> Vec<M> {
         let playing = self.player.is_active();
         let paused = self.player.paused();
@@ -154,6 +181,10 @@ impl PlayerView {
             }
             if playing && self.track_count(TrackKind::Subtitle) > 0 {
                 v.push(M::submenu("Subtitles", self.track_items(TrackKind::Subtitle, true)).icon(Icon::Subtitles));
+            }
+            // Sound alone: how it is pictured.
+            if playing && self.player.with_state(|s| s.media.as_ref().is_some_and(|m| !m.has_video())) {
+                v.push(M::submenu("Audio Visualization", self.visualization_items()).icon(Icon::Waveform));
             }
             if v.len() > start {
                 v.push(M::Separator);
@@ -571,6 +602,7 @@ impl PlayerView {
         vec![
             M::submenu("Audio Track", self.track_items(TrackKind::Audio, true)).icon(Icon::Audio),
             M::submenu("Audio Device", devices).icon(Icon::Speakers),
+            M::submenu("Audio Visualization", self.visualization_items()).icon(Icon::Waveform),
             M::Separator,
             act("Volume Up", VolumeUp),
             act("Volume Down", VolumeDown),

@@ -4,7 +4,7 @@
 //! one.
 
 use super::player::PlayerView;
-use crate::engine::visualizer::{self, Analyser, Ring};
+use crate::engine::visualizer::{self, Analyser, Ribbon, Ring};
 use crate::settings::MusicVisualizerStyle;
 use gpui::{Context, RenderImage, Window};
 use std::sync::Arc;
@@ -75,7 +75,8 @@ impl PlayerView {
         // At the size it is shown at, within bounds.
         let area = self.video_bounds.get();
         let scale = window.scale_factor();
-        let ring = self.settings.music_visualizer_style == MusicVisualizerStyle::Ring;
+        let style = self.settings.music_visualizer_style;
+        let ring = style != MusicVisualizerStyle::Bars;
         let (levels, peaks) = music.analyser.levels();
         let moving = playing || levels.iter().chain(peaks).any(|l| *l > 0.);
         let mut pixels = Vec::new();
@@ -83,7 +84,7 @@ impl PlayerView {
             let side = (f32::from(area.size.width.min(area.size.height)) * 0.9 * scale).clamp(128., MAX_RING) as u32;
             // Drawn on a thread of its own (several ms a frame); the last
             // one done is shown, the next asked for.
-            music.ring.ask(levels, side);
+            music.ring.ask(levels, side, style, dt);
             match music.ring.take() {
                 Some((side, done)) => {
                     pixels = done;
@@ -145,33 +146,46 @@ impl PlayerView {
 
 /// The ring drawn on a thread of its own: levels go in, frames come out.
 struct RingWorker {
-    ask: std::sync::mpsc::Sender<(Vec<f32>, u32)>,
+    ask: std::sync::mpsc::Sender<RingAsk>,
     done: std::sync::mpsc::Receiver<(u32, Vec<u8>)>,
     /// A frame is being drawn (no more asked for until it is done).
     busy: bool,
+    /// Seconds since the last frame asked for.
+    waited: f32,
 }
+
+/// A frame asked of the ring's thread: levels, side, style, seconds since the last.
+type RingAsk = (Vec<f32>, u32, MusicVisualizerStyle, f32);
 
 impl RingWorker {
     fn start() -> Self {
-        let (ask, asked) = std::sync::mpsc::channel::<(Vec<f32>, u32)>();
+        let (ask, asked) = std::sync::mpsc::channel::<RingAsk>();
         let (give, done) = std::sync::mpsc::channel();
         let _ = std::thread::Builder::new().name("visualizer".into()).spawn(move || {
-            let mut ring = Ring::default();
+            let (mut ring, mut ribbon) = (Ring::default(), Ribbon::default());
             // Ends when the visualizer is dropped (its sender with it).
-            while let Ok((levels, side)) = asked.recv() {
+            while let Ok((levels, side, style, dt)) = asked.recv() {
                 let mut pixels = Vec::new();
-                ring.draw(&levels, side, &mut pixels);
+                if style == MusicVisualizerStyle::Ribbon {
+                    ribbon.draw(&levels, dt, side, &mut pixels);
+                } else {
+                    ring.draw(&levels, side, &mut pixels);
+                }
                 if give.send((side, pixels)).is_err() {
                     break;
                 }
             }
         });
-        Self { ask, done, busy: false }
+        Self { ask, done, busy: false, waited: 0. }
     }
 
     /// Asks for a frame of these levels, unless one is being drawn.
-    fn ask(&mut self, levels: &[f32], side: u32) {
-        if !self.busy && self.ask.send((levels.to_vec(), side)).is_ok() {
+    fn ask(&mut self, levels: &[f32], side: u32, style: MusicVisualizerStyle, dt: f32) {
+        // The time since the last frame asked for (frames not asked for,
+        // while one was drawn, count too).
+        self.waited += dt;
+        if !self.busy && self.ask.send((levels.to_vec(), side, style, self.waited)).is_ok() {
+            self.waited = 0.;
             self.busy = true;
         }
     }

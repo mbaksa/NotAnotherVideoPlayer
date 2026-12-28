@@ -5089,7 +5089,11 @@ impl PlayerView {
                                 "music-visualizer-style",
                                 {
                                     use crate::settings::MusicVisualizerStyle as M;
-                                    vec![("Ring around the cover".into(), M::Ring), ("Bars under the cover".into(), M::Bars)]
+                                    vec![
+                                        ("Ribbon around the cover".into(), M::Ribbon),
+                                        ("Ring around the cover".into(), M::Ring),
+                                        ("Bars under the cover".into(), M::Bars),
+                                    ]
                                 },
                                 s.music_visualizer_style,
                                 |t, v, _| t.settings.music_visualizer_style = v,

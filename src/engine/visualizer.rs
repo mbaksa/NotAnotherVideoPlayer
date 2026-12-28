@@ -257,6 +257,194 @@ impl Ring {
     }
 }
 
+/// Threads across the ribbon.
+const RIBBON_THREADS: usize = 28;
+/// The ribbon's width (its threads' spread), as a fraction of the side.
+const RIBBON_WIDTH: f32 = 0.05;
+/// How far the sound pushes it out, as a fraction of the side.
+const RIBBON_REACH: f32 = 0.075;
+/// How much a kick swells it (0.3: by 30%), and how fast that settles (1/s).
+const KICK_SWELL: f32 = 0.3;
+const KICK_SETTLE: f32 = 5.;
+
+/// A swarm of dots drawn into the ring on a sudden high sound.
+struct Dots {
+    /// Where around the ring (radians, 0 at the top).
+    angle: f32,
+    /// Seconds since it came.
+    age: f32,
+}
+
+/// The ribbon: a wide, flexible ring of many fine threads, each carrying
+/// the sound's shape a frame later than the one inside it, so a change
+/// runs out across it like a wave through cloth. A kick (a sudden rise in
+/// the bass) swells the whole ring, and a sudden high sound (hi-hats,
+/// cymbals) sends a grid of dots, wrapped as round a ball, drifting in
+/// from it. Draws as [`Ring`] does: RGBA with an empty middle.
+#[derive(Default)]
+pub struct Ribbon {
+    trail: VecDeque<Vec<f32>>,
+    light: Vec<f32>,
+    strand: Vec<f32>,
+    touched: Vec<u32>,
+    /// The bass and the highs, averaged over about a second.
+    bass_mean: f32,
+    high_mean: f32,
+    /// The kick's swell now (0 to 1), and time since the last one.
+    kick: f32,
+    since_kick: f32,
+    since_dots: f32,
+    dots: Vec<Dots>,
+    /// For the dots' places: a simple sequence, the same every run.
+    seed: u32,
+}
+
+impl Ribbon {
+    /// Draws a frame `dt` seconds after the last (see [`Ring::draw`]).
+    pub fn draw(&mut self, levels: &[f32], dt: f32, side: u32, out: &mut Vec<u8>) {
+        let side = side.max(16);
+        let n = (side * side) as usize;
+        let dt = dt.clamp(0., 0.1);
+        self.trail.push_front(ring_profile(levels));
+        self.trail.truncate(RIBBON_THREADS);
+        self.listen(levels, dt);
+        self.light.clear();
+        self.light.resize(n * 3, 0.);
+        self.strand.resize(n, 0.);
+        let s = side as f32;
+        let centre = s / 2.;
+        let swell = 1. + KICK_SWELL * self.kick;
+        let hole = s * RING_HOLE;
+        let width = (s / 500.).max(0.8);
+        let threads = RIBBON_THREADS;
+        for j in (0..threads).rev() {
+            // Thread j: further out, the shape of j frames ago.
+            let profile = &self.trail[j.min(self.trail.len() - 1)];
+            let across = j as f32 / (threads - 1) as f32;
+            let base = hole + s * RIBBON_WIDTH * across;
+            let reach = s * RIBBON_REACH * (1. - 0.35 * across);
+            let rgb: [f32; 3] = std::array::from_fn(|c| {
+                (BARS_FROM[c] as f32 + (BARS_TO[c] as f32 - BARS_FROM[c] as f32) * across) / 255.
+            });
+            // Brightest in the middle of the ribbon, fading to its edges.
+            let strength = 0.25 + 0.55 * (std::f32::consts::PI * (j as f32 + 0.5) / threads as f32).sin();
+            let point = |i: usize| {
+                let angle = i as f32 / RING_POINTS as f32 * std::f32::consts::TAU;
+                let r = (base + reach * profile[i % RING_POINTS]) * swell;
+                (centre + r * angle.sin(), centre - r * angle.cos())
+            };
+            self.touched.clear();
+            for i in 0..RING_POINTS {
+                stroke(&mut self.strand, &mut self.touched, side, point(i), point(i + 1), width);
+            }
+            for &px in &self.touched {
+                let px = px as usize;
+                let cover = std::mem::take(&mut self.strand[px]);
+                for c in 0..3 {
+                    self.light[px * 3 + c] += rgb[c] * cover * strength;
+                }
+            }
+        }
+        self.draw_dots(side, hole * swell);
+        let glow = glow(&self.light, side);
+        out.clear();
+        out.resize(n * 4, 0);
+        for i in 0..n {
+            let c: [f32; 3] = std::array::from_fn(|c| self.light[i * 3 + c] + 1.1 * glow[i * 3 + c]);
+            let a = c[0].max(c[1]).max(c[2]).min(1.);
+            if a <= 1. / 255. {
+                continue;
+            }
+            for ch in 0..3 {
+                out[i * 4 + ch] = ((c[ch] / a).min(1.) * 255.).round() as u8;
+            }
+            out[i * 4 + 3] = (a * 255.).round() as u8;
+        }
+    }
+
+    /// Hears kicks and sudden highs: a level well above its recent mean.
+    fn listen(&mut self, levels: &[f32], dt: f32) {
+        let mean = |part: &[f32]| part.iter().sum::<f32>() / part.len().max(1) as f32;
+        let bands = levels.len();
+        let bass = mean(&levels[..(bands / 10).max(1).min(bands)]);
+        let high = mean(&levels[(bands * 2 / 3).min(bands)..]);
+        let follow = (dt / 1.).min(1.);
+        self.since_kick += dt;
+        self.since_dots += dt;
+        if bass > 0.45 && bass - self.bass_mean > 0.12 && self.since_kick > 0.18 {
+            self.kick = 1.;
+            self.since_kick = 0.;
+        }
+        if high > 0.3 && high - self.high_mean > 0.1 && self.since_dots > 0.35 && self.dots.len() < 4 {
+            self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let angle = (self.seed >> 8) as f32 / (1u32 << 24) as f32 * std::f32::consts::TAU;
+            self.dots.push(Dots { angle, age: 0. });
+            self.since_dots = 0.;
+        }
+        self.bass_mean += (bass - self.bass_mean) * follow;
+        self.high_mean += (high - self.high_mean) * follow;
+        self.kick *= (-KICK_SETTLE * dt).exp();
+        for dots in &mut self.dots {
+            dots.age += dt;
+        }
+        self.dots.retain(|d| d.age < DOTS_LIFE);
+    }
+
+    /// The dots: a grid bent as if round a ball (closer together at its
+    /// edges, deepest in its middle), coming in from inside the ring.
+    fn draw_dots(&mut self, side: u32, inner: f32) {
+        let s = side as f32;
+        let centre = s / 2.;
+        let r = (s / 450.).max(0.9);
+        for dots in &self.dots {
+            let life = dots.age / DOTS_LIFE;
+            let fade = (life * 6.).min(1.) * (1. - life).powf(1.5);
+            for i in 0..DOTS_ACROSS {
+                let u = i as f32 / (DOTS_ACROSS - 1) as f32 * 2. - 1.;
+                // Round a ball: even steps on the ball, closer seen from the front.
+                let (wrap, depth) = ((u * 1.2).sin() / 1.2f32.sin(), (u * 1.2).cos());
+                for k in 0..DOTS_DEEP {
+                    let v = k as f32 / (DOTS_DEEP - 1) as f32;
+                    let angle = dots.angle + wrap * 0.42 * (1. - 0.35 * v);
+                    let into = s * (0.012 + 0.11 * v * depth + 0.06 * life);
+                    let radius = inner - into;
+                    if radius <= 0. {
+                        continue;
+                    }
+                    let (x, y) = (centre + radius * angle.sin(), centre - radius * angle.cos());
+                    let a = fade * depth * (1. - 0.6 * v);
+                    let rgb: [f32; 3] = std::array::from_fn(|c| {
+                        (BARS_FROM[c] as f32 + (BARS_TO[c] as f32 - BARS_FROM[c] as f32) * v) / 255.
+                    });
+                    dot(&mut self.light, side, (x, y), r, rgb, a);
+                }
+            }
+        }
+    }
+}
+
+/// How long a swarm of dots lasts (s), and its grid.
+const DOTS_LIFE: f32 = 1.3;
+const DOTS_ACROSS: usize = 15;
+const DOTS_DEEP: usize = 7;
+
+/// A soft round dot of radius `r`, added as light.
+fn dot(light: &mut [f32], side: u32, (x, y): (f32, f32), r: f32, rgb: [f32; 3], a: f32) {
+    let reach = r + 1.;
+    for py in ((y - reach).floor().max(0.) as u32)..((y + reach).ceil().min(side as f32) as u32) {
+        for px in ((x - reach).floor().max(0.) as u32)..((x + reach).ceil().min(side as f32) as u32) {
+            let d = ((px as f32 + 0.5 - x).powi(2) + (py as f32 + 0.5 - y).powi(2)).sqrt();
+            let c = (reach - d).clamp(0., 1.) * a;
+            if c > 0. {
+                let at = (py * side + px) as usize * 3;
+                for ch in 0..3 {
+                    light[at + ch] += rgb[ch] * c;
+                }
+            }
+        }
+    }
+}
+
 /// The levels laid around the ring: lowest at the top, highest at the
 /// bottom, the same on both sides, smoothed between bands (0 to 1 each).
 fn ring_profile(levels: &[f32]) -> Vec<f32> {
@@ -528,5 +716,41 @@ mod tests {
             ring.draw(&levels, 720, &mut out);
         }
         eprintln!("ring 720: {:.2} ms a frame", start.elapsed().as_secs_f64() * 1000. / 60.);
+    }
+
+    #[test]
+    fn a_kick_swells_the_ribbon_and_settles() {
+        let mut ribbon = Ribbon::default();
+        let mut out = Vec::new();
+        let quiet = vec![0.2; 56];
+        for _ in 0..60 {
+            ribbon.draw(&quiet, 1. / 60., 200, &mut out);
+        }
+        assert!(ribbon.kick < 0.01);
+        let mut kick = quiet.clone();
+        for l in kick.iter_mut().take(6) {
+            *l = 0.9;
+        }
+        ribbon.draw(&kick, 1. / 60., 200, &mut out);
+        assert!(ribbon.kick > 0.9);
+        for _ in 0..60 {
+            ribbon.draw(&quiet, 1. / 60., 200, &mut out);
+        }
+        assert!(ribbon.kick < 0.05);
+        // The middle stays clear.
+        assert!(out[((100 * 200 + 100) * 4 + 3) as usize] < 8);
+    }
+
+    #[test]
+    #[ignore = "timing, run with --release"]
+    fn ribbon_speed() {
+        let mut ribbon = Ribbon::default();
+        let levels: Vec<f32> = (0..56).map(|i| 0.3 + 0.5 * ((i as f32) * 0.7).sin().abs()).collect();
+        let mut out = Vec::new();
+        let start = std::time::Instant::now();
+        for _ in 0..60 {
+            ribbon.draw(&levels, 1. / 60., 720, &mut out);
+        }
+        eprintln!("ribbon 720: {:.2} ms a frame", start.elapsed().as_secs_f64() * 1000. / 60.);
     }
 }
