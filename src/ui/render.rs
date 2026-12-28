@@ -2011,7 +2011,6 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let st = self.player.state();
-        let dur = self.player.duration();
         let vol = self.player.volume();
         let muted = self.player.muted();
         let vol_icon = if muted || vol <= 0.001 {
@@ -2192,6 +2191,7 @@ impl PlayerView {
                     .into_any_element(),
                 BarControl::Time => div()
                     .id("btn-time")
+                    .relative()
                     .flex_none()
                     .w(px(self.time_readout_width(cx)))
                     .h(px(super::bar::BUTTON))
@@ -2204,12 +2204,19 @@ impl PlayerView {
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover))
                     .child(self.time_readout.clone())
+                    .child({
+                        let cell = self.time_bounds.clone();
+                        canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+                    })
                     // A click jumps to a time or frame; a right-click opens the
                     // time's options.
                     .on_click(cx.listener(|this, _, w, cx| this.show_dialog(super::dialogs::Dialog::JumpTo, w, cx)))
                     .on_mouse_down(
                         gpui::MouseButton::Right,
-                        cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| this.open_time_menu(ev.position, cx)),
+                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                            let time = this.time_bounds.get();
+                            this.open_time_menu(time, cx)
+                        }),
                     )
                     .into_any_element(),
                 BarControl::Subtitles => {
@@ -2418,9 +2425,7 @@ impl PlayerView {
             }
         }
 
-        let filmstrip = dur > 0.0
-            && st.media.as_ref().is_some_and(|m| m.seekable)
-            && self.thumbnails.available_visualization(&st, &self.settings, fullscreen) != TimelineVisualization::None;
+        let filmstrip = self.filmstrip_shown(fullscreen);
         let height = super::thumbnails::filmstrip_height(&self.settings, window, cx);
         // In a sequence the handle sets its lanes' height instead.
         let lanes = self.sequence.as_ref().map(|seq| seq.cameras.len().clamp(1, 6) as f32);
@@ -2569,14 +2574,13 @@ impl PlayerView {
         let collection_header = div()
             .id("collection-switch")
             .relative()
-            .h(px(30.))
-            .flex_none()
+            .h_full()
+            .flex_1()
+            .min_w_0()
             .px_2()
             .flex()
             .items_center()
             .gap_1()
-            .border_b_1()
-            .border_color(t.chrome_border)
             .cursor_pointer()
             .hover(|s| s.bg(t.hover))
             .child(
@@ -2732,16 +2736,29 @@ impl PlayerView {
                 t,
                 |this, _, w, cx| this.open_playlist_settings(w, cx),
                 cx,
-            ))
-            // Out into a window of its own, and back.
-            .child(self.icon_button(
-                "pl-window",
-                Icon::Detach,
-                if self.playlist_detached() { "Back into the player window" } else { "Playlist in its own window" },
-                t,
-                |this, _, _, cx| this.toggle_playlist_window(cx),
-                cx,
             ));
+        // The collection's dropdown, and at its right the button that moves
+        // the playlist out into a window of its own, and back.
+        let collection_header = div()
+            .h(px(30.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .pr_1()
+            .border_b_1()
+            .border_color(t.chrome_border)
+            .child(collection_header)
+            .child(
+                self.icon_button(
+                    "pl-window",
+                    Icon::Detach,
+                    if self.playlist_detached() { "Back into the player window" } else { "Playlist in its own window" },
+                    t,
+                    |this, _, _, cx| this.toggle_playlist_window(cx),
+                    cx,
+                )
+                .size(px(26.)),
+            );
 
         let search_row = filter_input.map(|input| {
             div().px_2().py_1().border_b_1().border_color(t.chrome_border).child(input).into_any_element()
@@ -4836,6 +4853,17 @@ impl Render for PlayerView {
 }
 
 impl PlayerView {
+    /// Whether the control bar shows the filmstrip (or another timeline
+    /// visualization) above the seek bar.
+    pub(super) fn filmstrip_shown(&self, fullscreen: bool) -> bool {
+        self.player.duration() > 0.0
+            && self.player.with_state(|st| {
+                st.media.as_ref().is_some_and(|m| m.seekable)
+                    && self.thumbnails.available_visualization(st, &self.settings, fullscreen)
+                        != TimelineVisualization::None
+            })
+    }
+
     /// Everything in the window but the picture (see [`Chrome`]).
     pub fn render_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.age_sub_images();

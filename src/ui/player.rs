@@ -670,6 +670,8 @@ pub struct PlayerView {
     pub outlined_sub_images: HashMap<u64, (Arc<RenderImage>, u32, u32, u32)>,
     pub subs: Vec<SubEvent>,
     pub video_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The control bar's time, for its menu above it.
+    pub(super) time_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) control_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) seek_preview_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) playlist_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -1300,6 +1302,7 @@ impl PlayerView {
             outlined_sub_images: HashMap::new(),
             subs: Vec::new(),
             video_bounds,
+            time_bounds: Default::default(),
             control_bounds: Rc::new(Cell::new(Bounds::default())),
             seek_preview_bounds: Default::default(),
             playlist_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -4342,7 +4345,8 @@ impl PlayerView {
     }
 
     /// The time's options, on a right-click on it.
-    pub(super) fn open_time_menu(&mut self, pos: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn open_time_menu(&mut self, time: gpui::Bounds<Pixels>, cx: &mut Context<Self>) {
+        let pos = gpui::point(time.left(), time.top() - px(4.));
         use super::menu::MenuItem as M;
         let items = vec![
             M::action("Remaining time", |this, _, cx| {
@@ -4373,7 +4377,11 @@ impl PlayerView {
             M::Separator,
             M::action("Jump to…", |this, w, cx| this.show_dialog(super::dialogs::Dialog::JumpTo, w, cx)),
         ];
+        // Above the time, so it doesn't cover what it changes.
         self.open_menu(items, pos, None, cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.above = true;
+        }
     }
 
     pub(super) fn update_time_readout(&mut self, position: Option<f64>, cx: &mut Context<Self>) {
@@ -9204,18 +9212,35 @@ impl PlayerView {
         if f32::from(area.width) < 50.0 || f32::from(area.height) < 50.0 {
             return self.shape_set;
         }
-        let extra = size(
+        let mut extra = size(
             px((f32::from(now.width) - f32::from(area.width)).max(0.0).round()),
             px((f32::from(now.height) - f32::from(area.height)).max(0.0).round()),
         );
+        // A filmstrip whose height follows the window's width: the window's
+        // height is fitted with the filmstrip's height at the new width
+        // (`extra` holds it at its lowest, the ramp adds the rest).
+        let ramp = self
+            .filmstrip_shown(window.is_fullscreen())
+            .then(|| super::thumbnails::filmstrip_ramp(&self.settings, window, cx))
+            .flatten()
+            .map(|r| {
+                let now_h = r.height_at(f32::from(now.width));
+                extra.height = px((f32::from(extra.height) - (now_h - r.min)).max(0.0));
+                gpui::ExtraRamp { from: px(r.from), to: px(r.to), gain: px(r.max - r.min) }
+            });
         // A picture so tall that the window, as high as the screen allows,
         // would be narrower than the bottom bar needs keeps bars beside it.
         let max_h = f32::from(screen_size(window, cx).height) * 0.95;
         let widest = f32::from(extra.width) + (max_h - f32::from(extra.height)) * ratio;
         if widest < super::bar::min_window_width(&self.settings.bar_controls) {
+            if self.shape_set.is_some() {
+                log::debug!(
+                    "window shape: none, the picture at the screen's height ({max_h}) would be narrower ({widest}) than the controls"
+                );
+            }
             return None;
         }
-        Some(gpui::ShapeConstraint { extra, ratio })
+        Some(gpui::ShapeConstraint { extra, ratio, ramp })
     }
 
     pub fn is_fullscreen(&self, window: &Window) -> bool {
@@ -10669,9 +10694,27 @@ mod tests {
     use super::{history_confirmation, history_waiting_notice, parse_volume, percentage_jump, volume_after_step};
 
     #[test]
+    fn shape_constraint_counts_a_filmstrip_that_follows_the_width() {
+        use gpui::{px, size};
+        // Controls 100 px high plus a filmstrip from 20 px (at 640 px wide)
+        // to 60 px (at 1920 px wide).
+        let ramp = gpui::ExtraRamp { from: px(640.), to: px(1920.), gain: px(40.) };
+        let c = gpui::ShapeConstraint { extra: size(px(0.), px(120.)), ratio: 16.0 / 9.0, ramp: Some(ramp) };
+        // At 1280 px wide the filmstrip is 40 px: 100 + 40 + 720.
+        let by_width = c.fit(size(px(1280.), px(500.)), true, None);
+        assert_eq!(by_width, size(px(1280.), px(860.)));
+        // The height leading gives the width back, on and off the ramp.
+        for w in [400.0f32, 1280., 1700., 2400.] {
+            let h = c.fit(size(px(w), px(1.)), true, None).height;
+            let back = c.fit(size(px(1.), h), false, None).width;
+            assert!((f32::from(back) - w).abs() <= 1.0, "{w} → {h:?} → {back:?}");
+        }
+    }
+
+    #[test]
     fn shape_constraint_follows_the_side_dragged() {
         use gpui::{px, size};
-        let c = gpui::ShapeConstraint { extra: size(px(320.), px(137.)), ratio: 4.0 / 3.0 };
+        let c = gpui::ShapeConstraint { extra: size(px(320.), px(137.)), ratio: 4.0 / 3.0, ramp: None };
         let was = size(px(1120.), px(737.));
         // The right edge dragged: the height follows, and keeps following
         // whatever height the compositor proposes next.

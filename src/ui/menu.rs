@@ -172,6 +172,9 @@ pub struct OpenMenu {
     /// Index in the menu bar this menu belongs to.
     pub menubar_index: Option<usize>,
     pub min_width: Pixels,
+    /// `pos` is the menu's bottom left corner: it opens upwards, above
+    /// what it was asked from (the control bar's time).
+    pub above: bool,
     /// Measured on-screen bounds of the open submenu row at each level, so
     /// submenu panels can be anchored next to it (GPUI can't nest `deferred`).
     pub anchors: Rc<RefCell<Vec<Bounds<Pixels>>>>,
@@ -225,6 +228,7 @@ impl PlayerView {
             open_path: vec![],
             menubar_index,
             min_width: px(MENU_W),
+            above: false,
             anchors: Default::default(),
             scrolls: Default::default(),
         });
@@ -518,16 +522,19 @@ impl PlayerView {
             layer = layer.child(anchored().position(menu_pos).snap_to_window_with_margin(px(4.)).child(panel));
             return Some(deferred(layer).with_priority(10).into_any_element());
         }
-        layer = layer.child(anchored().position(menu_pos).snap_to_window_with_margin(px(4.)).child(self.menu_panel(
-            &menu.items,
-            0,
-            &menu.open_path,
-            theme,
-            menu.min_width,
-            (max_h, menu.scroll(0)),
-            &menu.anchors,
-            cx,
-        )));
+        let corner = if menu.above { Corner::BottomLeft } else { Corner::TopLeft };
+        layer = layer.child(anchored().position(menu_pos).anchor(corner).snap_to_window_with_margin(px(4.)).child(
+            self.menu_panel(
+                &menu.items,
+                0,
+                &menu.open_path,
+                theme,
+                menu.min_width,
+                (max_h, menu.scroll(0)),
+                &menu.anchors,
+                cx,
+            ),
+        ));
         // Open submenus, each anchored beside the row that opened it.
         let anchors = menu.anchors.borrow().clone();
         let mut items = &menu.items;

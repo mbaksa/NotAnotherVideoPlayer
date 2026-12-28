@@ -20,7 +20,9 @@
         "0004-shape-constraint.patch",
         "0005-macos-resize-top-left.patch",
         "0006-runtime-shaders.patch",
-        "0007-wayland-resize-throttle.patch"
+        "0007-wayland-resize-throttle.patch",
+        "0008-wayland-display-bounds.patch",
+        "0009-shape-constraint-ramp.patch"
       ],
       "remove": [
         ".cargo_vcs_info.json",
@@ -65,7 +67,7 @@
         "Cargo.toml": "8711892879cb73d6ba47a2280bae5c0e3073af311c0213d564e5ed3286819ee9",
         "Cargo.toml.orig": "ca26b59db62632cd1e0a60cc5f5bb06ef47e366cf583a60329efc971ccd981e4",
         "LICENSE-APACHE": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a",
-        "NAVP-PATCH.md": "7aa7b74c24ac0835b798d0952c1755d477f5e6d22e3cf716656afe02f9e887af",
+        "NAVP-PATCH.md": "20de0055b9d16df70a7f6fe28153f101d858ff43b38ddd88daf54a3600b7c23e",
         "README.md": "e6224bbb69e7d4e562d8ba0db473c9b1698781a28c04b1cb907a3c818b146c00",
         "build.rs": "1db4ef290cb9b95166d8c15cee72209b445850a1877d7788f79de283b3f46266",
         "docs/contexts.md": "2688efb86472685cf2ea1af254c7c4bc70d53dd369c3d30118bf5e356fe86574",
@@ -111,7 +113,7 @@
         "src/keymap/binding.rs": "7306cd42de8bd0dbbf111c7b1c9d30b2a814251ad0f00b7f7cb3bf042925f895",
         "src/keymap/context.rs": "e10111d7c97ab29f5e76b4760c98a8a21b46b3aca8d684eece1c6c48a149edb4",
         "src/path_builder.rs": "07fa0b21e5493cf46ce54976d77ffea3a430ddbbc369c4d4e247a3bc68854e35",
-        "src/platform.rs": "513028d81697089d16a99c54bfd4ffe1f46838805cc3a5c1fdee9d0a315fbd35",
+        "src/platform.rs": "2f124876d222e141999e146ba3152efb53626f7f001a63456d3c8b5616ba9d8d",
         "src/platform/app_menu.rs": "070d9e6b58af32eb29f2504955eb9509a13ac3ad6f7ad3f4cd4ced7ce693687a",
         "src/platform/blade.rs": "d6f51bdfb71cb4b54b143a3e8e183e541b548287782ff0f374f7ef911e695347",
         "src/platform/blade/apple_compat.rs": "ca07e4eaac30fc19b947853bb75264a1ad53e39709644c55b6e96806f34a6f27",
@@ -129,12 +131,12 @@
         "src/platform/linux/platform.rs": "0b9abb8df3aa96110c6e9ffbf63f965fc835bcfdcface87f581380991037b2e9",
         "src/platform/linux/text_system.rs": "a3415cb019a36f6a0ddd70649a34c591e6c79974466715b5a4ac4ac63c8b1585",
         "src/platform/linux/wayland.rs": "c7b2357db045ef94ce893b60315ba31681e8da51e5b58c886e23989f146f17a7",
-        "src/platform/linux/wayland/client.rs": "7d9ee02edb41f6e348f91c5daad1378781e496a84e512e9464d6c40bb48f6882",
+        "src/platform/linux/wayland/client.rs": "31e7621393897e1dc70a9b7bbef1d662b7131740c72bf87a67043ceb7136ecf6",
         "src/platform/linux/wayland/clipboard.rs": "abb2a5145c680d5064491c0039124257c96f84dd11c8c3af2dc5ccf26b01b8d3",
         "src/platform/linux/wayland/cursor.rs": "28622848e29e66cf0403280b20c701846f679f1b73285cdd318544e9cdca063a",
         "src/platform/linux/wayland/display.rs": "46711dbc06b5fac7ef999e86001615c9bba356aedaa42817c304323a571e47bb",
         "src/platform/linux/wayland/serial.rs": "e76802f7771d949e54a912f5f86e7abbf950fde88f1bee698b05e120a0422586",
-        "src/platform/linux/wayland/window.rs": "95996ae541cc7ca047f34464fb803e996d2ef27d81c82f2965ae13c06ff25b76",
+        "src/platform/linux/wayland/window.rs": "941b9c895cfb9cb7bd7c57d6e21d5fe906ef952b691591d760b1d6b0ea6eb7ce",
         "src/platform/linux/x11.rs": "5cab073560b517b961b9ffea154a5a915303fdad11c8f57502e7e30c26fff031",
         "src/platform/linux/x11/client.rs": "1ea168b018e764fff2cc427ee12b8633db5a8ef061ce70d85bf1b9b2d598da2f",
         "src/platform/linux/x11/clipboard.rs": "bf6d02d8075dd24be413e65294dcca36410a6c17b01526c6f62b2cd59336c2ab",
@@ -218,7 +220,9 @@
         "0004-shape-constraint.patch": "7b43601274af6c05455618974f13d0da206de1e7ecb42bb051fdfb24e61ca69e",
         "0005-macos-resize-top-left.patch": "e2f1025f375e8d846cd05f071b9e3f8e0aa7a6001cfcdb74e0ecc43febd0a11d",
         "0006-runtime-shaders.patch": "23af4dafcb3bc0c3d3e8922cdf7959b6bbd9820bacecc6ae517e6f0b640b6ec7",
-        "0007-wayland-resize-throttle.patch": "c465e6f58826ff969eba19405c276e1e85b91480a127ba118c267086e78d8fe2"
+        "0007-wayland-resize-throttle.patch": "c465e6f58826ff969eba19405c276e1e85b91480a127ba118c267086e78d8fe2",
+        "0008-wayland-display-bounds.patch": "a7f5ca60e56a7fe1a83cd786fc218821cbfaf10cb375ac0251b3f7353c7b1819",
+        "0009-shape-constraint-ramp.patch": "4e6acdd242d4a9eee8411c8eaddb1c32cee33997f3381191d74d4842e5c0ba32"
       },
       "file_modes": {
         "Cargo.toml": "0644",

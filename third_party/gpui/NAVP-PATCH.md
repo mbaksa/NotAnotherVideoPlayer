@@ -60,6 +60,24 @@ times a second (or more on faster displays). Now (`platform/linux/wayland/window
   the resize froze (often under a shape constraint, which turns many drag
   steps into the same size).
 
+A `ShapeConstraint` may carry an `ExtraRamp` (patch 0009): room beside the
+shaped area whose height grows linearly with the window's width over a
+stretch (NAVP's filmstrip, lower in narrower windows, makes its control bar
+taller in wider ones). `fit` takes it into account both ways (the height for
+a width, and the width for a height, solved per stretch), so a resize lands
+on the size the filmstrip's new height needs. X11's aspect hints still use
+the extra height at the ramp's start.
+
+On Wayland, a window's display has the output's logical geometry, and stays
+the output the window was on (patch 0008). Upstream took the bounds from
+`wl_output`'s mode divided by an integer scale, so a 1920×1200 output at 1.5
+(scale 2) became a 960×600 display; it now binds xdg-output
+(`zxdg_output_manager_v1`) and uses its logical position and size
+(`Output::logical`), for `displays()` too. And upstream made the display of a
+window the entered output with the highest scale: a window on a large scale-1
+monitor that reached a scale-2 laptop screen took that screen's size. Now it
+is the largest output (by logical area) the window is on.
+
 Besides that, two float literals in `src/taffy.rs` are typed `f32` (a
 future-incompatibility warning that path dependencies show).
 

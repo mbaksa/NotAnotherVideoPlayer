@@ -1288,6 +1288,10 @@ impl PlayerView {
     }
 
     pub(super) fn validate_collection_scrub(&mut self, window: &Window, cx: &App) -> bool {
+        // The playlist's own window keeps it (its pointer, its hover).
+        if self.playlist_elsewhere(window) {
+            return false;
+        }
         if self.collection_panel.scrub.target.is_some()
             && (!self.collection_scrub_allowed(window, cx)
                 || !self.collection_panel.scrub.bounds.contains(&window.mouse_position()))
@@ -1317,24 +1321,36 @@ impl PlayerView {
         let duration = caption.duration.clone().unwrap_or_default();
         let label = format!("Item {} of {}", target.index + 1, target.count);
         let region = self.collection_panel.region_bounds.clone();
+        let items = self.playlist_bounds.clone();
         let top = scrub.bounds.top();
         let video = self.video_bounds.clone();
         let controls = self.control_bounds.clone();
         let reserve_controls = window.is_fullscreen() && self.controls_visible();
+        // In the playlist's window: right of the panel, over the playlist's
+        // items, never over the playlists being scrubbed (smaller where the
+        // items have less room).
+        let detached = self.playlist_detached().then_some(scrub.bounds);
         let t = self.theme;
         Some(
             deferred(
                 canvas(
                     move |area, window, cx| {
-                        let right = region.get().left() - px(6.);
-                        let upper = video.get().top().max(area.top()) + px(4.);
-                        let bottom = if reserve_controls { controls.get().top() } else { video.get().bottom() };
-                        let width = px(246.).min(right - area.left() - px(4.));
-                        let height = px(195.).min(bottom - upper - px(4.));
-                        if width < px(60.) || height < px(78.) {
-                            return None;
-                        }
-                        let y = top.clamp(upper, bottom - height - px(4.));
+                        let (origin, width, height) = if let Some(row) = detached {
+                            let spot = super::side_card::over_items(area, items.get(), row);
+                            let (origin, got) =
+                                super::side_card::place(&[spot], size(px(246.), px(195.)), size(px(60.), px(78.)))?;
+                            (origin, got.width, got.height)
+                        } else {
+                            let right = region.get().left() - px(6.);
+                            let upper = video.get().top().max(area.top()) + px(4.);
+                            let bottom = if reserve_controls { controls.get().top() } else { video.get().bottom() };
+                            let width = px(246.).min(right - area.left() - px(4.));
+                            let height = px(195.).min(bottom - upper - px(4.));
+                            if width < px(60.) || height < px(78.) {
+                                return None;
+                            }
+                            (point(right - width, top.clamp(upper, bottom - height - px(4.))), width, height)
+                        };
                         let mut element = div()
                             .w(width)
                             .h(height)
@@ -1379,7 +1395,7 @@ impl PlayerView {
                             )
                             .into_any_element();
                         element.prepaint_as_root(
-                            point(right - width, y),
+                            origin,
                             size(gpui::AvailableSpace::Definite(width), gpui::AvailableSpace::Definite(height)),
                             window,
                             cx,

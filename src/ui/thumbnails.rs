@@ -1731,20 +1731,39 @@ pub(super) fn filmstrip_height(
     window: &gpui::Window,
     cx: &mut gpui::Context<super::player::PlayerView>,
 ) -> f32 {
-    let max = settings.visualization_height(window.is_fullscreen()) as f32;
-    let min = settings.timeline_filmstrip_min_height.clamp(12, max as u32) as f32;
+    match filmstrip_ramp(settings, window, cx) {
+        Some(r) => r.height_at(f32::from(window.viewport_size().width)),
+        None => settings.visualization_height(window.is_fullscreen()) as f32,
+    }
+}
+
+/// How the filmstrip's height follows the window's width ("Adapt height to
+/// window width"): lowest up to a quarter of the screen's width, highest
+/// from three quarters on, in between in proportion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FilmstripRamp {
+    pub min: f32,
+    pub max: f32,
+    pub from: f32,
+    pub to: f32,
+}
+
+impl FilmstripRamp {
+    pub fn height_at(&self, width: f32) -> f32 {
+        self.min + (self.max - self.min) * ((width - self.from) / (self.to - self.from)).clamp(0.0, 1.0)
+    }
+}
+
+/// The filmstrip's ramp, where its height follows the window's width.
+pub(super) fn filmstrip_ramp(settings: &Settings, window: &gpui::Window, cx: &gpui::App) -> Option<FilmstripRamp> {
     if !settings.timeline_adaptive || window.is_fullscreen() {
-        return max;
+        return None;
     }
-    let Some(display) = window.display(cx).or_else(|| cx.primary_display()) else {
-        return max;
-    };
+    let max = settings.visualization_height(false) as f32;
+    let min = settings.timeline_filmstrip_min_height.clamp(12, max as u32) as f32;
+    let display = window.display(cx).or_else(|| cx.primary_display())?;
     let width = f32::from(display.bounds().size.width);
-    if width <= 0.0 {
-        return max;
-    }
-    let ratio = f32::from(window.viewport_size().width) / width;
-    min + (max - min) * ((ratio - 0.25) / 0.5).clamp(0.0, 1.0)
+    (width > 0.0).then_some(FilmstripRamp { min, max, from: width * 0.25, to: width * 0.75 })
 }
 
 const HOVER_PREVIEW_DETAIL_HEIGHT: f32 = 18.0;

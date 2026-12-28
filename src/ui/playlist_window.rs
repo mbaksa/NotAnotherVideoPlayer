@@ -378,10 +378,11 @@ impl PlayerView {
                     this.finish_playlist_pan(MouseButton::Middle, window, cx);
                 }),
             )
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 if !*hovered {
                     this.playlist_previews.pointer = None;
-                    let had = this.playlist_previews.hover.take().is_some()
+                    let had = this.validate_collection_scrub(window, cx)
+                        | this.playlist_previews.hover.take().is_some()
                         | this.cache_badges.audio_hover.take().is_some()
                         | this.playlist_bitrate.update(None);
                     if had {

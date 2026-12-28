@@ -34,16 +34,26 @@ enum Align {
     Top,
 }
 
-/// Room for the card: it goes against the right side (beside the playlist)
-/// or the left one (the playlist window's edge).
+/// How the card lies horizontally in a spot.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Spot {
+enum Across {
+    /// Against the spot's left side.
+    Left,
+    /// Against its right side (beside the playlist, over the picture).
+    Right,
+    /// Centred on this x (the pointer), kept inside the spot.
+    Centre(Pixels),
+}
+
+/// Room for the card.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Spot {
     left: Pixels,
     right: Pixels,
     top: Pixels,
     bottom: Pixels,
     align: Align,
-    to_right: bool,
+    across: Across,
 }
 
 impl Spot {
@@ -52,7 +62,11 @@ impl Spot {
     }
 
     fn origin(&self, width: Pixels, height: Pixels) -> gpui::Point<Pixels> {
-        let x = if self.to_right { self.right - width } else { self.left };
+        let x = match self.across {
+            Across::Left => self.left,
+            Across::Right => self.right - width,
+            Across::Centre(x) => (x - width / 2.).clamp(self.left, (self.right - width).max(self.left)),
+        };
         let lowest = (self.bottom - height - px(4.)).max(self.top);
         let y = match self.align {
             Align::Row(y) => y.clamp(self.top, lowest),
@@ -63,22 +77,54 @@ impl Spot {
     }
 }
 
-/// The spots in the playlist's window, best first: beside the playlist,
-/// above the row, below it.
-fn playlist_window_spots(area: Bounds<Pixels>, playlist: Bounds<Pixels>, row: Bounds<Pixels>) -> [Spot; 3] {
+/// Above the row and below it, best first, centred on the pointer's `x`
+/// (the line that marks the time in the item), as the control bar's
+/// filmstrip shows its pictures.
+fn around_pointer(area: Bounds<Pixels>, row: Bounds<Pixels>, x: Pixels) -> [Spot; 2] {
     let (left, right) = (area.left() + px(4.), area.right() - px(4.));
+    let across = Across::Centre(x);
     [
-        Spot {
-            left,
-            right: playlist.left() - px(6.),
-            top: area.top() + px(4.),
-            bottom: area.bottom(),
-            align: Align::Row(row.top()),
-            to_right: true,
-        },
-        Spot { left, right, top: area.top() + px(4.), bottom: row.top(), align: Align::Bottom, to_right: false },
-        Spot { left, right, top: row.bottom() + px(4.), bottom: area.bottom(), align: Align::Top, to_right: false },
+        Spot { left, right, top: area.top() + px(4.), bottom: row.top(), align: Align::Bottom, across },
+        Spot { left, right, top: row.bottom() + px(4.), bottom: area.bottom(), align: Align::Top, across },
     ]
+}
+
+/// Over `items` (the playlist beside the collection panel), level with
+/// `row`, from the items' left side.
+pub(super) fn over_items(area: Bounds<Pixels>, items: Bounds<Pixels>, row: Bounds<Pixels>) -> Spot {
+    Spot {
+        left: items.left() + px(6.),
+        right: items.right().min(area.right()) - px(4.),
+        top: area.top() + px(4.),
+        bottom: area.bottom(),
+        align: Align::Row(row.top()),
+        across: Across::Left,
+    }
+}
+
+/// A card of size `want` (at least `min`) in the first spot it fits whole,
+/// else in the one where it is largest: its origin and size.
+pub(super) fn place(
+    spots: &[Spot],
+    want: gpui::Size<Pixels>,
+    min: gpui::Size<Pixels>,
+) -> Option<(gpui::Point<Pixels>, gpui::Size<Pixels>)> {
+    let mut best: Option<(Spot, gpui::Size<Pixels>)> = None;
+    for spot in spots {
+        let (w, h) = spot.available();
+        let got = size(want.width.min(px(w)), want.height.min(px(h)));
+        if got.width < min.width || got.height < min.height {
+            continue;
+        }
+        if got == want {
+            return Some((spot.origin(got.width, got.height), got));
+        }
+        let area = |s: gpui::Size<Pixels>| f32::from(s.width) * f32::from(s.height);
+        if best.is_none_or(|(_, b)| area(b) < area(got)) {
+            best = Some((*spot, got));
+        }
+    }
+    best.map(|(spot, got)| (spot.origin(got.width, got.height), got))
 }
 
 impl PlayerView {
@@ -222,16 +268,17 @@ impl PlayerView {
                         top: video.top().max(area.top()) + px(4.),
                         bottom,
                         align: Align::Row(row_top),
-                        to_right: true,
+                        across: Across::Right,
                     }]
                 })
             }
             Place::PlaylistWindow => {
                 let playlist = self.playlist_bounds.get();
-                let row = self.playlist_row_bounds_at(window.mouse_position()).unwrap_or_else(|| {
+                let pointer = window.mouse_position();
+                let row = self.playlist_row_bounds_at(pointer).unwrap_or_else(|| {
                     Bounds::new(point(playlist.left(), row_top), size(playlist.size.width, px(28.)))
                 });
-                Box::new(move |area| playlist_window_spots(area, playlist, row).to_vec())
+                Box::new(move |area| around_pointer(area, row, pointer.x).to_vec())
             }
         };
         // Prepaint after the normal layout so the limit includes the actual
@@ -389,24 +436,32 @@ mod tests {
     }
 
     #[test]
-    fn playlist_window_tries_beside_then_above_then_below() {
+    fn item_card_follows_the_pointer_above_then_below_the_row() {
         let area = rect(0., 0., 600., 800.);
-        let playlist = rect(300., 0., 300., 800.);
         let row = rect(300., 400., 300., 28.);
-        let [beside, above, below] = playlist_window_spots(area, playlist, row);
-        // Beside: the collection panel's width, level with the row.
-        assert_eq!(beside.available().0, 290.);
-        assert_eq!(beside.origin(px(200.), px(100.)), point(px(94.), px(400.)));
-        // Above: ending over the row, at the window's left edge.
-        assert_eq!(above.origin(px(200.), px(100.)), point(px(4.), px(296.)));
-        // Below: starting under it.
-        assert_eq!(below.origin(px(200.), px(100.)), point(px(4.), px(432.)));
+        let [above, below] = around_pointer(area, row, px(450.));
+        // Centred on the pointer, ending over the row.
+        assert_eq!(above.origin(px(200.), px(100.)), point(px(350.), px(296.)));
+        // Starting under it.
+        assert_eq!(below.origin(px(200.), px(100.)), point(px(350.), px(432.)));
+        // Near the window's edge it stays inside.
+        assert_eq!(around_pointer(area, row, px(590.))[0].origin(px(200.), px(100.)).x, px(396.));
+        // A row at the top: no room above, so below.
+        let top = rect(300., 30., 300., 28.);
+        let spots = around_pointer(area, top, px(450.));
+        let want = size(px(200.), px(100.));
+        assert_eq!(place(&spots, want, size(px(54.), px(16.))), Some((point(px(350.), px(62.)), want)));
     }
 
     #[test]
-    fn a_row_near_the_bottom_keeps_the_card_inside() {
-        let spot =
-            playlist_window_spots(rect(0., 0., 600., 500.), rect(300., 0., 300., 500.), rect(300., 480., 300., 20.))[0];
-        assert_eq!(spot.origin(px(200.), px(100.)).y, px(396.));
+    fn collection_card_goes_over_the_items() {
+        let row = rect(0., 400., 300., 40.);
+        let want = size(px(246.), px(195.));
+        let min = size(px(60.), px(78.));
+        let spot = over_items(rect(0., 0., 700., 800.), rect(300., 0., 400., 800.), row);
+        assert_eq!(place(&[spot], want, min), Some((point(px(306.), px(400.)), want)));
+        // Narrow items: smaller, still over them.
+        let spot = over_items(rect(0., 0., 500., 800.), rect(300., 0., 200., 800.), row);
+        assert_eq!(place(&[spot], want, min), Some((point(px(306.), px(400.)), size(px(190.), want.height))));
     }
 }

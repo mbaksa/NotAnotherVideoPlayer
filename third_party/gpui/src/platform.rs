@@ -458,28 +458,80 @@ pub(crate) struct RequestFrameOptions {
 }
 
 /// NAVP patch: a shape the window keeps while the user resizes it, so that
-/// `(width - extra.width) / (height - extra.height) == ratio`; sizes are the
-/// window's content in logical pixels. A media player uses it to keep its
-/// picture area to the picture's shape, whatever else the window holds.
+/// `(width - extra.width) / (height - extra_height(width)) == ratio`; sizes
+/// are the window's content in logical pixels. A media player uses it to
+/// keep its picture area to the picture's shape, whatever else the window
+/// holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeConstraint {
-    /// What in the window takes room besides the shaped area.
+    /// What in the window takes room besides the shaped area (its height
+    /// at widths up to `ramp`'s start).
     pub extra: Size<Pixels>,
     /// The shaped area's width over its height.
     pub ratio: f32,
+    /// Room beside the shaped area that grows with the window's width:
+    /// a strip whose height follows the width (a filmstrip lower in
+    /// narrower windows).
+    pub ramp: Option<ExtraRamp>,
+}
+
+/// NAVP patch: extra height that grows linearly by `gain` as the window's
+/// width goes from `from` to `to`, and stays put outside that stretch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExtraRamp {
+    /// The window width the growth starts at.
+    pub from: Pixels,
+    /// The window width it ends at.
+    pub to: Pixels,
+    /// How much the extra height grows over that stretch.
+    pub gain: Pixels,
 }
 
 impl ShapeConstraint {
+    /// The room beside the shaped area in height at window width `w`.
+    pub fn extra_height(&self, w: f32) -> f32 {
+        let base = self.extra.height.0;
+        match self.ramp {
+            Some(r) if r.to.0 > r.from.0 => {
+                base + r.gain.0 * ((w - r.from.0) / (r.to.0 - r.from.0)).clamp(0.0, 1.0)
+            }
+            _ => base,
+        }
+    }
+
+    /// The window width at which its height is `h`.
+    fn width_for(&self, h: f32, ratio: f32) -> f32 {
+        let ew = self.extra.width.0;
+        let flat = |extra_h: f32| ew + (h - extra_h).max(1.0) * ratio;
+        let Some(r) = self.ramp.filter(|r| r.to.0 > r.from.0) else {
+            return flat(self.extra.height.0);
+        };
+        // Below the ramp, along it, above it: the extra height only grows
+        // with the width, so one of these holds.
+        let below = flat(self.extra.height.0);
+        if below <= r.from.0 {
+            return below;
+        }
+        let above = flat(self.extra.height.0 + r.gain.0);
+        if above >= r.to.0 {
+            return above;
+        }
+        // h = e + k·(w − from) + (w − ew)/ratio along the ramp.
+        let k = r.gain.0 / (r.to.0 - r.from.0);
+        let base = self.extra.height.0;
+        (h - base + k * r.from.0 + ew / ratio) / (k + 1.0 / ratio)
+    }
+
     /// `size` with the other side made to fit the side that leads, then
     /// grown to `min` where it fell below it.
     pub fn fit(&self, size: Size<Pixels>, width_leads: bool, min: Option<Size<Pixels>>) -> Size<Pixels> {
         let ratio = self.ratio.max(0.01);
         let by_width = |w: f32| Size {
             width: Pixels(w),
-            height: Pixels((self.extra.height.0 + (w - self.extra.width.0).max(1.0) / ratio).round()),
+            height: Pixels((self.extra_height(w) + (w - self.extra.width.0).max(1.0) / ratio).round()),
         };
         let by_height = |h: f32| Size {
-            width: Pixels((self.extra.width.0 + (h - self.extra.height.0).max(1.0) * ratio).round()),
+            width: Pixels(self.width_for(h, ratio).round()),
             height: Pixels(h),
         };
         let mut fitted = if width_leads { by_width(size.width.0) } else { by_height(size.height.0) };

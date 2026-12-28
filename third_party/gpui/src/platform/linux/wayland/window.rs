@@ -238,18 +238,24 @@ impl WaylandWindowState {
 
     pub fn primary_output_scale(&mut self) -> i32 {
         let mut scale = 1;
-        let mut current_output = self.display.take();
-        for (id, output) in self.outputs.iter() {
-            if let Some((_, output_data)) = &current_output {
-                if output.scale > output_data.scale {
-                    current_output = Some((id.clone(), output.clone()));
-                }
-            } else {
-                current_output = Some((id.clone(), output.clone()));
-            }
+        for output in self.outputs.values() {
             scale = scale.max(output.scale);
         }
-        self.display = current_output;
+        // NAVP patch: the window's display is the largest output it is on
+        // (by logical area), not the one with the highest scale: a window
+        // on a large scale-1 monitor that reached a scale-2 laptop screen
+        // below it took that small screen's size.
+        let client = self.client.get_client();
+        let client = client.borrow();
+        let area = |id: &ObjectId, o: &Output| {
+            let b = client.output(id).unwrap_or_else(|| o.clone()).logical_bounds();
+            f32::from(b.size.width) * f32::from(b.size.height)
+        };
+        self.display = self
+            .outputs
+            .iter()
+            .max_by(|(a, x), (b, y)| area(a, x).total_cmp(&area(b, y)))
+            .map(|(id, o)| (id.clone(), o.clone()));
         scale
     }
 
@@ -996,10 +1002,18 @@ impl PlatformWindow for WaylandWindow {
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
         let state = self.borrow();
         state.display.as_ref().map(|(id, display)| {
+            // NAVP patch: in logical pixels (xdg-output), as the compositor
+            // places windows; the mode divided by the window's scale only
+            // where the compositor gives none.
+            let fresh = state.client.get_client().borrow().output(id);
+            let bounds = match fresh.as_ref().unwrap_or(display).logical {
+                Some(logical) => logical.to_pixels(1.0),
+                None => display.bounds.to_pixels(state.scale),
+            };
             Rc::new(WaylandDisplay {
                 id: id.clone(),
                 name: display.name.clone(),
-                bounds: display.bounds.to_pixels(state.scale),
+                bounds,
             }) as Rc<dyn PlatformDisplay>
         })
     }
