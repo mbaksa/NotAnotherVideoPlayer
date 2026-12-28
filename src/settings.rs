@@ -268,6 +268,16 @@ impl TimelineVisualization {
     }
 }
 
+/// How the music visualizer draws the sound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MusicVisualizerStyle {
+    /// Bars under the cover art.
+    Bars,
+    /// A ring of light around the cover art.
+    #[default]
+    Ring,
+}
+
 /// Pictures in a sequence timeline's camera lanes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LaneThumbnails {
@@ -862,6 +872,8 @@ pub struct Settings {
     /// While only sound plays, a picture of it (its spectrum) over the
     /// cover art, rather than an empty screen.
     pub music_visualizer: bool,
+    /// How the music visualizer draws the sound.
+    pub music_visualizer_style: MusicVisualizerStyle,
     pub scroll_action: ScrollAction,
     pub show_playlist: bool,
     /// The playlist (and the collection panel) in a window of its own.
@@ -1156,6 +1168,7 @@ impl Default for Settings {
             fullscreen_glass: false,
             fullscreen_glass_darken: crate::ui::glass::DARKEN,
             music_visualizer: true,
+            music_visualizer_style: MusicVisualizerStyle::Ring,
             scroll_action: ScrollAction::Volume,
             show_playlist: false,
             playlist_in_window: false,

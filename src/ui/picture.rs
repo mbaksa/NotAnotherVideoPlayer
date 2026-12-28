@@ -310,6 +310,32 @@ fn paint_music(window: &mut Window, b: Bounds<Pixels>, music: &super::music::Mus
         });
         window.paint_quad(gpui::fill(b, gpui::black().opacity(0.55)));
     }
+    if music.ring {
+        // The ring in the middle, as large as fits; the cover, round, in its hole.
+        let side = w.min(h) * 0.9;
+        let at = Bounds::new(
+            point(b.origin.x + px((w - side) / 2.), b.origin.y + px((h - side) / 2.)),
+            size(px(side), px(side)),
+        );
+        if let Some((img, (fsize, shape), pad)) = cover {
+            let d = side * crate::engine::visualizer::RING_HOLE * 2. * 0.9;
+            let room = Bounds::new(
+                point(at.origin.x + px((side - d) / 2.), at.origin.y + px((side - d) / 2.)),
+                size(px(d), px(d)),
+            );
+            let r = picture_rect(room, fsize, shape, Aspect::Auto, 1.0, window.scale_factor());
+            let (px_w, px_h) =
+                (f32::from(r.size.width) / fsize.0.max(1) as f32, f32::from(r.size.height) / fsize.1.max(1) as f32);
+            let padded = Bounds::new(
+                point(r.origin.x - px(pad * px_w), r.origin.y - px(pad * px_h)),
+                size(r.size.width + px(2. * pad * px_w), r.size.height + px(2. * pad * px_h)),
+            );
+            let round = Corners::all(padded.size.width.min(padded.size.height) / 2.);
+            let _ = window.paint_image(padded, round, img, 0, false);
+        }
+        let _ = window.paint_image(at, Corners::default(), music.bars.clone(), 0, false);
+        return;
+    }
     let mut bars_top = b.origin.y + px(h * 0.6);
     if let Some((img, (fsize, shape), pad)) = cover {
         let room =

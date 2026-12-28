@@ -4,7 +4,8 @@
 //! one.
 
 use super::player::PlayerView;
-use crate::engine::visualizer::{self, Analyser};
+use crate::engine::visualizer::{self, Analyser, Ring};
+use crate::settings::MusicVisualizerStyle;
 use gpui::{Context, RenderImage, Window};
 use std::sync::Arc;
 use std::time::Instant;
@@ -14,10 +15,13 @@ const BANDS: usize = 56;
 /// The frames' largest size (the GPU stretches them to the screen).
 const MAX_W: f32 = 1280.;
 const MAX_H: f32 = 400.;
+/// The ring's largest side.
+const MAX_RING: f32 = 720.;
 
 /// The visualizer's state while it shows.
 pub(super) struct Music {
     analyser: Analyser,
+    ring: RingWorker,
     last: Instant,
     bars: Option<Arc<RenderImage>>,
     /// The cover art blurred, and the picture it was made from.
@@ -28,6 +32,8 @@ pub(super) struct Music {
 #[derive(Clone)]
 pub struct MusicPaint {
     pub bars: Arc<RenderImage>,
+    /// `bars` is the ring (square, the cover in its middle), not bars.
+    pub ring: bool,
     pub backdrop: Option<Arc<RenderImage>>,
 }
 
@@ -56,6 +62,7 @@ impl PlayerView {
         self.player.listen(true);
         let music = self.music.get_or_insert_with(|| Music {
             analyser: Analyser::new(BANDS),
+            ring: RingWorker::start(),
             last: Instant::now(),
             bars: None,
             backdrop: None,
@@ -68,12 +75,37 @@ impl PlayerView {
         // At the size it is shown at, within bounds.
         let area = self.video_bounds.get();
         let scale = window.scale_factor();
-        let w = (f32::from(area.size.width) * 0.8 * scale).clamp(64., MAX_W) as u32;
-        let h = (f32::from(area.size.height) * 0.32 * scale).clamp(32., MAX_H) as u32;
+        let ring = self.settings.music_visualizer_style == MusicVisualizerStyle::Ring;
         let (levels, peaks) = music.analyser.levels();
         let moving = playing || levels.iter().chain(peaks).any(|l| *l > 0.);
         let mut pixels = Vec::new();
-        visualizer::draw_bars(levels, peaks, w, h, &mut pixels);
+        let (w, h) = if ring {
+            let side = (f32::from(area.size.width.min(area.size.height)) * 0.9 * scale).clamp(128., MAX_RING) as u32;
+            // Drawn on a thread of its own (several ms a frame); the last
+            // one done is shown, the next asked for.
+            music.ring.ask(levels, side);
+            match music.ring.take() {
+                Some((side, done)) => {
+                    pixels = done;
+                    (side, side)
+                }
+                None => {
+                    if moving {
+                        window.request_animation_frame();
+                    }
+                    return music.bars.clone().map(|bars| MusicPaint {
+                        bars,
+                        ring,
+                        backdrop: music.backdrop.as_ref().map(|(b, _)| b.clone()),
+                    });
+                }
+            }
+        } else {
+            let w = (f32::from(area.size.width) * 0.8 * scale).clamp(64., MAX_W) as u32;
+            let h = (f32::from(area.size.height) * 0.32 * scale).clamp(32., MAX_H) as u32;
+            visualizer::draw_bars(levels, peaks, w, h, &mut pixels);
+            (w, h)
+        };
         // Drawn as RGBA; pictures are shown from BGRA.
         for px in pixels.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
@@ -107,6 +139,47 @@ impl PlayerView {
         if moving {
             window.request_animation_frame();
         }
-        Some(MusicPaint { bars, backdrop })
+        Some(MusicPaint { bars, ring, backdrop })
+    }
+}
+
+/// The ring drawn on a thread of its own: levels go in, frames come out.
+struct RingWorker {
+    ask: std::sync::mpsc::Sender<(Vec<f32>, u32)>,
+    done: std::sync::mpsc::Receiver<(u32, Vec<u8>)>,
+    /// A frame is being drawn (no more asked for until it is done).
+    busy: bool,
+}
+
+impl RingWorker {
+    fn start() -> Self {
+        let (ask, asked) = std::sync::mpsc::channel::<(Vec<f32>, u32)>();
+        let (give, done) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().name("visualizer".into()).spawn(move || {
+            let mut ring = Ring::default();
+            // Ends when the visualizer is dropped (its sender with it).
+            while let Ok((levels, side)) = asked.recv() {
+                let mut pixels = Vec::new();
+                ring.draw(&levels, side, &mut pixels);
+                if give.send((side, pixels)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { ask, done, busy: false }
+    }
+
+    /// Asks for a frame of these levels, unless one is being drawn.
+    fn ask(&mut self, levels: &[f32], side: u32) {
+        if !self.busy && self.ask.send((levels.to_vec(), side)).is_ok() {
+            self.busy = true;
+        }
+    }
+
+    /// The frame drawn last, if one is done.
+    fn take(&mut self) -> Option<(u32, Vec<u8>)> {
+        let done = self.done.try_recv().ok()?;
+        self.busy = false;
+        Some(done)
     }
 }

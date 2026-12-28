@@ -5081,6 +5081,22 @@ impl PlayerView {
                         |t, _| t.settings.music_visualizer = !t.settings.music_visualizer,
                         cx,
                     ))
+                    .when(s.music_visualizer, |d| {
+                        d.child(self.row(
+                            "Visualizer style",
+                            None,
+                            self.choice(
+                                "music-visualizer-style",
+                                {
+                                    use crate::settings::MusicVisualizerStyle as M;
+                                    vec![("Ring around the cover".into(), M::Ring), ("Bars under the cover".into(), M::Bars)]
+                                },
+                                s.music_visualizer_style,
+                                |t, v, _| t.settings.music_visualizer_style = v,
+                                cx,
+                            ),
+                        ))
+                    })
                     .child(self.toggle_row(
                         "hideseek",
                         "Hide the seek bar while a timeline shows",
