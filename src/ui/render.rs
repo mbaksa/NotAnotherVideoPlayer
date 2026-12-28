@@ -2500,8 +2500,9 @@ impl PlayerView {
                                             if let Some(seq) = this.sequence.as_mut() {
                                                 seq.tall = false;
                                             }
-                                            this.settings.sequence_lane_height =
-                                                (LANE_MIN + f * (LANE_MAX - LANE_MIN)).round() as u32;
+                                            this.set_sequence_lane_h(
+                                                (LANE_MIN + f * (LANE_MAX - LANE_MIN)).round() as u32
+                                            );
                                         }),
                                         on_release: Some(Rc::new(|this, _, _, _| this.settings.save())),
                                     });

@@ -49,8 +49,9 @@ fn lanes_top(seq: &SequencePlayback) -> f32 {
 pub(super) const LANE_MIN: f32 = 14.;
 pub(super) const LANE_MAX: f32 = 96.;
 /// The lanes take at most this much height (or three lanes, if more); more
-/// of them scroll.
-const LANES_MAX_H: f32 = 216.;
+/// of them scroll. Twice what it was: a multicam sequence's timeline is
+/// worth room.
+const LANES_MAX_H: f32 = 432.;
 /// A lane's height in a sequence being synchronized (`SequencePlayback::tall`):
 /// tall enough for pictures, as the timeline is what there is to see then.
 const SYNC_LANE: f32 = 64.;
@@ -1644,7 +1645,20 @@ impl PlayerView {
             let rows = seq.cameras.len().max(1) as f32;
             return (SYNC_LANES_MAX_H / rows).floor().clamp(TILE_LANE, SYNC_LANE);
         }
-        (self.settings.sequence_lane_height as f32).clamp(LANE_MIN, LANE_MAX)
+        let surveillance = self.sequence.as_ref().is_some_and(|seq| seq.model.wall_clock.is_some());
+        let height =
+            if surveillance { self.settings.surveillance_lane_height } else { self.settings.sequence_lane_height };
+        (height as f32).clamp(LANE_MIN, LANE_MAX)
+    }
+
+    /// Sets the lanes' height the user chose, for the kind of sequence open
+    /// (surveillance cameras keep theirs apart).
+    pub(super) fn set_sequence_lane_h(&mut self, height: u32) {
+        if self.sequence.as_ref().is_some_and(|seq| seq.model.wall_clock.is_some()) {
+            self.settings.surveillance_lane_height = height;
+        } else {
+            self.settings.sequence_lane_height = height;
+        }
     }
 
     /// The height the lanes take on screen (at most [`LANES_MAX_H`], and
