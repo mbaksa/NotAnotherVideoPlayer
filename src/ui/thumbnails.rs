@@ -442,7 +442,7 @@ pub(super) struct StripCount {
 type SharedStripCount = Rc<RefCell<StripCount>>;
 
 /// A place's width over its picture's, within which the number stays.
-const KEEP_PLACES: std::ops::RangeInclusive<f32> = 0.8..=1.25;
+const KEEP_PLACES: std::ops::RangeInclusive<f32> = 0.9..=1.11;
 /// The old places fading out over the new ones.
 const STRIP_FADE: std::time::Duration = std::time::Duration::from_millis(180);
 
@@ -2354,9 +2354,9 @@ mod tests {
         assert_eq!(strip.places(16.0 / 9.0), Some(11));
         assert!(strip.fading().is_none());
         // A little narrower or wider: the same 11, stretched.
-        strip.measure(900.0, 50.0);
+        strip.measure(960.0, 50.0);
         assert_eq!(strip.places(16.0 / 9.0), Some(11));
-        strip.measure(1150.0, 52.0);
+        strip.measure(1080.0, 52.0);
         assert_eq!(strip.places(16.0 / 9.0), Some(11));
         assert!(strip.fading().is_none());
         // Much narrower: fewer places, the old ones fading out.

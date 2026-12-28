@@ -263,12 +263,13 @@ impl TimelineBitrate {
                             rect(i as f32 * column_width, 0., column_width, height, rgb(gray * 0x010101).into());
                         }
                         if let (Some(audio), Some(peak)) = (&audio, audio_peak) {
-                            let count = ((width / 5.0) as usize).clamp(1, audio.columns.len());
-                            let pitch = width / count as f32;
-                            let dash = 3.0_f32.min(pitch * 0.7);
-                            for (i, rate) in column_peaks(&audio.columns, count).enumerate() {
+                            let per_column = width / audio.columns.len().max(1) as f32;
+                            for range in super::barcode::stable_bars(audio.columns.len(), width, 5.0) {
+                                let rate = audio.columns[range.clone()].iter().copied().fold(0.0, f64::max);
+                                let pitch = range.len() as f32 * per_column;
+                                let dash = 3.0_f32.min(pitch * 0.7);
                                 if rate > 0.0 {
-                                    let x = i as f32 * pitch + (pitch - dash) / 2.;
+                                    let x = range.start as f32 * per_column + (pitch - dash) / 2.;
                                     let y = (height - 3.).max(0.) * (1. - (rate / peak) as f32);
                                     rect(x - 0.5, y, dash + 1., 3., rgb(0x19151e).into());
                                     rect(x, y + 0.5, dash, 2., theme.accent_end);
@@ -317,14 +318,6 @@ impl TimelineBitrate {
 
 fn stream_peak(columns: &[f64]) -> f64 {
     columns.iter().copied().fold(0.0_f64, f64::max).max(1.0)
-}
-
-fn column_peaks(columns: &[f64], count: usize) -> impl Iterator<Item = f64> + '_ {
-    (0..count).map(move |i| {
-        let start = i * columns.len() / count;
-        let end = (i + 1) * columns.len() / count;
-        columns[start..end].iter().copied().fold(0.0, f64::max)
-    })
 }
 
 fn pixel_peaks(bins: &[PlaybackBin], duration: f64, count: usize) -> impl Iterator<Item = f64> + '_ {
@@ -478,10 +471,6 @@ mod tests {
 
     #[test]
     fn timeline_bitrate_bars_keep_peak_rates_and_empty_buckets() {
-        let columns = [1.0, 7.0, 0.0, 0.0, 2.0, 1.0, 9.0];
-        assert_eq!(column_peaks(&columns, 3).collect::<Vec<_>>(), [7.0, 0.0, 9.0]);
-        assert_eq!(column_peaks(&columns, 1).collect::<Vec<_>>(), [9.0]);
-
         let bins = [(0.0, 1.0, 2.0), (1.0, 2.0, 7.0), (3.0, 4.0, 4.0)];
         assert_eq!(pixel_peaks(&bins, 4.0, 4).collect::<Vec<_>>(), [2.0, 7.0, 0.0, 4.0]);
         assert_eq!(pixel_peaks(&bins, 4.0, 2).collect::<Vec<_>>(), [7.0, 4.0]);

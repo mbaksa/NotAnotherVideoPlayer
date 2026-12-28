@@ -251,17 +251,27 @@ pub(super) fn display_raster(image: &RgbaImage, width: u32, height: u32) -> Rgba
 }
 
 // Keep the peak and its color together when several cache columns share a bar.
-fn bar_samples(image: &RgbaImage, count: u32) -> impl Iterator<Item = Option<(u8, Rgba<u8>)>> + '_ {
-    let columns = image.width();
-    (0..count).map(move |index| {
-        let start = index * columns / count;
-        let end = (index + 1) * columns / count;
-        (start..end)
-            .map(|column| *image.get_pixel(column, 0))
-            .filter(|pixel| pixel[3] != 0)
-            .map(|pixel| (luma(&pixel), pixel))
-            .max_by_key(|(level, _)| *level)
-    })
+/// The bars of a one-row visualization: its `columns` of data grouped by a
+/// power of two, the smallest giving bars at least `min_pitch` wide across
+/// `width`. Each bar keeps its stretch of the data while the width changes
+/// (bars only grow or shrink), and where the grouping has to change, pairs
+/// of bars become one, rather than every bar taking another stretch at each
+/// few pixels. The ranges of columns, one per bar.
+pub(super) fn stable_bars(columns: usize, width: f32, min_pitch: f32) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let mut span = 1usize;
+    while span < columns && columns as f32 / span as f32 * min_pitch > width {
+        span *= 2;
+    }
+    (0..columns.div_ceil(span)).map(move |i| i * span..((i + 1) * span).min(columns))
+}
+
+/// The brightest sample of `columns`, if any is set.
+fn bar_sample(image: &RgbaImage, columns: std::ops::Range<usize>) -> Option<(u8, Rgba<u8>)> {
+    columns
+        .map(|column| *image.get_pixel(column as u32, 0))
+        .filter(|pixel| pixel[3] != 0)
+        .map(|pixel| (luma(&pixel), pixel))
+        .max_by_key(|(level, _)| *level)
 }
 
 pub(super) fn bar_graph(barcode: Arc<Barcode>, height: f32, keep_color: bool, theme: Theme) -> AnyElement {
@@ -274,20 +284,24 @@ pub(super) fn bar_graph(barcode: Arc<Barcode>, height: f32, keep_color: bool, th
             if width <= 0.0 || height <= 0.0 || image.width() == 0 {
                 return;
             }
-            let count = ((width / 5.0) as u32).clamp(1, image.width());
-            let pitch = width / count as f32;
-            let bar_width = (pitch - 1.).max(pitch * 0.5);
-            let samples: Vec<_> = bar_samples(image, count).collect();
-            let peak = samples.iter().flatten().map(|(level, _)| *level).max().unwrap_or(0).max(1);
+            let columns = image.width() as usize;
+            let per_column = width / columns as f32;
+            let samples: Vec<_> =
+                stable_bars(columns, width, 5.0).map(|range| (range.clone(), bar_sample(image, range))).collect();
+            let peak =
+                samples.iter().filter_map(|(_, s)| s.as_ref()).map(|(level, _)| *level).max().unwrap_or(0).max(1);
             window.paint_quad(fill(bounds, theme.surface));
-            for (index, sample) in samples.into_iter().enumerate() {
+            for (range, sample) in samples {
                 let Some((level, Rgba([blue, green, red, _]))) = sample else { continue };
                 if level == 0 {
                     continue;
                 }
+                // Where its stretch of the data lies, so it stays with it.
+                let pitch = range.len() as f32 * per_column;
+                let bar_width = (pitch - 1.).max(pitch * 0.5);
                 let bar_height = (height * f32::from(level) / f32::from(peak)).max(1.0).min(height);
                 let origin = point(
-                    bounds.left() + px(index as f32 * pitch + (pitch - bar_width) / 2.),
+                    bounds.left() + px(range.start as f32 * per_column + (pitch - bar_width) / 2.),
                     bounds.bottom() - px(bar_height),
                 );
                 let color = if keep_color {
@@ -456,8 +470,25 @@ mod tests {
         let transparent = Rgba([255, 255, 255, 0]);
         let pixels = [blue, red, transparent, transparent, gray(180), gray(50), gray(250)];
         let image = RgbaImage::from_fn(pixels.len() as u32, 1, |x, _| pixels[x as usize]);
-        assert_eq!(bar_samples(&image, 3).collect::<Vec<_>>(), [Some((54, red)), None, Some((250, gray(250)))],);
-        assert_eq!(bar_samples(&image, 7).next(), Some(Some((18, blue))));
+        assert_eq!(bar_sample(&image, 0..2), Some((54, red)));
+        assert_eq!(bar_sample(&image, 2..4), None);
+        assert_eq!(bar_sample(&image, 4..7), Some((250, gray(250))));
+        assert_eq!(bar_sample(&image, 0..1), Some((18, blue)));
+    }
+
+    #[test]
+    fn bars_keep_their_stretch_of_the_data_as_the_width_changes() {
+        let bars = |width| stable_bars(1000, width, 5.0).collect::<Vec<_>>();
+        // 1000 columns at 5 px a bar need 5000 px; at 3000 px, pairs.
+        assert_eq!(bars(3000.0).len(), 500);
+        assert_eq!(bars(3000.0)[1], 2..4);
+        // Anywhere from 2500 to 4999 px: the same pairs, only wider or narrower.
+        assert_eq!(bars(2500.0), bars(4999.0));
+        // Narrower: fours, each two of the pairs before.
+        assert_eq!(bars(2499.0)[1], 4..8);
+        assert_eq!(bars(10.0), [0..512, 512..1000]);
+        assert_eq!(stable_bars(7, 1000.0, 5.0).collect::<Vec<_>>().len(), 7);
+        assert_eq!(stable_bars(7, 20.0, 5.0).collect::<Vec<_>>(), [0..2, 2..4, 4..6, 6..7]);
     }
 
     #[test]
