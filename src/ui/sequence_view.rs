@@ -390,9 +390,8 @@ pub(super) struct SequencePlayback {
     fixed_markers: Vec<crate::sequence::Marker>,
     /// The rough cut (`program.rs`).
     pub program: super::program::Program,
-    /// Clips moving to where a synchronization placed them: where they were
-    /// drawn before, and when the move starts (`LiveSync`).
-    slides: std::collections::HashMap<PathBuf, (f64, Instant)>,
+    /// Clips moving to where a synchronization placed them (`LiveSync`).
+    slides: std::collections::HashMap<PathBuf, Slide>,
     /// Plays the sound when it doesn't come from the camera on screen.
     audio_player: Option<Player>,
     video: Lane,
@@ -704,11 +703,29 @@ fn marker_meaning(color: &str) -> &'static str {
     }
 }
 
+/// A clip moving to where a synchronization placed it: where it was drawn
+/// before (its start, and its row if it changes), and when the move starts.
+struct Slide {
+    from: f64,
+    from_row: Option<usize>,
+    begin: Instant,
+}
+
+/// The row (camera) each clip of `model` is drawn in.
+fn clip_rows(model: &Sequence, cameras: &[Camera]) -> std::collections::HashMap<PathBuf, usize> {
+    cameras
+        .iter()
+        .enumerate()
+        .filter_map(|(row, camera)| Some((row, SequencePlayback::camera_track(camera)?)))
+        .flat_map(|(row, track)| model.tracks[track].clips.iter().map(move |clip| (clip.path.clone(), row)))
+        .collect()
+}
+
 /// What `paint_lanes` draws beyond the clips where they are: clips sliding
-/// (where from, how far, eased), and while a synchronization analyses the
-/// recordings' sound, how far each is.
+/// (from where, row too, and how far, eased), and while a synchronization
+/// analyses the recordings' sound, how far each is.
 struct LaneLook {
-    slides: std::collections::HashMap<PathBuf, (f64, f32)>,
+    slides: std::collections::HashMap<PathBuf, (f64, Option<usize>, f32)>,
     analysed: Option<std::collections::HashMap<PathBuf, f32>>,
 }
 
@@ -906,6 +923,7 @@ impl PlayerView {
         let Some(seq) = self.sequence.as_ref().filter(|seq| seq.source.as_deref() == Some(path)) else { return };
         let before: std::collections::HashMap<PathBuf, f64> =
             seq.model.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.path.clone(), c.start))).collect();
+        let rows_before = clip_rows(&seq.model, &seq.cameras);
         let position = self.sequence_position().unwrap_or(0.0);
         let paused = self.sequence_paused();
         if !self.open_sequence(path, paused, cx) {
@@ -913,17 +931,20 @@ impl PlayerView {
         }
         let Some(seq) = self.sequence.as_mut() else { return };
         let now = Instant::now();
-        let moved: Vec<&PathBuf> = order
+        let rows_now = clip_rows(&seq.model, &seq.cameras);
+        let moved: Vec<(&PathBuf, Option<usize>)> = order
             .iter()
             .chain(before.keys().filter(|p| !order.contains(p)))
-            .filter(|p| {
-                let to = seq.model.tracks.iter().flat_map(|t| &t.clips).find(|c| &c.path == *p).map(|c| c.start);
-                to.zip(before.get(*p)).is_some_and(|(to, from)| (to - from).abs() > 1e-3)
+            .filter_map(|p| {
+                let to = seq.model.tracks.iter().flat_map(|t| &t.clips).find(|c| &c.path == p)?.start;
+                let from = *before.get(p)?;
+                let row = rows_before.get(p).copied().filter(|row| rows_now.get(p) != Some(row));
+                ((to - from).abs() > 1e-3 || row.is_some()).then_some((p, row))
             })
             .collect();
         let step = if moved.len() > 1 { STAGGER.min(LONGEST / moved.len() as u32) } else { STAGGER };
-        for (i, p) in moved.into_iter().enumerate() {
-            seq.slides.insert(p.clone(), (before[p], now + step * i as u32));
+        for (i, (p, from_row)) in moved.into_iter().enumerate() {
+            seq.slides.insert(p.clone(), Slide { from: before[p], from_row, begin: now + step * i as u32 });
         }
         // The view shows the whole timeline: the clips may go anywhere in it.
         seq.view = seq.fit_all();
@@ -940,7 +961,7 @@ impl PlayerView {
                 let sliding = this.update(cx, |view, cx| {
                     let Some(seq) = view.sequence.as_mut() else { return false };
                     let now = Instant::now();
-                    seq.slides.retain(|_, (_, begin)| now < *begin + SLIDE);
+                    seq.slides.retain(|_, slide| now < slide.begin + SLIDE);
                     cx.notify();
                     !seq.slides.is_empty()
                 });
@@ -954,16 +975,18 @@ impl PlayerView {
 
     /// Where each sliding clip is drawn now: where it was, and how far (0 to
     /// 1, eased) it has gone towards where it is.
-    fn sequence_slide_positions(seq: &SequencePlayback) -> std::collections::HashMap<PathBuf, (f64, f32)> {
+    fn sequence_slide_positions(
+        seq: &SequencePlayback,
+    ) -> std::collections::HashMap<PathBuf, (f64, Option<usize>, f32)> {
         let now = Instant::now();
         seq.slides
             .iter()
-            .map(|(path, (from, begin))| {
-                let t = now.saturating_duration_since(*begin).as_secs_f32() / SLIDE.as_secs_f32();
+            .map(|(path, slide)| {
+                let t = now.saturating_duration_since(slide.begin).as_secs_f32() / SLIDE.as_secs_f32();
                 let t = t.clamp(0.0, 1.0);
                 // Ease in and out.
                 let eased = t * t * (3.0 - 2.0 * t);
-                (path.clone(), (*from, eased))
+                (path.clone(), (slide.from, slide.from_row, eased))
             })
             .collect()
     }
@@ -3453,22 +3476,26 @@ fn paint_lanes(
             rect(x, y0, w, y1 - y0, color);
         }
     };
-    for (row, camera) in cameras.iter().enumerate() {
-        let y = rows_top + row as f32 * lane - scroll;
-        if y >= rows_bottom || y + lane <= rows_top {
-            continue;
-        }
-        if row == active {
+    let row_y = |row: usize| rows_top + row as f32 * lane - scroll;
+    for (row, _) in cameras.iter().enumerate().filter(|(row, _)| *row == active) {
+        let y = row_y(row);
+        if y < rows_bottom && y + lane > rows_top {
             row_rect(0., y, width, lane, t.accent_soft.opacity(0.35));
         }
+    }
+    for (row, camera) in cameras.iter().enumerate() {
         let Some(track) = SequencePlayback::camera_track(camera) else { continue };
         let video = camera.video.is_some();
         let default = if video { 0x4a6fa5 } else { 0x4f8a5b };
         for clip in &model.tracks[track].clips {
-            // Sliding to where a synchronization placed it.
-            let start =
-                look.slides.get(&clip.path).map_or(clip.start, |(from, e)| from + (clip.start - from) * *e as f64);
-            if start > b || start + clip.duration < a {
+            // Sliding to where a synchronization placed it, from another row too.
+            let slide = look.slides.get(&clip.path);
+            let start = slide.map_or(clip.start, |(from, _, e)| from + (clip.start - from) * *e as f64);
+            let y = match slide {
+                Some((_, Some(from_row), e)) => row_y(*from_row) + (row_y(row) - row_y(*from_row)) * e,
+                _ => row_y(row),
+            };
+            if start > b || start + clip.duration < a || y >= rows_bottom || y + lane <= rows_top {
                 continue;
             }
             let x = x_of(start);
