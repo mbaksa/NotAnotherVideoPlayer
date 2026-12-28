@@ -492,6 +492,7 @@ impl PlayerView {
                     let f = frac_in(bounds.get(), ev.position, vertical);
                     on_change(this, f, window, cx);
                     this.drag = Some(Drag {
+                        shield: None,
                         bounds: bounds.clone(),
                         vertical,
                         on_change: on_change.clone(),
@@ -2023,6 +2024,7 @@ impl PlayerView {
                         let on_change: SliderFn = Rc::new(|this, f, _, cx| this.scrub_move(f, cx));
                         let on_release: SliderFn = Rc::new(|this, f, _, cx| this.scrub_end(f, cx));
                         this.drag = Some(Drag {
+                            shield: None,
                             bounds: b3.clone(),
                             vertical: false,
                             on_change,
@@ -2514,6 +2516,7 @@ impl PlayerView {
                                     this.timeline_edge_drag = true;
                                     this.seek_hover = None;
                                     this.drag = Some(Drag {
+                                        shield: Some(gpui::CursorStyle::ResizeUpDown),
                                         bounds,
                                         vertical: true,
                                         last: (lane - LANE_MIN) / (LANE_MAX - LANE_MIN),
@@ -2536,6 +2539,7 @@ impl PlayerView {
                                 this.timeline_edge_drag = true;
                                 this.seek_hover = None;
                                 this.drag = Some(Drag {
+                                    shield: Some(gpui::CursorStyle::ResizeUpDown),
                                     bounds,
                                     vertical: true,
                                     last: (start - 12.) / 84.,
@@ -3696,6 +3700,7 @@ impl PlayerView {
                                 let start_x = f32::from(ev.position.x);
                                 let bounds = Rc::new(Cell::new(Bounds::new(point(px(0.), px(0.)), viewport)));
                                 this.drag = Some(Drag {
+                                    shield: Some(gpui::CursorStyle::ResizeLeftRight),
                                     bounds,
                                     vertical: false,
                                     last: 0.,
@@ -3706,6 +3711,48 @@ impl PlayerView {
                                     }),
                                     on_release: Some(Rc::new(|this, _, _, _| this.settings.save())),
                                 });
+                                cx.notify();
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
+            // In its own window beside the collection panel, the edge between
+            // them sizes that panel; the playlist takes the rest.
+            .when(fill.is_some() && self.collection_panel.open, |d| {
+                let collection = super::collection_panel::detached_width(
+                    f32::from(viewport.width),
+                    self.settings.collection_panel_width,
+                );
+                d.border_l_1().child(
+                    div()
+                        .id("playlist-collection-resize")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(5.))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                let start_x = f32::from(ev.position.x);
+                                let bounds = Rc::new(Cell::new(Bounds::new(point(px(0.), px(0.)), viewport)));
+                                this.drag = Some(Drag {
+                                    shield: Some(gpui::CursorStyle::ResizeLeftRight),
+                                    bounds,
+                                    vertical: false,
+                                    last: 0.,
+                                    on_change: Rc::new(move |this, fraction, _, _| {
+                                        let x = fraction * f32::from(viewport.width);
+                                        this.settings.collection_panel_width = super::collection_panel::detached_width(
+                                            f32::from(viewport.width),
+                                            collection + x - start_x,
+                                        );
+                                    }),
+                                    on_release: Some(Rc::new(|this, _, _, _| this.settings.save())),
+                                });
+                                cx.notify();
                                 cx.stop_propagation();
                             }),
                         ),
@@ -4885,6 +4932,7 @@ impl Render for PlayerView {
             // every frame: menus asked for here show here, not in the
             // playlist's window that last had a click.
             .child(self.input_tracker(cx))
+            .children(self.drag_shield(window, cx))
     }
 }
 

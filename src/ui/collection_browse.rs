@@ -831,6 +831,7 @@ impl PlayerView {
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             let start_x = f32::from(ev.position.x);
                             this.drag = Some(Drag {
+                                shield: Some(gpui::CursorStyle::ResizeLeftRight),
                                 bounds: Rc::new(Cell::new(Bounds::new(point(px(0.), px(0.)), viewport))),
                                 vertical: false,
                                 last: 0.,
@@ -840,6 +841,7 @@ impl PlayerView {
                                 }),
                                 on_release: Some(Rc::new(|this, _, _, _| this.settings.save())),
                             });
+                            cx.notify();
                             cx.stop_propagation();
                         }),
                     ),

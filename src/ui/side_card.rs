@@ -80,8 +80,10 @@ impl Spot {
 /// Above the row and below it, best first, centred on the pointer's `x`
 /// (the line that marks the time in the item), as the control bar's
 /// filmstrip shows its pictures.
-fn around_pointer(area: Bounds<Pixels>, row: Bounds<Pixels>, x: Pixels) -> [Spot; 2] {
-    let (left, right) = (area.left() + px(4.), area.right() - px(4.));
+/// Across, it stays within `span` (the row's part that scrubs, between its
+/// buttons).
+fn around_pointer(area: Bounds<Pixels>, row: Bounds<Pixels>, span: Bounds<Pixels>, x: Pixels) -> [Spot; 2] {
+    let (left, right) = ((area.left() + px(4.)).max(span.left()), (area.right() - px(4.)).min(span.right()));
     let across = Across::Centre(x);
     [
         Spot { left, right, top: area.top() + px(4.), bottom: row.top(), align: Align::Bottom, across },
@@ -278,7 +280,15 @@ impl PlayerView {
                 let row = self.playlist_row_bounds_at(pointer).unwrap_or_else(|| {
                     Bounds::new(point(playlist.left(), row_top), size(playlist.size.width, px(28.)))
                 });
-                Box::new(move |area| around_pointer(area, row, pointer.x).to_vec())
+                // The part of the row that scrubs, between its buttons.
+                let span = self
+                    .playlist_scrub_bounds
+                    .borrow()
+                    .iter()
+                    .map(|(_, b)| *b)
+                    .find(|b| b.top() <= pointer.y && pointer.y < b.bottom())
+                    .unwrap_or(row);
+                Box::new(move |area| around_pointer(area, row, span, pointer.x).to_vec())
             }
         };
         // Prepaint after the normal layout so the limit includes the actual
@@ -439,16 +449,20 @@ mod tests {
     fn item_card_follows_the_pointer_above_then_below_the_row() {
         let area = rect(0., 0., 600., 800.);
         let row = rect(300., 400., 300., 28.);
-        let [above, below] = around_pointer(area, row, px(450.));
+        let [above, below] = around_pointer(area, row, area, px(450.));
         // Centred on the pointer, ending over the row.
         assert_eq!(above.origin(px(200.), px(100.)), point(px(350.), px(296.)));
         // Starting under it.
         assert_eq!(below.origin(px(200.), px(100.)), point(px(350.), px(432.)));
         // Near the window's edge it stays inside.
-        assert_eq!(around_pointer(area, row, px(590.))[0].origin(px(200.), px(100.)).x, px(396.));
+        assert_eq!(around_pointer(area, row, area, px(590.))[0].origin(px(200.), px(100.)).x, px(396.));
+        // Never past the part of the row that scrubs (between its buttons).
+        let span = rect(340., 400., 220., 28.);
+        let [above, _] = around_pointer(area, row, span, px(550.));
+        assert_eq!(above.origin(px(200.), px(100.)).x, px(360.));
         // A row at the top: no room above, so below.
         let top = rect(300., 30., 300., 28.);
-        let spots = around_pointer(area, top, px(450.));
+        let spots = around_pointer(area, top, area, px(450.));
         let want = size(px(200.), px(100.));
         assert_eq!(place(&spots, want, size(px(54.), px(16.))), Some((point(px(350.), px(62.)), want)));
     }

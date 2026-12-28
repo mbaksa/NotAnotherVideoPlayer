@@ -418,7 +418,44 @@ impl PlayerView {
                 root = root.child(preview);
             }
         }
+        if let Some(shield) = self.drag_shield(window, cx) {
+            root = root.child(shield);
+        }
         root.into_any_element()
+    }
+
+    /// While a panel's or bar's edge is dragged (`Drag::shield`), a layer
+    /// over the whole window that takes the pointer: its cursor holds, and
+    /// nothing under it hovers or sets its own until the button is let go.
+    pub(super) fn drag_shield(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let cursor = self.drag.as_ref()?.shield?;
+        // Only in the window the drag started in.
+        let here = window.window_handle();
+        if self.windows.input.is_some_and(|w| w.window_id() != here.window_id()) {
+            return None;
+        }
+        Some(
+            div()
+                .id("drag-shield")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .cursor(cursor)
+                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                    this.handle_drag_move(ev, window, cx);
+                    cx.stop_propagation();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.end_drag(window, cx);
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Notes which window each click and key goes to (see [`Windows`]).

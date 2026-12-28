@@ -431,6 +431,12 @@ fn visible_indices(headers: &[PlaylistSummary], filter: &str) -> Vec<usize> {
         .collect()
 }
 
+/// The collection panel's width beside a playlist in its own window
+/// `viewport` wide: the playlist takes the rest, at least 120 pixels.
+pub(super) fn detached_width(viewport: f32, collection: f32) -> f32 {
+    collection.clamp(120., (viewport - 120.).max(120.))
+}
+
 // Keep at least 120 logical pixels for video and for each visible list.
 // A narrow viewport automatically falls back to the single-panel layout.
 fn panel_width(viewport: f32, playlist: f32, collection: f32, replace: bool) -> (f32, f32) {
@@ -447,6 +453,9 @@ fn panel_width(viewport: f32, playlist: f32, collection: f32, replace: bool) -> 
 impl PlayerView {
     /// The collection panel's width in a window `viewport` wide.
     pub(super) fn collection_panel_width_in(&self, viewport: f32) -> f32 {
+        if self.playlist_detached() {
+            return detached_width(viewport, self.settings.collection_panel_width);
+        }
         panel_width(viewport, self.settings.playlist_width, self.settings.collection_panel_width, false).0
     }
 
@@ -1615,12 +1624,20 @@ impl PlayerView {
         let t = self.theme;
         let viewport = window.viewport_size();
         let replace_media = self.collection_panel.replace_media;
-        let (width, max_width) = panel_width(
-            f32::from(viewport.width),
-            self.settings.playlist_width,
-            self.settings.collection_panel_width,
-            replace_media,
-        );
+        let detached = self.playlist_detached();
+        let (width, max_width) = if detached {
+            // Beside the playlist in its own window: the edge between them
+            // (the playlist's) sizes it.
+            let w = f32::from(viewport.width);
+            (detached_width(w, self.settings.collection_panel_width), (w - 120.).max(120.))
+        } else {
+            panel_width(
+                f32::from(viewport.width),
+                self.settings.playlist_width,
+                self.settings.collection_panel_width,
+                replace_media,
+            )
+        };
         let headers = self.playlist_library.playlist_summary_headers(false);
         if self.collection_panel.headers != headers {
             self.collection_panel.clear_scrub();
@@ -2152,38 +2169,42 @@ impl PlayerView {
                         format!("{count} playlist{}{hidden} · {activation}", if count == 1 { "" } else { "s" })
                     }),
             )
-            .child(
-                div()
-                    .id("collection-panel-resize")
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(5.))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            let start_x = f32::from(ev.position.x);
-                            this.drag = Some(Drag {
-                                bounds: Rc::new(Cell::new(Bounds::new(point(px(0.), px(0.)), viewport))),
-                                vertical: false,
-                                last: 0.,
-                                on_change: Rc::new(move |this, fraction, _, _| {
-                                    let new_width =
-                                        (width + start_x - fraction * f32::from(viewport.width)).clamp(120., max_width);
-                                    if replace_media {
-                                        this.settings.playlist_width = new_width;
-                                    } else {
-                                        this.settings.collection_panel_width = new_width;
-                                    }
-                                }),
-                                on_release: Some(Rc::new(|this, _, _, _| this.settings.save())),
-                            });
-                            cx.stop_propagation();
-                        }),
-                    ),
-            )
+            .when(!detached, |d| {
+                d.child(
+                    div()
+                        .id("collection-panel-resize")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(5.))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                let start_x = f32::from(ev.position.x);
+                                this.drag = Some(Drag {
+                                    shield: Some(gpui::CursorStyle::ResizeLeftRight),
+                                    bounds: Rc::new(Cell::new(Bounds::new(point(px(0.), px(0.)), viewport))),
+                                    vertical: false,
+                                    last: 0.,
+                                    on_change: Rc::new(move |this, fraction, _, _| {
+                                        let new_width = (width + start_x - fraction * f32::from(viewport.width))
+                                            .clamp(120., max_width);
+                                        if replace_media {
+                                            this.settings.playlist_width = new_width;
+                                        } else {
+                                            this.settings.collection_panel_width = new_width;
+                                        }
+                                    }),
+                                    on_release: Some(Rc::new(|this, _, _, _| this.settings.save())),
+                                });
+                                cx.notify();
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
             .on_scroll_wheel(cx.listener(|this, _: &gpui::ScrollWheelEvent, _, cx| {
                 this.stop_playlist_pan();
                 this.collection_panel.clear_scrub();

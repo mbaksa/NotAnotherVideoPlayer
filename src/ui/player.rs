@@ -280,6 +280,10 @@ const SCRUB_SETTLE: Duration = Duration::from_millis(150);
 pub struct Drag {
     pub bounds: Rc<Cell<Bounds<Pixels>>>,
     pub vertical: bool,
+    /// A panel's or bar's edge being moved: this cursor holds over the whole
+    /// window, and nothing under the pointer reacts to it (`drag_shield`),
+    /// until the button is let go.
+    pub shield: Option<gpui::CursorStyle>,
     pub on_change: SliderFn,
     pub on_release: Option<SliderFn>,
     pub last: f32,
@@ -9175,6 +9179,12 @@ impl PlayerView {
     /// Only read from a size that stood still since the last tick, so the
     /// video area measured belongs to it.
     fn follow_video_shape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A panel's edge being dragged: the window follows once it is let
+        // go, not under the pointer at every step.
+        if self.drag.as_ref().is_some_and(|d| d.shield.is_some()) {
+            self.shape_seen = None;
+            return;
+        }
         let now = window.viewport_size();
         let steady = self.shape_seen == Some(now);
         self.shape_seen = Some(now);
