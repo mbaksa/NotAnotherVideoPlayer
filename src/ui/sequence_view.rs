@@ -1758,6 +1758,14 @@ impl PlayerView {
 
     /// How much of the bottom the fullscreen controls cover while they show.
     pub(super) fn fullscreen_overlay_h(&self) -> f32 {
+        // Beside the picture, exactly the room they took (no fade above
+        // them then); worked out until they have been laid out.
+        if self.in_fullscreen && self.controls_beside() {
+            let measured = f32::from(self.overlay_bounds.get().size.height);
+            if measured > 0. {
+                return measured;
+            }
+        }
         if let Some(seq) = self.sequence.as_ref() {
             return self.sequence_overlay_h(seq);
         }

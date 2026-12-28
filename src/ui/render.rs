@@ -5538,11 +5538,26 @@ impl PlayerView {
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child({
                         let cell = self.overlay_bounds.clone();
-                        canvas(move |bounds, _, _| cell.set(bounds), |_, _, _, _| {})
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
+                        // Beside the picture its room is their measured
+                        // height: a new height lays the window out again.
+                        let view = cx.entity().downgrade();
+                        canvas(
+                            move |bounds, _, app| {
+                                let resized = cell.get().size.height != bounds.size.height;
+                                cell.set(bounds);
+                                if resized && beside {
+                                    let view = view.clone();
+                                    app.defer(move |app| {
+                                        let _ = view.update(app, |_, cx| cx.notify());
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
                     })
                     .child(self.control_bar(ot, true, sequence_panel, window, cx)),
             );
