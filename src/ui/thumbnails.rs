@@ -360,8 +360,19 @@ impl PartialFilmstrip {
 
     /// Each picture fades in on its own, to `opacity` lowered while the
     /// pictures are being made (`GENERATING_OPACITY`).
-    fn element(&self, duration: f64, filmstrip_height: f32, opacity: f32, window: &gpui::Window) -> AnyElement {
+    fn element(
+        &self,
+        duration: f64,
+        filmstrip_height: f32,
+        opacity: f32,
+        strip: &SharedStripCount,
+        window: &gpui::Window,
+    ) -> AnyElement {
         let mut display = self.display.borrow_mut();
+        // The places as the finished strip will count them.
+        if let Some(count) = display.aspect.and_then(|aspect| strip.borrow_mut().places(aspect)) {
+            display.layout = Some((count, duration));
+        }
         let now = std::time::Instant::now();
         let shown: Vec<_> = display.cells.iter().enumerate().filter_map(|(i, c)| Some((i, c.clone()?))).collect();
         display.appeared.retain(|id, _| shown.iter().any(|(_, p)| p.image.id == *id));
@@ -380,29 +391,13 @@ impl PartialFilmstrip {
                     .left(relative(i as f32 / n))
                     .w(relative(1.0 / n))
                     .opacity(opacity * GENERATING_OPACITY * t.clamp(0.0, 1.0))
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |b, _, window, _| {
-                                let (cell, height) = (f32::from(b.size.width), f32::from(b.size.height));
-                                let scale =
-                                    ((cell - 1.0).max(0.0) / preview.width as f32).min(height / preview.height as f32);
-                                let (w, h) = (preview.width as f32 * scale, preview.height as f32 * scale);
-                                let target = Bounds::new(
-                                    point(b.origin.x + px((cell - w) * 0.5), b.origin.y + px((height - h) * 0.5)),
-                                    size(px(w), px(h)),
-                                );
-                                let _ = window.paint_image(target, Corners::default(), preview.image.clone(), 0, false);
-                            },
-                        )
-                        .size_full(),
-                    )
+                    .child(canvas(|_, _, _| (), move |b, _, window, _| paint_place(window, b, &preview)).size_full())
             })
             .collect();
         if fading {
             window.request_animation_frame();
         }
-        let layout = self.display.clone();
+        let measure = strip.clone();
         div()
             .absolute()
             .top_0()
@@ -415,12 +410,10 @@ impl PartialFilmstrip {
                 // counts them.
                 canvas(
                     |_, _, _| (),
-                    move |b, _, _, _| {
-                        let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
-                        let mut display = layout.borrow_mut();
-                        let Some(aspect) = display.aspect.filter(|_| width > 0.0 && height > 0.0) else { return };
-                        let count = ((width / (height * aspect)).round() as usize).clamp(1, 1024);
-                        display.layout = Some((count, duration));
+                    move |b, _, window, _| {
+                        if measure.borrow_mut().measure(f32::from(b.size.width), f32::from(b.size.height)) {
+                            window.request_animation_frame();
+                        }
                     },
                 )
                 .absolute()
@@ -429,6 +422,139 @@ impl PartialFilmstrip {
             .children(cells)
             .into_any_element()
     }
+}
+
+/// How many places the filmstrip has: kept while they stay near the width
+/// their pictures have (`KEEP_PLACES`), so resizing the window (and the strip
+/// with it) stretches them a little rather than move every picture along;
+/// when the number does change, the old places fade out over the new.
+/// Shared by the finished strip and the one being made, so both agree.
+#[derive(Default)]
+pub(super) struct StripCount {
+    /// The strip's size at its last paint (the number is decided before
+    /// painting, from that).
+    size: Option<(f32, f32)>,
+    count: Option<usize>,
+    /// The places before the last change, and since when they fade out.
+    fading: Option<(usize, std::time::Instant)>,
+}
+
+type SharedStripCount = Rc<RefCell<StripCount>>;
+
+/// A place's width over its picture's, within which the number stays.
+const KEEP_PLACES: std::ops::RangeInclusive<f32> = 0.8..=1.25;
+/// The old places fading out over the new ones.
+const STRIP_FADE: std::time::Duration = std::time::Duration::from_millis(180);
+
+impl StripCount {
+    /// Records the size painted. True when it changed (paint again).
+    fn measure(&mut self, width: f32, height: f32) -> bool {
+        let size = Some((width, height));
+        let changed = self.size != size;
+        self.size = size;
+        changed
+    }
+
+    /// The places for pictures `aspect` wide over high, at the size last painted.
+    fn places(&mut self, aspect: f32) -> Option<usize> {
+        let (width, height) = self.size.filter(|(w, h)| *w > 0.0 && *h > 0.0)?;
+        if aspect.is_nan() || aspect <= 0.0 {
+            return None;
+        }
+        let ideal = width / (height * aspect);
+        if let Some(n) = self.count
+            && KEEP_PLACES.contains(&(ideal / n as f32))
+        {
+            return Some(n);
+        }
+        let n = (ideal.round() as usize).clamp(1, 1024);
+        if let Some(old) = self.count
+            && old != n
+        {
+            self.fading = Some((old, std::time::Instant::now()));
+        }
+        self.count = Some(n);
+        Some(n)
+    }
+
+    /// The places fading out, and their opacity, while they do.
+    fn fading(&mut self) -> Option<(usize, f32)> {
+        let (n, since) = self.fading?;
+        let t = since.elapsed().as_secs_f32() / STRIP_FADE.as_secs_f32();
+        if t >= 1.0 {
+            self.fading = None;
+            return None;
+        }
+        Some((n, 1.0 - t))
+    }
+}
+
+/// The pictures (indices into `previews`) for `count` places along `duration`.
+fn strip_indices(previews: &[Preview], count: usize, duration: f64) -> Vec<usize> {
+    (0..count)
+        .filter_map(|i| {
+            let time = (i as f64 + 0.5) / count as f64 * duration;
+            nearest_sorted_index(previews, time, |preview| preview.time)
+        })
+        .collect()
+}
+
+/// One place of the strip filled with `preview`, cut to it (a place a little
+/// wider or narrower than the picture loses some of its edges, never shows
+/// bars), with a pixel between places.
+fn paint_place(window: &mut gpui::Window, place: Bounds<gpui::Pixels>, preview: &Preview) {
+    let w = (f32::from(place.size.width) - 1.0).max(0.0);
+    let h = f32::from(place.size.height);
+    if w <= 0.0 || h <= 0.0 || preview.width == 0 || preview.height == 0 {
+        return;
+    }
+    let scale = (w / preview.width as f32).max(h / preview.height as f32);
+    let (pw, ph) = (preview.width as f32 * scale, preview.height as f32 * scale);
+    let target = Bounds::new(
+        point(place.origin.x + px((w - pw) * 0.5), place.origin.y + px((h - ph) * 0.5)),
+        size(px(pw), px(ph)),
+    );
+    let mask = Bounds::new(place.origin, size(px(w), px(h)));
+    window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+        let _ = window.paint_image(target, Corners::default(), preview.image.clone(), 0, false);
+    });
+}
+
+fn paint_previews(window: &mut gpui::Window, clip: Bounds<gpui::Pixels>, indices: &[usize], previews: &[Preview]) {
+    let cell = f32::from(clip.size.width) / indices.len().max(1) as f32;
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        for (i, &index) in indices.iter().enumerate() {
+            let place = Bounds::new(
+                point(clip.origin.x + px(i as f32 * cell), clip.origin.y),
+                size(px(cell), clip.size.height),
+            );
+            if let Some(preview) = previews.get(index) {
+                paint_place(window, place, preview);
+            }
+        }
+    });
+}
+
+/// A layout decoded for the finished strip (`AdaptiveFilmstrip`).
+fn paint_layout(
+    window: &mut gpui::Window,
+    clip: Bounds<gpui::Pixels>,
+    indices: &[usize],
+    decoded: &[(usize, Preview)],
+) {
+    let cell = f32::from(clip.size.width) / indices.len().max(1) as f32;
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        for (i, index) in indices.iter().enumerate() {
+            let Ok(position) = decoded.binary_search_by_key(index, |(j, _)| *j) else {
+                continue;
+            };
+            let place = Bounds::new(
+                point(clip.origin.x + px(i as f32 * cell), clip.origin.y),
+                size(px(cell), clip.size.height),
+            );
+            paint_place(window, place, &decoded[position].1);
+        }
+    });
 }
 
 // Only used when the full decoded timeline exceeds the chosen budget.
@@ -584,11 +710,25 @@ fn filmstrip_layout(times: &[f64], duration: f64, count: usize, width: u32, heig
     }
 }
 
+/// A layout replaced, its pictures, and since when it fades out.
+type FadingLayout = (FilmstripLayout, Vec<(usize, Preview)>, std::time::Instant);
+
 #[derive(Default)]
 struct AdaptiveFilmstripDisplay {
     requested: Option<FilmstripLayout>,
     ready: Option<FilmstripLayout>,
     decoded: Vec<(usize, Preview)>,
+    /// The layout `ready` replaced, fading out over it, and since when.
+    fading: Option<FadingLayout>,
+}
+
+impl AdaptiveFilmstripDisplay {
+    /// The opacity of the layout fading out, while it does.
+    fn fading_opacity(&self) -> Option<f32> {
+        let (.., since) = self.fading.as_ref()?;
+        let t = since.elapsed().as_secs_f32() / STRIP_FADE.as_secs_f32();
+        (t < 1.0).then_some(1.0 - t)
+    }
 }
 
 #[derive(Default)]
@@ -617,7 +757,19 @@ impl AdaptiveFilmstrip {
             match worker.result.try_recv() {
                 Ok(images) => {
                     if !worker.stop.load(Ordering::Relaxed) && display.requested.as_ref() == Some(&worker.layout) {
-                        retired.extend(display.decoded.drain(..).map(|(_, p)| p.image.id));
+                        // Another number of places: the old ones fade out
+                        // over the new (the same number, redone for another
+                        // size, just replaces them).
+                        let old = std::mem::take(&mut display.decoded);
+                        if let Some((_, pictures, _)) = display.fading.take() {
+                            retired.extend(pictures.into_iter().map(|(_, p)| p.image.id));
+                        }
+                        match display.ready.take() {
+                            Some(layout) if layout.indices.len() != worker.layout.indices.len() && !old.is_empty() => {
+                                display.fading = Some((layout, old, std::time::Instant::now()));
+                            }
+                            _ => retired.extend(old.into_iter().map(|(_, p)| p.image.id)),
+                        }
                         display.decoded = images.into_iter().map(|(i, t)| (i, Preview::from_bgra(t))).collect();
                         display.ready = Some(worker.layout.clone());
                         changed = true;
@@ -814,6 +966,8 @@ pub(super) struct TimelineThumbnails {
     adaptive_filmstrip: AdaptiveFilmstrip,
     adaptive_chapters: AdaptiveFilmstrip,
     filmstrip_selection: FilmstripSelection,
+    /// The filmstrip's number of places (see `StripCount`).
+    strip_count: SharedStripCount,
     partial: PartialFilmstrip,
     /// When pictures made while shown were finished, for the strip's fade
     /// up to its full opacity (`finished_fade`).
@@ -1700,20 +1854,25 @@ impl TimelineThumbnails {
     }
 
     fn filmstrip(&self, duration: f64, filmstrip_height: f32) -> AnyElement {
+        let strip = self.strip_count.clone();
+        let layer = || div().absolute().top_0().left_0().size_full();
         if let Some(cache) = &self.compressed {
             let cache = cache.clone();
             let display = self.adaptive_filmstrip.display.clone();
-            return canvas(
+            let (source_width, source_height) = cache.dimensions();
+            let count = strip.borrow_mut().places(source_width as f32 / source_height.max(1) as f32);
+            // The pictures of the last layout, fading out over the new ones.
+            let fading = display.borrow_mut().fading_opacity();
+            let measure = strip.clone();
+            let current = canvas(
                 |_, _, _| (),
                 move |clip, _, window, _| {
                     let width = f32::from(clip.size.width);
                     let height = f32::from(clip.size.height);
-                    if width <= 0.0 || height <= 0.0 {
-                        return;
+                    if measure.borrow_mut().measure(width, height) {
+                        window.request_animation_frame();
                     }
-                    let (source_width, source_height) = cache.dimensions();
-                    let aspect = source_width as f32 / source_height as f32;
-                    let count = ((width / (height * aspect)).round() as usize).clamp(1, 1024);
+                    let Some(count) = count.filter(|_| width > 0.0 && height > 0.0) else { return };
                     let cell = width / count as f32;
                     let physical_scale = window.scale_factor();
                     let target_width = (cell * physical_scale).ceil().clamp(1.0, source_width as f32) as u32;
@@ -1726,92 +1885,89 @@ impl TimelineThumbnails {
                     let Some(ready) = &display.ready else {
                         return;
                     };
-                    if ready.indices.is_empty() {
-                        return;
-                    }
-                    let cell = width / ready.indices.len() as f32;
-                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                        for (i, index) in ready.indices.iter().enumerate() {
-                            let Ok(position) = display.decoded.binary_search_by_key(index, |(j, _)| *j) else {
-                                continue;
-                            };
-                            let preview = &display.decoded[position].1;
-                            let scale =
-                                ((cell - 1.0).max(0.0) / preview.width as f32).min(height / preview.height as f32);
-                            let w = preview.width as f32 * scale;
-                            let h = preview.height as f32 * scale;
-                            let target = Bounds::new(
-                                point(
-                                    clip.origin.x + px(i as f32 * cell + (cell - w) * 0.5),
-                                    clip.origin.y + px((height - h) * 0.5),
-                                ),
-                                size(px(w), px(h)),
-                            );
-                            let _ = window.paint_image(target, Corners::default(), preview.image.clone(), 0, false);
-                        }
-                    });
+                    paint_layout(window, clip, &ready.indices, &display.decoded);
                 },
-            )
+            );
+            let old_display = self.adaptive_filmstrip.display.clone();
+            return div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(filmstrip_height))
+                .child(current.size_full())
+                .when_some(fading, |d, opacity| {
+                    d.child(
+                        layer().opacity(opacity).child(
+                            canvas(
+                                |_, _, _| (),
+                                move |clip, _, window, _| {
+                                    let display = old_display.borrow();
+                                    if let Some((layout, decoded, _)) = &display.fading {
+                                        paint_layout(window, clip, &layout.indices, decoded);
+                                    }
+                                    window.request_animation_frame();
+                                },
+                            )
+                            .size_full(),
+                        ),
+                    )
+                })
+                .into_any_element();
+        }
+        let previews = self.previews.clone();
+        let selection = self.filmstrip_selection.clone();
+        let aspect = previews.first().map(|p| p.width as f32 / p.height.max(1) as f32);
+        let (count, fading) = {
+            let mut strip = strip.borrow_mut();
+            (aspect.and_then(|a| strip.places(a)), strip.fading())
+        };
+        let measure = strip.clone();
+        let old_previews = previews.clone();
+        let current = canvas(
+            |_, _, _| (),
+            move |clip, _, window, _| {
+                let width = f32::from(clip.size.width);
+                let height = f32::from(clip.size.height);
+                if measure.borrow_mut().measure(width, height) {
+                    window.request_animation_frame();
+                }
+                let Some(count) = count.filter(|_| width > 0.0 && height > 0.0 && !previews.is_empty()) else {
+                    return;
+                };
+                let mut selection = selection.borrow_mut();
+                if selection.as_ref().is_none_or(|(n, d, _)| *n != count || *d != duration) {
+                    *selection = Some((count, duration, strip_indices(&previews, count, duration)));
+                }
+                let Some((_, _, indices)) = selection.as_ref() else {
+                    return;
+                };
+                paint_previews(window, clip, indices, &previews);
+            },
+        );
+        div()
             .absolute()
             .top_0()
             .left_0()
             .w_full()
             .h(px(filmstrip_height))
-            .into_any_element();
-        }
-        let previews = self.previews.clone();
-        let selection = self.filmstrip_selection.clone();
-        canvas(
-            |_, _, _| (),
-            move |clip, _, window, _| {
-                let bounds = clip;
-                let width = f32::from(bounds.size.width);
-                let height = f32::from(bounds.size.height);
-                if width <= 0.0 || height <= 0.0 || previews.is_empty() {
-                    return;
-                }
-                window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                    let aspect = previews[0].width as f32 / previews[0].height as f32;
-                    let count = ((width / (height * aspect)).round() as usize).clamp(1, 1024);
-                    let cell = width / count as f32;
-                    let mut selection = selection.borrow_mut();
-                    if selection.as_ref().is_none_or(|(n, d, _)| *n != count || *d != duration) {
-                        let indices = (0..count)
-                            .filter_map(|i| {
-                                let time = (i as f64 + 0.5) / count as f64 * duration;
-                                nearest_sorted_index(previews.as_slice(), time, |preview| preview.time)
-                            })
-                            .collect();
-                        *selection = Some((count, duration, indices));
-                    }
-                    let Some((_, _, indices)) = selection.as_ref() else {
-                        return;
-                    };
-                    for (i, &index) in indices.iter().enumerate() {
-                        let preview = &previews[index];
-                        let scale = ((cell - 1.0).max(0.0) / preview.width as f32).min(height / preview.height as f32);
-                        let w = preview.width as f32 * scale;
-                        let h = preview.height as f32 * scale;
-                        let target = Bounds::new(
-                            point(
-                                bounds.origin.x + px(i as f32 * cell + (cell - w) * 0.5),
-                                bounds.origin.y + px((height - h) * 0.5),
-                            ),
-                            size(px(w), px(h)),
-                        );
-                        if target.intersect(&clip).size.width > px(0.) {
-                            let _ = window.paint_image(target, Corners::default(), preview.image.clone(), 0, false);
-                        }
-                    }
-                });
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h(px(filmstrip_height))
-        .into_any_element()
+            .child(current.size_full())
+            .when_some(fading, |d, (old, opacity)| {
+                d.child(
+                    layer().opacity(opacity).child(
+                        canvas(
+                            |_, _, _| (),
+                            move |clip, _, window, _| {
+                                let indices = strip_indices(&old_previews, old, duration);
+                                paint_previews(window, clip, &indices, &old_previews);
+                                window.request_animation_frame();
+                            },
+                        )
+                        .size_full(),
+                    ),
+                )
+            })
+            .into_any_element()
     }
 
     /// The filmstrip while its pictures are being made (each place filled
@@ -1830,7 +1986,7 @@ impl TimelineThumbnails {
             TimelineVisualization::FilmstripWaveform => height * 0.6,
             _ => return None,
         };
-        Some(self.partial.element(duration, height, opacity, window))
+        Some(self.partial.element(duration, height, opacity, &self.strip_count, window))
     }
 
     /// Whether the filmstrip's pictures are being made now (not read from
@@ -2187,6 +2343,28 @@ mod tests {
         assert_eq!(hover.requested.get(), Some(0));
         assert!(hover.preview(1.9).is_none());
         assert_eq!(hover.requested.get(), Some(2));
+    }
+
+    #[test]
+    fn filmstrip_keeps_its_places_while_they_stay_near_their_pictures_width() {
+        let mut strip = StripCount::default();
+        assert_eq!(strip.places(16.0 / 9.0), None, "nothing painted yet");
+        // 1000 px at 50 px high: places of 88.9 px, 11.25 of them.
+        strip.measure(1000.0, 50.0);
+        assert_eq!(strip.places(16.0 / 9.0), Some(11));
+        assert!(strip.fading().is_none());
+        // A little narrower or wider: the same 11, stretched.
+        strip.measure(900.0, 50.0);
+        assert_eq!(strip.places(16.0 / 9.0), Some(11));
+        strip.measure(1150.0, 52.0);
+        assert_eq!(strip.places(16.0 / 9.0), Some(11));
+        assert!(strip.fading().is_none());
+        // Much narrower: fewer places, the old ones fading out.
+        strip.measure(700.0, 50.0);
+        assert_eq!(strip.places(16.0 / 9.0), Some(8));
+        let (old, opacity) = strip.fading().unwrap();
+        assert_eq!(old, 11);
+        assert!(opacity > 0.5);
     }
 
     #[test]
