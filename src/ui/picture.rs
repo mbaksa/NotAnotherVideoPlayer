@@ -318,14 +318,14 @@ fn paint_glass(
     if (shown.top() - pane.top()).abs() < px(0.5) {
         let (x, w, y) = (shown.left(), shown.size.width, shown.top());
         let line = |y: Pixels, h: f32| Bounds::new(point(x, y), size(w, px(h)));
-        window.paint_quad(gpui::fill(line(y - px(1.), 1.), gpui::rgba(0x00000040)));
-        window.paint_quad(gpui::fill(line(y, 1.), gpui::rgba(0xffffff59)));
+        window.paint_quad(gpui::fill(line(y - px(1.), 1.), gpui::rgba(glass::EDGE_SHADOW)));
+        window.paint_quad(gpui::fill(line(y, 1.), gpui::rgba(glass::EDGE_LIGHT)));
         window.paint_quad(gpui::fill(
-            line(y + px(1.), 14.),
+            line(y + px(1.), glass::EDGE_SHEEN_HEIGHT),
             gpui::linear_gradient(
                 0.,
-                gpui::linear_color_stop(gpui::rgba(0xffffff00), 0.),
-                gpui::linear_color_stop(gpui::rgba(0xffffff1a), 1.),
+                gpui::linear_color_stop(gpui::rgba(glass::EDGE_SHEEN & 0xffffff00), 0.),
+                gpui::linear_color_stop(gpui::rgba(glass::EDGE_SHEEN), 1.),
             ),
         ));
     }
