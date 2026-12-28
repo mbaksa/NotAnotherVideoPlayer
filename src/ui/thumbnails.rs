@@ -424,6 +424,9 @@ impl PartialFilmstrip {
     }
 }
 
+/// Between the starts of neighbouring columns' fades in a barcode being made.
+const COLUMN_STAGGER: std::time::Duration = std::time::Duration::from_millis(4);
+
 /// Two barcodes fading into each other (another one chosen, or found).
 const BARCODE_FADE: std::time::Duration = std::time::Duration::from_millis(250);
 
@@ -588,6 +591,10 @@ impl PartialBarcode {
         shown.resize(width as usize, None);
         let mut fading = false;
         let mut image = image::RgbaImage::new(width, rows);
+        // Columns start their fade one after another (`COLUMN_STAGGER`), so the
+        // barcode is uncovered as a wave from the left, not a sample's block
+        // at once.
+        let mut previous_start: Option<std::time::Instant> = None;
         for x in 0..width {
             let time = (f64::from(x) + 0.5) / f64::from(width) * duration;
             let key = if last.is_some_and(|last| time <= last) {
@@ -597,11 +604,17 @@ impl PartialBarcode {
             };
             let slot = &mut shown[x as usize];
             if slot.map(|(k, _)| k) != key {
-                *slot = key.map(|k| (k, now));
+                let start = previous_start.map_or(now, |p| (p + COLUMN_STAGGER).max(now));
+                *slot = key.map(|k| (k, start));
             }
-            let Some(((previous, n), since)) = *slot else { continue };
+            let Some(((previous, n), since)) = *slot else {
+                previous_start = None;
+                continue;
+            };
+            previous_start = Some(since);
             let column = &self.columns[usize::from(!previous)][n].1;
-            let t = ((now - since).as_secs_f32() / PICTURE_FADE_IN.as_secs_f32()).clamp(0.0, 1.0);
+            let t =
+                (now.saturating_duration_since(since).as_secs_f32() / PICTURE_FADE_IN.as_secs_f32()).clamp(0.0, 1.0);
             fading |= t < 1.0;
             for y in 0..rows {
                 let mut pixel = *column.get_pixel(0, (y * column.height() / rows).min(column.height() - 1));
@@ -1260,6 +1273,8 @@ impl TimelineThumbnails {
         // queue cannot start a second extractor for the same file and stream.
         self.request = None;
         self.bitrate.reset();
+        let partial = self.partial_barcode.clear();
+        self.barcode_display.borrow_mut().retired.extend(partial);
         self.source_barcode = SourceBarcodeDisplay::default();
         self.attempted = false;
         self.deferred_generation = false;
@@ -1433,7 +1448,16 @@ impl TimelineThumbnails {
         if request_changed {
             log::debug!(
                 "timeline visualization: samples asked for {:?}",
-                request.as_ref().map(|r| (&r.path, r.spec.count, r.spec.width, r.spec.height))
+                request.as_ref().map(|r| (
+                    &r.path,
+                    r.spec.count,
+                    r.spec.width,
+                    r.spec.height,
+                    &r.directory,
+                    r.decoded_budget,
+                    format!("{:?}", r.policy),
+                    r.spec.frame_sampling
+                ))
             );
         }
         let mut retired = if request_changed {
@@ -1473,7 +1497,11 @@ impl TimelineThumbnails {
         if self.source_barcode.update(source_request) {
             log::debug!(
                 "timeline visualization: source-resolution barcode {}",
-                if self.source_barcode.image.is_some() { "ready" } else { "looked for" }
+                match (&self.source_barcode.image, &self.source_barcode.receiver) {
+                    (Some(_), _) => "ready",
+                    (None, Some(_)) => "looked for",
+                    (None, None) => "not there",
+                }
             );
             self.barcode_display.borrow_mut().invalidate();
             retired.extend(self.take_retired_barcode_images());
@@ -1527,7 +1555,7 @@ impl TimelineThumbnails {
             }
             self.worker = None;
             retired.extend(self.partial.clear());
-            retired.extend(self.partial_barcode.clear());
+            // The barcode made so far stays until the finished one is there.
             changed = true;
         }
         let paused = registry.generation_pauses().is_paused(GenerationQueue::Thumbnails);
@@ -1640,6 +1668,10 @@ impl TimelineThumbnails {
             match receiver.try_recv() {
                 Ok(image) => {
                     log::debug!("timeline visualization: {mode:?} ready from the samples");
+                    if self.partial_barcode.mode == Some(*mode) {
+                        let retired = self.partial_barcode.clear();
+                        self.barcode_display.borrow_mut().retired.extend(retired);
+                    }
                     self.barcodes.push((*mode, Arc::new(image)));
                     self.barcode_worker = None;
                     self.maintenance_pending = true;
@@ -2226,13 +2258,15 @@ impl TimelineThumbnails {
         barcode_bars: Option<super::theme::Theme>,
         window: &gpui::Window,
     ) -> Option<AnyElement> {
+        // A barcode made so far shows also after the samples are done, until
+        // the finished one is there.
+        if self.partial_barcode.mode == Some(mode) && self.barcode_for(mode).is_none() {
+            return self.partial_barcode.element(duration, height, opacity, barcode_bars, window);
+        }
         self.worker.as_ref()?;
         let height = match mode {
             TimelineVisualization::Filmstrip => height,
             TimelineVisualization::FilmstripWaveform => height * 0.6,
-            mode if self.partial_barcode.mode == Some(mode) => {
-                return self.partial_barcode.element(duration, height, opacity, barcode_bars, window);
-            }
             _ => return None,
         };
         Some(self.partial.element(duration, height, opacity, &self.strip_count, window))
@@ -2256,6 +2290,12 @@ impl TimelineThumbnails {
         }
         window.request_animation_frame();
         GENERATING_OPACITY + (1.0 - GENERATING_OPACITY) * t
+    }
+
+    /// Whether the timeline has its samples of `path` (read or made).
+    pub(super) fn has_samples_of(&self, path: &std::path::Path) -> bool {
+        self.request.as_ref().is_some_and(|request| request.path.as_path() == path)
+            && (!self.previews.is_empty() || self.compressed.is_some())
     }
 
     pub(super) fn has_playlist_samples(&self, path: &std::path::Path, spec: ThumbnailSpec) -> bool {

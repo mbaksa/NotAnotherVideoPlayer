@@ -1290,7 +1290,8 @@ impl PlayerView {
             playlist_library,
             playlist_save_at: Instant::now(),
             inbox_poll_at: Instant::now(),
-            generation_poll_at: Instant::now(),
+            // The first poll at once: it only learns the cache's epoch.
+            generation_poll_at: Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now),
             generation_poll_pending: false,
             generation_seen: None,
             generation_timeline_pending: false,
@@ -1835,11 +1836,11 @@ impl PlayerView {
                     return;
                 };
                 let next = (directory, epoch);
-                let changed = match &v.generation_seen {
-                    Some(previous) => previous != &next,
-                    // A regeneration might have completed before the first poll.
-                    None => epoch.is_some(),
-                };
+                // The first poll, at startup, only learns the epoch: one left by
+                // an earlier regeneration is no change (taking it for one reset
+                // the timeline a second or two after startup, its barcode
+                // made again).
+                let changed = v.generation_seen.as_ref().is_some_and(|previous| previous != &next);
                 v.generation_seen = Some(next);
                 if changed {
                     v.playlist_previews.invalidate_read_cache();
@@ -1887,6 +1888,7 @@ impl PlayerView {
             && !self.playlist_previews.has_generation();
         if refresh_timeline {
             self.generation_timeline_pending = false;
+            log::debug!("timeline visualization: the thumbnail cache changed elsewhere");
             self.reset_thumbnails();
             self.thumbnails.waveform.reset();
         }
@@ -1962,9 +1964,15 @@ impl PlayerView {
                     }
                 }
             }
+            // The playlist's pictures of the file playing are done: the
+            // timeline reads them, unless it has its own already (a reset
+            // would drop its barcode and make it again; the playlist often
+            // made only its one picture).
             if matches!(&current.source, Some(MediaSource::File(path)) if path == &key.path)
                 && current.selected.video == Some(TrackId::Stream(key.stream))
+                && !self.thumbnails.has_samples_of(&key.path)
             {
+                log::debug!("timeline visualization: the playlist made samples of the file playing");
                 self.reset_thumbnails();
                 self.update_thumbnails(window.is_fullscreen());
             }
