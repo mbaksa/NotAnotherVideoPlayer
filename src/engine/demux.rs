@@ -617,7 +617,10 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
     if cfg.auto_load_subs
         && let MediaSource::File(p) = &source
     {
-        ext.extend(subs::find_sidecar_subtitles(p));
+        // The best one for the subtitle languages first; one given
+        // explicitly isn't loaded twice. (From MavPlayer.)
+        let sidecars = subs::find_sidecar_subtitles(p, &cfg.sub_langs);
+        ext.extend(sidecars.into_iter().filter(|s| !opts.external_subs.contains(s)));
     }
     let want_external = selected.subtitle.is_none() && cfg.show_subs;
     for (n, p) in ext.into_iter().enumerate() {

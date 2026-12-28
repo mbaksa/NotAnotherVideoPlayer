@@ -96,7 +96,7 @@ impl Metadata {
         if self.sidecars.as_ref().is_some_and(|s| s.directories == directories) {
             return false;
         }
-        self.sidecars = Some(Sidecars { directories, paths: super::subs::find_sidecar_subtitles(path) });
+        self.sidecars = Some(Sidecars { directories, paths: super::subs::find_sidecar_subtitles(path, &[]) });
         true
     }
 

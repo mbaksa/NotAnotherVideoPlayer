@@ -849,6 +849,9 @@ impl Nav {
         g.rebase = true;
         g.last_e_ptm = None;
         g.offsets.clear();
+        // The segment's demuxer counts bytes from 0 again, and the offsets
+        // are looked up by its packets' positions. (From MavPlayer.)
+        g.pos = 0;
         for _ in 0..100_000 {
             if !g.stash.is_empty() || g.pending.is_some() {
                 break;
@@ -1277,6 +1280,9 @@ fn flush_all(ctx: &SessionCtx) {
     ctx.vq.flush();
     ctx.aq.flush();
     ctx.sq.flush();
+    // Subtitles with no end yet would stay: what ends them never comes.
+    // (From MavPlayer.)
+    ctx.subs.reset_embedded_decoder();
     ctx.abuf.flush(ctx.aq.serial());
     *ctx.seek_target.lock() = None;
     ctx.frames.kick();

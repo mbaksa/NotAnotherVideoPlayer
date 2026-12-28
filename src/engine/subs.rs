@@ -283,29 +283,37 @@ impl SubStore {
     }
 }
 
-/// Removes ASS override blocks and converts ASS line breaks.
+/// Removes ASS override blocks and vector drawings, and converts ASS line
+/// breaks. As in libass, a block ends at the first `}`, and a brace that opens
+/// none (or is escaped, as FFmpeg does for other formats) is ordinary text.
 pub fn ass_to_plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut depth = 0;
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '{' => depth += 1,
-            '}' if depth > 0 => depth -= 1,
-            _ if depth > 0 => {}
-            '\\' => match chars.peek() {
-                Some('N') | Some('n') => {
-                    chars.next();
-                    out.push('\n');
+    let mut drawing = false;
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        if c == '{'
+            && let Some((block, tail)) = after.split_once('}')
+        {
+            // `\p1` and up starts a drawing: what follows are coordinates.
+            for tag in block.split('\\').skip(1) {
+                if let Some(level) = tag.strip_prefix('p').and_then(|n| n.trim().parse::<u32>().ok()) {
+                    drawing = level > 0;
                 }
-                Some('h') => {
-                    chars.next();
-                    out.push('\u{a0}');
-                }
-                _ => out.push('\\'),
-            },
-            _ => out.push(c),
+            }
+            rest = tail;
+            continue;
         }
+        let (text, tail) = match (c, after.chars().next()) {
+            ('\\', Some('N' | 'n')) => ('\n', &after[1..]),
+            ('\\', Some('h')) => ('\u{a0}', &after[1..]),
+            ('\\', Some(brace @ ('{' | '}'))) => (brace, &after[1..]),
+            _ => (c, after),
+        };
+        if !drawing {
+            out.push(text);
+        }
+        rest = tail;
     }
     out.trim().to_string()
 }
@@ -521,6 +529,10 @@ pub fn run_decoder(
         if let Some(t) = clear {
             ctx.subs.end_bitmaps_at(t);
         }
+        // A seek meanwhile: this cue is from before it.
+        if q.serial() != serial {
+            continue;
+        }
         if let Some(cue) = cue {
             ctx.subs.prune_bitmaps(ctx.position() + ctx.start_time.get());
             ctx.subs.add_event(cue.into_event());
@@ -622,7 +634,7 @@ pub fn load_external_async(ctx: Arc<SessionCtx>, path: PathBuf, select: bool) {
                         ext.len() - 1
                     };
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    let lang = guess_lang_from_name(&path);
+                    let tags = SidecarTags::of(&path);
                     ctx.update_state(|st| {
                         if let Some(m) = st.media.as_mut() {
                             let m = Arc::make_mut(m);
@@ -630,11 +642,11 @@ pub fn load_external_async(ctx: Arc<SessionCtx>, path: PathBuf, select: bool) {
                                 id: TrackId::External(idx),
                                 kind: TrackKind::Subtitle,
                                 codec: path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default(),
-                                language: lang,
+                                language: tags.language,
                                 title: name,
                                 default: false,
-                                forced: false,
-                                hearing_impaired: false,
+                                forced: tags.forced,
+                                hearing_impaired: tags.hearing_impaired,
                                 width: 0,
                                 height: 0,
                                 fps: 0.0,
@@ -662,18 +674,57 @@ pub fn load_external_async(ctx: Arc<SessionCtx>, path: PathBuf, select: bool) {
         .ok();
 }
 
-fn guess_lang_from_name(p: &Path) -> Option<String> {
-    let stem = p.file_stem()?.to_string_lossy().to_string();
-    let last = stem.rsplit('.').next()?;
-    (last.len() == 2 || last.len() == 3)
-        .then(|| last.to_string())
-        .filter(|l| l.chars().all(|c| c.is_ascii_alphabetic()))
+/// What a subtitle file's name says about it: `movie.en.forced.srt`,
+/// `movie.pt-BR.srt`, `movie.en.sdh.srt`.
+#[derive(Debug, Default, PartialEq)]
+struct SidecarTags {
+    language: Option<String>,
+    forced: bool,
+    hearing_impaired: bool,
+}
+
+impl SidecarTags {
+    fn of(p: &Path) -> Self {
+        let mut tags = Self::default();
+        let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()) else { return tags };
+        let parts: Vec<&str> = stem.split('.').collect();
+        let language = |s: &str| {
+            let base = s.split(['-', '_']).next().unwrap_or_default();
+            ((2..=3).contains(&base.len()) && base.bytes().all(|b| b.is_ascii_alphabetic())).then(|| base.to_string())
+        };
+        // From the end; the first part is the title.
+        for i in (1..parts.len()).rev() {
+            match parts[i] {
+                "forced" | "foreign" => tags.forced = true,
+                "sdh" | "cc" => tags.hearing_impaired = true,
+                // Hindi, unless a language stands before it.
+                "hi" if i > 1 && language(parts[i - 1]).is_some() => tags.hearing_impaired = true,
+                "default" | "full" => {}
+                part => {
+                    tags.language = language(part);
+                    break;
+                }
+            }
+        }
+        tags
+    }
+
+    /// Smaller is better, by the rules of [`pick_subtitle`]. A file that names
+    /// no language comes before one in a language nobody asked for.
+    fn rank(&self, langs: &[String]) -> (usize, bool, bool) {
+        let language = match &self.language {
+            Some(l) => langs.iter().position(|want| language_matches(l, want)).unwrap_or(langs.len() + 1),
+            None => langs.len(),
+        };
+        (language, self.forced, self.hearing_impaired)
+    }
 }
 
 pub const SUB_EXTS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "smi", "sup", "ttml", "lrc"];
 
-/// Finds `movie.srt`, `movie.en.srt`, `Subs/movie.srt` and friends.
-pub fn find_sidecar_subtitles(media: &Path) -> Vec<PathBuf> {
+/// Finds `movie.srt`, `movie.en.srt`, `Subs/movie.srt` and friends, the best
+/// one for `langs` first.
+pub fn find_sidecar_subtitles(media: &Path, langs: &[String]) -> Vec<PathBuf> {
     let Some(dir) = media.parent() else { return vec![] };
     let Some(stem) = media.file_stem().map(|s| s.to_string_lossy().to_lowercase()) else { return vec![] };
     let mut found = Vec::new();
@@ -697,9 +748,13 @@ pub fn find_sidecar_subtitles(media: &Path) -> Vec<PathBuf> {
         }
     };
     scan(dir, false);
+    let mut folders: Vec<PathBuf> = Vec::new();
     for sub in ["Subs", "subs", "Subtitles", "subtitles"] {
-        let d = dir.join(sub);
-        if d.is_dir() {
+        // One folder, where case doesn't matter (Windows, macOS).
+        let Ok(d) = std::fs::canonicalize(dir.join(sub)) else { continue };
+        if d.is_dir() && !folders.contains(&d) {
+            folders.push(d.clone());
+            let d = dir.join(sub);
             scan(&d, false);
             let d2 = d.join(media.file_stem().unwrap_or_default());
             if d2.is_dir() {
@@ -707,7 +762,7 @@ pub fn find_sidecar_subtitles(media: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    found.sort();
+    found.sort_by_cached_key(|p| (SidecarTags::of(p).rank(langs), p.clone()));
     found.dedup();
     found
 }
@@ -761,6 +816,63 @@ mod tests {
             palette: Arc::new(palette),
             pixels: pixels.into_boxed_slice(),
         }
+    }
+
+    #[test]
+    fn ass_text_keeps_braces_and_drops_drawings() {
+        assert_eq!(ass_to_plain(r"{\i1}Hello{\i0}\Nworld\h!"), "Hello\nworld\u{a0}!");
+        // FFmpeg's escape for a brace in WebVTT.
+        assert_eq!(ass_to_plain(r"set x = \{{}1, 2} done"), "set x = {1, 2} done");
+        assert_eq!(ass_to_plain("open { only"), "open { only");
+        assert_eq!(ass_to_plain(r"{\pos(1,2){\b1}text"), "text");
+        assert_eq!(ass_to_plain(r"{\an7\p1}m 0 0 l 100 0 100 50{\p0}Sign"), "Sign");
+        // Not drawings: \pos, \pbo.
+        assert_eq!(ass_to_plain(r"{\pos(10,20)\pbo3}é"), "é");
+    }
+
+    #[test]
+    fn the_best_sidecar_for_the_languages_comes_first() {
+        let dir = std::env::temp_dir().join(format!("navp-sidecar-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Subs")).unwrap();
+        let names = ["movie.de.srt", "movie.srt", "movie.en.forced.srt", "movie.en.srt", "other.en.srt"];
+        for name in names {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        std::fs::write(dir.join("Subs").join("movie.en.sdh.srt"), "").unwrap();
+        let found = find_sidecar_subtitles(&dir.join("movie.mkv"), &["en".to_owned()]);
+        let found: Vec<_> =
+            found.iter().map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        // English first (plain, for the hard of hearing, then forced: only
+        // the foreign parts), then the one naming no language, then a
+        // language nobody asked for.
+        assert_eq!(
+            found,
+            ["movie.en.srt", "Subs/movie.en.sdh.srt", "movie.en.forced.srt", "movie.srt", "movie.de.srt"]
+        );
+    }
+
+    #[test]
+    fn sidecar_names_tell_language_and_kind() {
+        let t = |n: &str| {
+            let t = SidecarTags::of(Path::new(n));
+            (t.language.unwrap_or_default(), t.forced, t.hearing_impaired)
+        };
+        assert_eq!(t("Movie.en.srt"), ("en".into(), false, false));
+        assert_eq!(t("Movie.2020.pt-BR.srt"), ("pt".into(), false, false));
+        assert_eq!(t("Movie.en.forced.srt"), ("en".into(), true, false));
+        assert_eq!(t("Movie.en.sdh.srt"), ("en".into(), false, true));
+        assert_eq!(t("Movie.en.hi.srt"), ("en".into(), false, true));
+        assert_eq!(t("Movie.hi.srt"), ("hi".into(), false, false));
+        assert_eq!(t("Up.srt"), (String::new(), false, false));
+        let best = |names: &[&str], langs: &[&str]| {
+            let langs: Vec<String> = langs.iter().map(|s| s.to_string()).collect();
+            names.iter().min_by_key(|n| SidecarTags::of(Path::new(n)).rank(&langs)).unwrap().to_string()
+        };
+        assert_eq!(best(&["m.de.srt", "m.en.forced.srt", "m.en.srt"], &["en"]), "m.en.srt");
+        assert_eq!(best(&["m.de.srt", "m.srt"], &["en"]), "m.srt");
+        assert_eq!(best(&["m.de.srt", "m.en.srt"], &["fr", "de"]), "m.de.srt");
     }
 
     #[test]
