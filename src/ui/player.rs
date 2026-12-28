@@ -4541,10 +4541,10 @@ impl PlayerView {
         use super::actions::{ToggleControlsAutohide, ToggleControlsBeside};
         use super::menu::MenuItem as M;
         let items = vec![
-            M::action("Hide the controls by themselves", |this, _, cx| this.toggle_controls_autohide(cx))
+            M::action("Autohide controls", |this, _, cx| this.toggle_controls_autohide(cx))
                 .checked(self.controls_autohide())
                 .shortcut_of(&ToggleControlsAutohide),
-            M::action("Fullscreen controls don't cover the picture", |this, _, cx| this.toggle_controls_beside(cx))
+            M::action("Controls don't cover the picture", |this, _, cx| this.toggle_controls_beside(cx))
                 .checked(self.controls_beside())
                 .shortcut_of(&ToggleControlsBeside),
         ];

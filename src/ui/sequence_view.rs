@@ -1838,10 +1838,7 @@ impl PlayerView {
     pub(super) fn toggle_controls_beside(&mut self, cx: &mut Context<Self>) {
         let on = !self.controls_beside();
         self.set_controls(None, Some(on));
-        self.osd(
-            if on { "Fullscreen controls beside the picture" } else { "Fullscreen controls over the picture" },
-            cx,
-        );
+        self.osd(if on { "Controls don't cover the picture: on" } else { "Controls don't cover the picture: off" }, cx);
         cx.notify();
     }
 
@@ -1849,7 +1846,7 @@ impl PlayerView {
     pub(super) fn toggle_controls_autohide(&mut self, cx: &mut Context<Self>) {
         let on = !self.controls_autohide();
         self.set_controls(Some(on), None);
-        self.osd(if on { "Controls hide by themselves" } else { "Controls stay shown" }, cx);
+        self.osd(if on { "Autohide controls: on" } else { "Autohide controls: off" }, cx);
         cx.notify();
     }
 
@@ -3105,7 +3102,7 @@ impl PlayerView {
                     "seq-autohide",
                     Icon::ControlsAutohide,
                     self.controls_autohide(),
-                    "Hide the controls by themselves",
+                    "Autohide controls",
                     &key(&super::actions::ToggleControlsAutohide),
                     Self::toggle_controls_autohide,
                 ),
@@ -3113,7 +3110,7 @@ impl PlayerView {
                     "seq-beside",
                     Icon::ControlsBeside,
                     self.controls_beside(),
-                    "Fullscreen controls don't cover the picture",
+                    "Controls don't cover the picture",
                     &key(&super::actions::ToggleControlsBeside),
                     Self::toggle_controls_beside,
                 ),

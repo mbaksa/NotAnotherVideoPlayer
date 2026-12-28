@@ -2495,9 +2495,13 @@ impl PlayerView {
                     // Right-click: how the controls show.
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            this.open_controls_menu(ev.position, cx);
-                            cx.stop_propagation();
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            // Only in fullscreen: in a window the controls
+                            // neither hide nor cover the picture.
+                            if window.is_fullscreen() {
+                                this.open_controls_menu(ev.position, cx);
+                                cx.stop_propagation();
+                            }
                         }),
                     ),
             )
@@ -5489,6 +5493,7 @@ impl PlayerView {
         // In fullscreen the controls float over the picture.
         if fullscreen && self.controls_visible() {
             let ot = overlay_theme(&self.theme);
+            let beside = self.controls_beside();
             let sequence_panel = self.sequence.is_some().then(|| self.sequence_panel(true, cx));
             root = root.child(
                 div()
@@ -5497,12 +5502,15 @@ impl PlayerView {
                     .bottom_0()
                     .left_0()
                     .right_0()
-                    .pt(px(super::glass::FADE_ROOM))
-                    .bg(gpui::linear_gradient(
-                        0.,
-                        gpui::linear_color_stop(rgba(0x000000d0), 0.),
-                        gpui::linear_color_stop(rgba(0x00000000), 1.),
-                    ))
+                    // Beside the picture they need no fade over it.
+                    .when(!beside, |d| {
+                        d.pt(px(super::glass::FADE_ROOM)).bg(gpui::linear_gradient(
+                            0.,
+                            gpui::linear_color_stop(rgba(0x000000d0), 0.),
+                            gpui::linear_color_stop(rgba(0x00000000), 1.),
+                        ))
+                    })
+                    .when(beside, |d| d.bg(rgba(0x000000ff)))
                     .on_hover(cx.listener(|this, h: &bool, _, cx| {
                         this.pointer_over_controls = *h;
                         cx.notify();

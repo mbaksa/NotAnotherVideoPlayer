@@ -5042,7 +5042,7 @@ impl PlayerView {
                     ))
                     .child(self.toggle_row(
                         "fs-controls-beside",
-                        "Fullscreen controls don't cover the picture",
+                        "Controls don't cover the picture",
                         Some("When the controls show, the picture moves up and shrinks to make room for them. For videos: sync and surveillance sequences keep their own"),
                         s.fullscreen_controls_beside,
                         |t, _| t.settings.fullscreen_controls_beside = !t.settings.fullscreen_controls_beside,
