@@ -273,6 +273,8 @@ struct Dots {
     angle: f32,
     /// Seconds since it came.
     age: f32,
+    /// Where its wind's waves start (radians), so no two flutter alike.
+    phase: f32,
 }
 
 /// The ribbon: a wide, flexible ring of many fine threads, each carrying
@@ -378,7 +380,8 @@ impl Ribbon {
         if high > 0.3 && high - self.high_mean > 0.1 && self.since_dots > 0.35 && self.dots.len() < 4 {
             self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let angle = (self.seed >> 8) as f32 / (1u32 << 24) as f32 * std::f32::consts::TAU;
-            self.dots.push(Dots { angle, age: 0. });
+            let phase = (self.seed & 0xff) as f32 / 255. * std::f32::consts::TAU;
+            self.dots.push(Dots { angle, age: 0., phase });
             self.since_dots = 0.;
         }
         self.bass_mean += (bass - self.bass_mean) * follow;
@@ -390,42 +393,64 @@ impl Ribbon {
         self.dots.retain(|d| d.age < DOTS_LIFE);
     }
 
-    /// The dots: a patch of a grid on a ball whose middle is the ring's
-    /// (the ring its outline), on the half facing the viewer: seen from the
-    /// front, its rows crowd together at the ball's edge and spread out
-    /// towards the middle. The ball turns towards the viewer as the patch
-    /// lives, so the dots come out of the ring and spread inwards.
+    /// The dots: a patch of a latitude/longitude grid on a ball in 3D,
+    /// seen in perspective from in front, the ball's outline being the
+    /// ring. The patch starts at the ball's edge by the ring and the ball
+    /// turns it towards the viewer as it lives, so the dots come out of the
+    /// ring, foreshortened, and open out as they face the viewer; nearer
+    /// dots are larger and brighter, and those round the back are hidden.
     fn draw_dots(&mut self, side: u32, ball: f32) {
-        use std::f32::consts::FRAC_PI_2;
         let s = side as f32;
         let centre = s / 2.;
-        let size = (s / 520.).max(0.7);
+        // The camera's distance (in the ball's radii) and the focal length
+        // that makes the ball's outline the ring.
+        let d = DOTS_CAMERA;
+        let focal = (d * d - 1.).sqrt();
+        let behind = 1. / d;
+        let size = (s / 900.).max(0.6);
         for dots in &self.dots {
             let life = dots.age / DOTS_LIFE;
             let fade = (life * 5.).min(1.) * (1. - life).powf(1.5);
-            // How far the ball has turned the patch towards the viewer.
-            let turned = 0.08 + 0.3 * life;
+            // The ball's turn: the patch's middle from by the ring to well
+            // towards the viewer.
+            let turn = 0.12 + 0.95 * life;
+            let (st, ct) = turn.sin_cos();
+            // Where around the ring (x right, y up, z towards the viewer):
+            // out from the middle, and along the ring.
+            let (sa, ca) = dots.angle.sin_cos();
+            let out = [sa, ca, 0.];
+            let along = [ca, -sa, 0.];
             for i in 0..DOTS_ACROSS {
-                let u = i as f32 / (DOTS_ACROSS - 1) as f32 * 2. - 1.;
-                let angle = dots.angle + u * 0.5;
+                let lon = (i as f32 / (DOTS_ACROSS - 1) as f32 * 2. - 1.) * DOTS_SPAN;
                 for k in 0..DOTS_DEEP {
-                    let v = k as f32 / (DOTS_DEEP - 1) as f32;
-                    // Away from the line of sight: a right angle at the
-                    // ball's edge (the ring), less towards its middle.
-                    let tilt = FRAC_PI_2 - turned - v * 0.85;
-                    if tilt <= 0.3 {
+                    let lat = (k as f32 / (DOTS_DEEP - 1) as f32 * 2. - 1.) * DOTS_SPAN * 0.8;
+                    // Fluttering like cloth in the wind: waves running
+                    // across it shift the dots over the ball and lift them
+                    // off it and back.
+                    let (t, ph) = (dots.age * DOTS_WIND, dots.phase);
+                    let lon = lon + 0.07 * (lat * 5. + t + ph).sin() + 0.03 * (lat * 9. - t * 1.7).sin();
+                    let lat = lat + 0.06 * (lon * 4. - t * 1.3 + ph).sin() + 0.025 * (lon * 11. + t * 2.1).sin();
+                    let lift = 1. + 0.05 * (lon * 6. + lat * 4. - t * 1.5 + ph).sin();
+                    // On the ball, the patch's middle straight out to the ring.
+                    let (x0, y0, z0) = (lift * lat.cos() * lon.cos(), lift * lat.cos() * lon.sin(), lift * lat.sin());
+                    // Turned about the axis along the ring, towards the viewer.
+                    let (x1, z1) = (x0 * ct - z0 * st, x0 * st + z0 * ct);
+                    let p: [f32; 3] = std::array::from_fn(|c| out[c] * x1 + along[c] * y0 + [0., 0., z1][c]);
+                    // Hidden round the back of the ball.
+                    if p[2] <= behind {
                         continue;
                     }
-                    let radius = ball * 0.97 * tilt.sin();
-                    let (x, y) = (centre + radius * angle.sin(), centre - radius * angle.cos());
-                    // Facing the viewer: larger and brighter; at the edges
-                    // of the patch, fainter.
-                    let facing = tilt.cos();
-                    let a = 1.6 * fade * (0.45 + 0.55 * facing) * (1. - u.abs().powi(4)) * (1. - 0.4 * v);
+                    let near = focal / (d - p[2]);
+                    let (x, y) = (centre + ball * p[0] * near, centre - ball * p[1] * near);
+                    let facing = ((p[2] - behind) / (1. - behind)).clamp(0., 1.);
+                    // Faint at the patch's edges, so it has no hard border.
+                    let edge = (1. - (lon / DOTS_SPAN).abs().powi(4)) * (1. - (lat / (DOTS_SPAN * 0.8)).abs().powi(4));
+                    let a = 2.2 * fade * edge * (0.25 + 0.75 * facing.sqrt());
                     let rgb: [f32; 3] = std::array::from_fn(|c| {
-                        (BARS_FROM[c] as f32 + (BARS_TO[c] as f32 - BARS_FROM[c] as f32) * (0.3 + 0.5 * v)) / 255.
+                        let t = 0.25 + 0.5 * (1. - facing);
+                        (BARS_FROM[c] as f32 + (BARS_TO[c] as f32 - BARS_FROM[c] as f32) * t) / 255.
                     });
-                    dot(&mut self.light, side, (x, y), size * (1. + 1.6 * facing), rgb, a);
+                    dot(&mut self.light, side, (x, y), size * near * (0.8 + 0.8 * facing), rgb, a);
                 }
             }
         }
@@ -434,8 +459,14 @@ impl Ribbon {
 
 /// How long a swarm of dots lasts (s), and its grid.
 const DOTS_LIFE: f32 = 1.3;
-const DOTS_ACROSS: usize = 21;
-const DOTS_DEEP: usize = 11;
+const DOTS_ACROSS: usize = 15;
+const DOTS_DEEP: usize = 13;
+/// Half the patch's width on the ball (radians; its height a little less).
+const DOTS_SPAN: f32 = 0.55;
+/// How fast the wind's waves run over the dots (radians a second).
+const DOTS_WIND: f32 = 4.;
+/// The camera's distance from the ball's middle, in its radii.
+const DOTS_CAMERA: f32 = 3.;
 
 /// A soft round dot of radius `r`, added as light.
 fn dot(light: &mut [f32], side: u32, (x, y): (f32, f32), r: f32, rgb: [f32; 3], a: f32) {
