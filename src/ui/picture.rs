@@ -25,6 +25,8 @@ pub struct Picture {
     /// The frame's size in pixels, and the border of repeated edge pixels
     /// around it (see `engine::present`).
     pub size: (u32, u32),
+    /// The shape it is drawn at (see `PresentedFrame::shape`).
+    pub shape: f64,
     pub pad: u32,
     pub aspect: Aspect,
     pub zoom: f32,
@@ -83,6 +85,7 @@ impl Picture {
         Self {
             frame: None,
             size: (0, 0),
+            shape: 0.0,
             pad: 0,
             aspect: Aspect::Auto,
             zoom: 1.0,
@@ -176,6 +179,7 @@ pub struct GridTile {
     pub dimmed: bool,
     pub frame: Arc<RenderImage>,
     pub size: (u32, u32),
+    pub shape: f64,
     pub pad: u32,
     pub backdrop: Option<Backdrop>,
 }
@@ -272,13 +276,13 @@ fn paint_frame(
     window: &mut Window,
     b: Bounds<Pixels>,
     img: Arc<RenderImage>,
-    fsize: (u32, u32),
+    (fsize, shape): ((u32, u32), f64),
     pad: f32,
     aspect: Aspect,
     zoom: f32,
     backdrop: Option<(Backdrop, Option<&Checker>)>,
 ) {
-    let r = picture_rect(b, fsize, aspect, zoom, window.scale_factor());
+    let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
     if let Some((backdrop, checker)) = backdrop {
         paint_backdrop(window, r, b, backdrop, checker);
     }
@@ -300,8 +304,8 @@ fn paint_frame(
 impl Render for Picture {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.update_checker(window);
-        let (frame, fsize, pad, aspect, zoom) =
-            (self.frame.clone(), self.size, self.pad as f32, self.aspect, self.zoom);
+        let (frame, fsize, shape, pad, aspect, zoom) =
+            (self.frame.clone(), self.size, self.shape, self.pad as f32, self.aspect, self.zoom);
         let (backdrop, checker) = (self.backdrop, self.checker.clone());
         let area = self.area.clone();
         let grid = self.grid.clone();
@@ -328,7 +332,7 @@ impl Render for Picture {
                             if small && tile.is_none() { gpui::rgba(0x0c0c0c80) } else { gpui::rgba(0x0c0c0cff) };
                         window.paint_quad(gpui::fill(cell, empty));
                         if let Some(tile) = tile {
-                            let (frame, size, pad) = (tile.frame.clone(), tile.size, tile.pad as f32);
+                            let (frame, size, pad) = (tile.frame.clone(), (tile.size, tile.shape), tile.pad as f32);
                             let under = tile.backdrop.map(|b| (b, checker.as_ref()));
                             paint_frame(window, cell, frame, size, pad, Aspect::Auto, 1.0, under);
                             if tile.dimmed {
@@ -346,7 +350,7 @@ impl Render for Picture {
                 }
                 let Some(img) = frame else { return };
                 let under = backdrop.map(|b| (b, checker.as_ref()));
-                paint_frame(window, b, img, fsize, pad, aspect, zoom, under);
+                paint_frame(window, b, img, (fsize, shape), pad, aspect, zoom, under);
                 if dimmed {
                     window.paint_quad(gpui::fill(b, gpui::rgba(0x000000b0)));
                 }
@@ -361,8 +365,15 @@ impl Render for Picture {
 /// rect within a pixel of the picture's own size (its width is rounded to
 /// even, see `engine::present::output_size`) becomes exactly that size, as
 /// stretching it by one pixel blurs it.
-pub fn picture_rect(area: Bounds<Pixels>, fsize: (u32, u32), aspect: Aspect, zoom: f32, scale: f32) -> Bounds<Pixels> {
-    let r = video_rect(area, fsize, aspect, zoom);
+pub fn picture_rect(
+    area: Bounds<Pixels>,
+    fsize: (u32, u32),
+    shape: f64,
+    aspect: Aspect,
+    zoom: f32,
+    scale: f32,
+) -> Bounds<Pixels> {
+    let r = video_rect(area, shape, aspect, zoom);
     let (iw, ih) = (fsize.0 as f32 / scale, fsize.1 as f32 / scale);
     let (rw, rh) = (f32::from(r.size.width), f32::from(r.size.height));
     if (rw - iw).abs() <= 1.0 / scale + 0.01 && (rh - ih).abs() <= 1.0 / scale + 0.01 {

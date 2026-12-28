@@ -665,6 +665,8 @@ pub struct PlayerView {
     pub frame: Option<Arc<RenderImage>>,
     pub(super) frame_session: u64,
     pub frame_size: (u32, u32),
+    /// The shape `frame` is drawn at (see `PresentedFrame::shape`).
+    pub frame_shape: f64,
     /// Textures to free a few frames from now (`retire_textures`). Only the
     /// ID is kept: holding the image would keep its pixels (8 MB for a 1080p
     /// frame) alive after GPUI has uploaded and let go of them.
@@ -1315,6 +1317,7 @@ impl PlayerView {
             frame: None,
             frame_session: 0,
             frame_size: (0, 0),
+            frame_shape: 0.0,
             retired: VecDeque::new(),
             sub_images: HashMap::new(),
             outlined_sub_images: HashMap::new(),
@@ -1543,6 +1546,7 @@ impl PlayerView {
                 );
             }
             self.frame_size = (f.width, f.height);
+            self.frame_shape = f.shape;
             self.ui_stats.0 += 1;
             self.frames_taken += 1;
             chrome |= self.sequence_saw_frame(f.position);
@@ -8938,7 +8942,7 @@ impl PlayerView {
 
     /// A point in the window → the DVD picture's own pixels (for buttons).
     pub fn dvd_point(&self, p: gpui::Point<Pixels>) -> Option<(f32, f32)> {
-        let rect = super::render::video_rect(self.video_bounds.get(), self.frame_size, self.aspect, self.zoom);
+        let rect = super::render::video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.zoom);
         let (cw, ch) = self.player.subtitle_canvas();
         let (w, h) = (f32::from(rect.size.width), f32::from(rect.size.height));
         if cw == 0 || ch == 0 || w <= 0.0 || h <= 0.0 {
@@ -9294,17 +9298,9 @@ impl PlayerView {
             return None;
         }
         let ratio = match self.aspect {
-            Aspect::Auto => {
-                // The stream's own aspect, exact where the picture shown was
-                // resized to whole pixels; the picture's where they differ
-                // (rotated or cropped).
-                let shown = self.frame_size.0 as f32 / self.frame_size.1 as f32;
-                let stream = self.player.with_state(|s| s.video.as_ref().map(|v| v.display_aspect as f32));
-                match stream {
-                    Some(a) if a > 0.0 && (a / shown - 1.0).abs() < 0.02 => a,
-                    _ => shown,
-                }
-            }
+            // The picture's exact shape (rotated or cropped too), from the engine.
+            Aspect::Auto if self.frame_shape > 0.0 => self.frame_shape as f32,
+            Aspect::Auto => return None,
             Aspect::Ratio(r, _) => r as f32,
             Aspect::Stretch | Aspect::Fill => return None,
         };

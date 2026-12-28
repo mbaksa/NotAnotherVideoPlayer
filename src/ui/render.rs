@@ -328,12 +328,14 @@ impl Render for PlaylistDragPreview {
 }
 
 /// Where the picture goes inside `area`.
-pub fn video_rect(area: Bounds<Pixels>, img: (u32, u32), aspect: Aspect, zoom: f32) -> Bounds<Pixels> {
+/// Where a picture of the exact `shape` (width / height, from the engine:
+/// `PresentedFrame::shape`) is drawn in `area`.
+pub fn video_rect(area: Bounds<Pixels>, shape: f64, aspect: Aspect, zoom: f32) -> Bounds<Pixels> {
     let (aw, ah) = (f32::from(area.size.width), f32::from(area.size.height));
-    if img.0 == 0 || img.1 == 0 || aw <= 0.0 || ah <= 0.0 {
+    let ia = shape as f32;
+    if ia <= 0.0 || !ia.is_finite() || aw <= 0.0 || ah <= 0.0 {
         return area;
     }
-    let ia = img.0 as f32 / img.1 as f32;
     let (mut w, mut h) = match aspect {
         Aspect::Stretch => (aw, ah),
         Aspect::Fill => {
@@ -739,6 +741,7 @@ impl PlayerView {
 
         let frame = self.frame.clone();
         let fsize = self.frame_size;
+        let shape = self.frame_shape;
         let aspect = self.aspect;
         let zoom = self.zoom;
         let bcell = self.video_bounds.clone();
@@ -758,7 +761,6 @@ impl PlayerView {
         let grid_focus = self.sequence_grid_focus();
         let full_size = self.settings.sequence_full_size;
         let grid_inset = self.sequence_grid_inset(fullscreen);
-        let last_area = self.video_bounds.get();
 
         // Subtitles at the current position.
         let pos = self.player.position() - self.sub_delay;
@@ -843,7 +845,7 @@ impl PlayerView {
             move |b, _, window, _| {
                 // The picture itself is drawn beneath, by `picture::Picture`.
                 if frame.is_some() && grid_n == 0 {
-                    let r = picture_rect(b, fsize, aspect, zoom, window.scale_factor());
+                    let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
                     // Bitmap subtitles (PGS/DVD/DVB) are positioned on the video frame.
                     for (img, x, y, w, h, cw, ch) in bitmaps {
                         let (cw, ch) = if cw > 0 {
@@ -1009,7 +1011,7 @@ impl PlayerView {
                             return None;
                         }
                         let dpi = window.scale_factor();
-                        let rect = if has_frame { picture_rect(area, fsize, aspect, zoom, dpi) } else { area };
+                        let rect = if has_frame { picture_rect(area, fsize, shape, aspect, zoom, dpi) } else { area };
                         let subtitles = player
                             .update(cx, |this, cx| {
                                 this.text_subtitles(&texts, rect, area, fullscreen && show_controls, dpi, cx)
@@ -1039,112 +1041,38 @@ impl PlayerView {
         }
 
         // A sequence's cameras at once: their names, and a click picks one.
+        // Laid out from the video area of this very layout, as the pictures
+        // are (`Picture` reads it in prepaint): from the last one they lagged
+        // a frame behind them entering and leaving fullscreen.
         if grid_n > 0 {
-            let whole = Bounds::new(point(px(0.), px(0.)), last_area.size);
-            let mut cells: Vec<_> = grid_labels.into_iter().enumerate().collect();
-            // The large cell beneath, so the small ones over it take their clicks.
-            cells.sort_by_key(|(i, _)| Some(*i) != grid_focus);
-            for (i, (camera, name, records, waiting, lut)) in cells {
-                let cell = super::picture::grid_cell(whole, grid_n, grid_focus, grid_inset, i);
-                let picked = chosen == Some(camera);
-                let small = grid_focus.is_some_and(|f| f != i);
-                root = root.child(
-                    div()
-                        .id(("grid-cell", i))
-                        .absolute()
-                        .left(cell.origin.x)
-                        .top(cell.origin.y)
-                        .w(cell.size.width)
-                        .h(cell.size.height)
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .child(
-                            div().flex().child(
-                                div()
-                                    .m_1()
-                                    .px(px(if small { 4. } else { 8. }))
-                                    .py(px(1.))
-                                    .rounded(px(3.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(if small { 3. } else { 5. }))
-                                    .min_w_0()
-                                    .bg(gpui::rgba(if picked { 0xe8803acc } else { 0x000000a0 }))
-                                    .text_size(px(if small { 10. } else { 12. }))
-                                    .text_color(gpui::white())
-                                    // The camera heard now.
-                                    .when(heard == Some(camera), |d| {
-                                        d.child(super::widgets::icon(
-                                            crate::icons::Icon::VolumeHigh,
-                                            px(if small { 10. } else { 12. }),
-                                            gpui::white(),
-                                        ))
-                                    })
-                                    .child(div().truncate().child(format!("{} · {name}", camera + 1)))
-                                    // A colour transform (LUT) applied to its picture.
-                                    .when_some(lut, |d, label| {
-                                        d.child(
-                                            div()
-                                                .id(("grid-lut", i))
-                                                .flex_none()
-                                                .px(px(3.))
-                                                .rounded(px(2.))
-                                                .border_1()
-                                                .border_color(gpui::rgba(0xffffffb0))
-                                                .text_size(px(if small { 8. } else { 9. }))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .child("LUT")
-                                                .tooltip(tooltip(format!("Color transform: {label}"), t)),
-                                        )
-                                    }),
+            let player = cx.entity().downgrade();
+            let labels =
+                GridLabels { labels: grid_labels, n: grid_n, focus: grid_focus, inset: grid_inset, chosen, heard };
+            root = root.child(
+                canvas(
+                    move |area, window, cx| {
+                        let whole = Bounds::new(point(px(0.), px(0.)), area.size);
+                        let mut overlay = player.update(cx, |this, cx| this.grid_labels(whole, labels, cx)).ok()?;
+                        overlay.prepaint_as_root(
+                            area.origin,
+                            size(
+                                gpui::AvailableSpace::Definite(area.size.width),
+                                gpui::AvailableSpace::Definite(area.size.height),
                             ),
-                        )
-                        .when(records && waiting, |d| {
-                            d.child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(if small { 10. } else { 13. }))
-                                    .text_color(gpui::white())
-                                    .child("Seeking…"),
-                            )
-                        })
-                        .when(!records, |d| {
-                            d.child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(if small { 10. } else { 13. }))
-                                    .text_color(t.text_dim)
-                                    .child("No recording"),
-                            )
-                        })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                // Keys go to the player, not a playlist focused before.
-                                window.focus(&this.focus);
-                                cx.stop_propagation();
-                            }),
-                        )
-                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            if ev.click_count() > 1 {
-                                // A double click goes to and from fullscreen, as on any picture.
-                                if this.settings.double_click_fullscreen {
-                                    window.toggle_fullscreen();
-                                }
-                            } else {
-                                this.sequence_set_camera(camera, cx);
-                            }
-                        })),
-                );
-            }
+                            window,
+                            cx,
+                        );
+                        Some(overlay)
+                    },
+                    |_, overlay, window, cx| {
+                        if let Some(mut overlay) = overlay {
+                            overlay.paint(window, cx);
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
         }
 
         // A sequence's picture still from before a jump: it is shown darker.
@@ -4912,8 +4840,8 @@ impl Render for PlayerView {
         self.retire_textures(window);
         self.sequence_mark_painted();
         self.track_fullscreen(window);
-        let (frame, size, pad, aspect, zoom) =
-            (self.frame.clone(), self.frame_size, self.frame_pad, self.aspect, self.zoom);
+        let (frame, size, shape, pad, aspect, zoom) =
+            (self.frame.clone(), self.frame_size, self.frame_shape, self.frame_pad, self.aspect, self.zoom);
         let backdrop = self.frame.as_ref().and(self.frame_backdrop);
         let dimmed = self.sequence_picture_waiting();
         let mut grid = self.sequence_grid_paint();
@@ -4925,6 +4853,7 @@ impl Render for PlayerView {
             p.dimmed = dimmed;
             p.frame = frame;
             p.size = size;
+            p.shape = shape;
             p.pad = pad;
             p.backdrop = backdrop;
             p.aspect = aspect;
@@ -5433,4 +5362,129 @@ fn _assert_types(_: Hsla) {}
 
 fn video_cache_label(spec: crate::engine::thumbnails::ThumbnailSpec) -> String {
     format!("Cached filmstrip: {} x {} px, {} requested samples", spec.width, spec.height, spec.count)
+}
+
+/// What a sequence's grid shows over its cameras' pictures (see `grid_labels`).
+struct GridLabels {
+    labels: Vec<(usize, String, bool, bool, Option<String>)>,
+    n: usize,
+    focus: Option<usize>,
+    inset: super::picture::Corner,
+    chosen: Option<usize>,
+    heard: Option<usize>,
+}
+
+impl PlayerView {
+    /// The names over a sequence grid's cells, and their clicks, laid out in
+    /// `whole` (the video area, at the origin).
+    fn grid_labels(&mut self, whole: Bounds<Pixels>, labels: GridLabels, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let GridLabels { labels: grid_labels, n: grid_n, focus: grid_focus, inset: grid_inset, chosen, heard } = labels;
+        let mut cells_root = div().relative().size_full();
+        let mut cells: Vec<_> = grid_labels.into_iter().enumerate().collect();
+        // The large cell beneath, so the small ones over it take their clicks.
+        cells.sort_by_key(|(i, _)| Some(*i) != grid_focus);
+        for (i, (camera, name, records, waiting, lut)) in cells {
+            let cell = super::picture::grid_cell(whole, grid_n, grid_focus, grid_inset, i);
+            let picked = chosen == Some(camera);
+            let small = grid_focus.is_some_and(|f| f != i);
+            cells_root = cells_root.child(
+                div()
+                    .id(("grid-cell", i))
+                    .absolute()
+                    .left(cell.origin.x)
+                    .top(cell.origin.y)
+                    .w(cell.size.width)
+                    .h(cell.size.height)
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div().flex().child(
+                            div()
+                                .m_1()
+                                .px(px(if small { 4. } else { 8. }))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .flex()
+                                .items_center()
+                                .gap(px(if small { 3. } else { 5. }))
+                                .min_w_0()
+                                .bg(gpui::rgba(if picked { 0xe8803acc } else { 0x000000a0 }))
+                                .text_size(px(if small { 10. } else { 12. }))
+                                .text_color(gpui::white())
+                                // The camera heard now.
+                                .when(heard == Some(camera), |d| {
+                                    d.child(super::widgets::icon(
+                                        crate::icons::Icon::VolumeHigh,
+                                        px(if small { 10. } else { 12. }),
+                                        gpui::white(),
+                                    ))
+                                })
+                                .child(div().truncate().child(format!("{} · {name}", camera + 1)))
+                                // A colour transform (LUT) applied to its picture.
+                                .when_some(lut, |d, label| {
+                                    d.child(
+                                        div()
+                                            .id(("grid-lut", i))
+                                            .flex_none()
+                                            .px(px(3.))
+                                            .rounded(px(2.))
+                                            .border_1()
+                                            .border_color(gpui::rgba(0xffffffb0))
+                                            .text_size(px(if small { 8. } else { 9. }))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child("LUT")
+                                            .tooltip(tooltip(format!("Color transform: {label}"), t)),
+                                    )
+                                }),
+                        ),
+                    )
+                    .when(records && waiting, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(if small { 10. } else { 13. }))
+                                .text_color(gpui::white())
+                                .child("Seeking…"),
+                        )
+                    })
+                    .when(!records, |d| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(if small { 10. } else { 13. }))
+                                .text_color(t.text_dim)
+                                .child("No recording"),
+                        )
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            // Keys go to the player, not a playlist focused before.
+                            window.focus(&this.focus);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        if ev.click_count() > 1 {
+                            // A double click goes to and from fullscreen, as on any picture.
+                            if this.settings.double_click_fullscreen {
+                                window.toggle_fullscreen();
+                            }
+                        } else {
+                            this.sequence_set_camera(camera, cx);
+                        }
+                    })),
+            );
+        }
+        cells_root.into_any_element()
+    }
 }

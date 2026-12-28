@@ -329,6 +329,7 @@ struct Tile {
     lane: Lane,
     frame: Option<Arc<RenderImage>>,
     size: (u32, u32),
+    shape: f64,
     pad: u32,
     backdrop: Option<crate::engine::types::Backdrop>,
     /// Pictures taken from its player (the frame rate meter).
@@ -939,6 +940,7 @@ impl PlayerView {
                         lane: Lane { low: seq.quality != StreamQuality::High, ..Lane::silent() },
                         frame: None,
                         size: (0, 0),
+                        shape: 0.0,
                         pad: 0,
                         backdrop: None,
                         frames_taken: 0,
@@ -1038,6 +1040,7 @@ impl PlayerView {
         let main_frame = std::mem::replace(&mut self.frame, tile.frame.take());
         let main_painted = std::mem::replace(&mut self.frame_painted, tile.painted);
         let main_size = std::mem::replace(&mut self.frame_size, tile.size);
+        let main_shape = std::mem::replace(&mut self.frame_shape, tile.shape);
         let main_pad = std::mem::replace(&mut self.frame_pad, tile.pad);
         let main_backdrop = std::mem::replace(&mut self.frame_backdrop, tile.backdrop);
         self.frame_session = 0;
@@ -1048,6 +1051,7 @@ impl PlayerView {
                 tile.frame = main_frame;
                 tile.painted = main_painted;
                 tile.size = main_size;
+                tile.shape = main_shape;
                 tile.pad = main_pad;
                 tile.backdrop = main_backdrop;
                 tile.frames_taken = 0;
@@ -1133,6 +1137,7 @@ impl PlayerView {
                 dimmed: dims && seq.video.waiting(),
                 frame,
                 size: self.frame_size,
+                shape: self.frame_shape,
                 pad: self.frame_pad,
                 backdrop: self.frame_backdrop,
             });
@@ -1146,6 +1151,7 @@ impl PlayerView {
                     dimmed: dims && tile.lane.waiting(),
                     frame,
                     size: tile.size,
+                    shape: tile.shape,
                     pad: tile.pad,
                     backdrop: tile.backdrop,
                 });
@@ -1368,6 +1374,7 @@ impl PlayerView {
                 }
                 tile.painted = false;
                 tile.size = (f.width, f.height);
+                tile.shape = f.shape;
                 tile.pad = f.pad;
                 tile.backdrop = f.backdrop;
                 tile.frames_taken += 1;

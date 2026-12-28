@@ -701,6 +701,17 @@ fn presented_size(w: i32, h: i32, vf: &VideoFrame, target: (u32, u32), enlarge: 
     (dw.max(2), exact_h.max(2))
 }
 
+/// The exact shape (width / height) a `w`×`h` picture is drawn at: the
+/// picture's as decoded (before a GPU resize, `VideoFrame::source`), with its
+/// pixel aspect. The only place it is worked out: the sizes pictures are
+/// resized to are rounded to whole (even) pixels, so theirs is a little off,
+/// differently at each size.
+pub fn picture_shape(w: i32, h: i32, vf: &VideoFrame) -> f64 {
+    let (w, h, sar) = vf.source.unwrap_or((w, h, vf.sar));
+    let sar = if sar.is_finite() && sar > 0.0 { sar } else { 1.0 };
+    f64::from(w.max(1)) * sar / f64::from(h.max(1))
+}
+
 /// The size a hardware-decoded `w`×`h` picture is resized to on the GPU for
 /// `target` (see `decoder::GpuScaler`): [`output_size`] without enlarging,
 /// with an even height too when resized (NV12 halves it for chroma).
@@ -1293,7 +1304,17 @@ fn prepare(ctx: &SessionCtx, conv: &mut Converter, vf: &VideoFrame, stats: &mut 
     let position = (vf.pts - ctx.start_time.get()).max(0.0);
     // Transparent: the screen draws the backdrop beneath it.
     let backdrop = if super::alpha::has_alpha(vf.frame.format()) { *ctx.backdrop.lock() } else { None };
-    Some(PresentedFrame { session_id: ctx.id, width: dw, height: dh, pad: PRESENT_PAD, bgra, position, backdrop })
+    let shape = picture_shape(w, h, vf);
+    Some(PresentedFrame {
+        session_id: ctx.id,
+        width: dw,
+        height: dh,
+        pad: PRESENT_PAD,
+        bgra,
+        position,
+        backdrop,
+        shape,
+    })
 }
 
 /// ffplay's `compute_target_delay`: stretch or shrink the wait so the video
@@ -1673,6 +1694,34 @@ mod tests {
         }
         // At its own size it is shown as it is.
         assert_eq!(presented_size(w, h, &vf, (1332, 1000), false), (1332, 1000));
+    }
+
+    #[test]
+    fn the_shape_drawn_is_the_decoded_one_at_every_size() {
+        // A 16:9 camera resized on the GPU for cells of several sizes: the
+        // even sizes miss 16:9 differently, the shape drawn never does.
+        for target in [(1707, 1000), (853, 500), (641, 361), (1279, 719)] {
+            let (w, h) = gpu_size(2560, 1440, 1.0, target);
+            let vf = VideoFrame {
+                frame: test_frame(ff::AVPixelFormat::AV_PIX_FMT_NV12, w, h),
+                pts: 0.0,
+                duration: 0.0,
+                serial: 0,
+                sar: 1.0,
+                source: Some((2560, 1440, 1.0)),
+            };
+            assert_eq!(picture_shape(w, h, &vf), 16.0 / 9.0, "{target:?}: {w}x{h}");
+        }
+        // Not resized: its own size and pixel aspect (a DVD's 720×480 at 32:27).
+        let vf = VideoFrame {
+            frame: test_frame(ff::AVPixelFormat::AV_PIX_FMT_YUV420P, 720, 480),
+            pts: 0.0,
+            duration: 0.0,
+            serial: 0,
+            sar: 32.0 / 27.0,
+            source: None,
+        };
+        assert!((picture_shape(720, 480, &vf) - 16.0 / 9.0).abs() < 1e-12);
     }
 
     fn test_frame(fmt: ff::AVPixelFormat, w: i32, h: i32) -> Frame {

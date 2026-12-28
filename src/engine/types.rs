@@ -821,6 +821,10 @@ pub struct PresentedFrame {
     /// Set when the picture is transparent (straight alpha in `bgra`): what
     /// to draw beneath it.
     pub backdrop: Option<Backdrop>,
+    /// The exact shape the picture is drawn at, width / height (see
+    /// `present::picture_shape`): its size, rounded to whole pixels, misses
+    /// it a little, differently at each size.
+    pub shape: f64,
 }
 
 /// One displayed subtitle event.
