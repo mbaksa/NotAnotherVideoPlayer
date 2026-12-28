@@ -390,6 +390,9 @@ pub(super) struct SequencePlayback {
     fixed_markers: Vec<crate::sequence::Marker>,
     /// The rough cut (`program.rs`).
     pub program: super::program::Program,
+    /// Clips moving to where a synchronization placed them: where they were
+    /// drawn before, and when the move starts (`LiveSync`).
+    slides: std::collections::HashMap<PathBuf, (f64, Instant)>,
     /// Plays the sound when it doesn't come from the camera on screen.
     audio_player: Option<Player>,
     video: Lane,
@@ -485,6 +488,7 @@ impl SequencePlayback {
             source: None,
             fixed_markers: Vec::new(),
             program: Default::default(),
+            slides: Default::default(),
             audio_player: None,
             video: Lane::default(),
             sound: Lane::blind(),
@@ -700,6 +704,33 @@ fn marker_meaning(color: &str) -> &'static str {
     }
 }
 
+/// What `paint_lanes` draws beyond the clips where they are: clips sliding
+/// (where from, how far, eased), and while a synchronization analyses the
+/// recordings' sound, how far each is.
+struct LaneLook {
+    slides: std::collections::HashMap<PathBuf, (f64, f32)>,
+    analysed: Option<std::collections::HashMap<PathBuf, f32>>,
+}
+
+/// How long a clip takes to slide to where a synchronization placed it.
+const SLIDE: Duration = Duration::from_millis(450);
+
+/// A synchronization by audio under way, its sequence open while it goes
+/// (`live_sync_event`): the recordings by camera first, each clip showing
+/// how far its sound's analysis is, then each sliding to where it was placed.
+pub(super) struct LiveSync {
+    /// The sequence's file.
+    pub path: PathBuf,
+    /// How far each recording's analysis is, 0 to 1.
+    pub analysed: std::collections::HashMap<PathBuf, f32>,
+    /// The clips in the order they were placed (for the slides).
+    pub order: Vec<PathBuf>,
+    /// The sequence was put in the playlist and opened.
+    pub opened: bool,
+    /// The clips are where they were placed.
+    pub placed: bool,
+}
+
 /// Ruler steps, in seconds, from a second to a day.
 const STEPS: &[f64] =
     &[1., 2., 5., 10., 15., 30., 60., 120., 300., 600., 900., 1800., 3600., 7200., 10800., 21600., 43200., 86400.];
@@ -782,6 +813,143 @@ impl PlayerView {
             self.sequence_colors_changed(cx);
         }
         true
+    }
+
+    /// A synchronization's event (see `LiveSync`). The first timeline (the
+    /// recordings by camera) is put in the playlist after `after` and opened
+    /// paused; the last one (where they were placed) is opened in its place,
+    /// at the same time, and the clips slide there.
+    pub(super) fn live_sync_event(
+        &mut self,
+        event: crate::engine::audio_alignment::SyncEvent,
+        after: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::engine::audio_alignment::SyncEvent;
+        let Some(live) = self.live_sync.as_mut() else { return };
+        match event {
+            SyncEvent::Analysing(path, done) => {
+                live.analysed.insert(path, done);
+            }
+            SyncEvent::Placed(order) => live.order = order,
+            SyncEvent::Written if !live.opened => {
+                live.opened = true;
+                let path = live.path.clone();
+                let source = MediaSource::File(path.clone());
+                self.enqueue_at(after, vec![source.clone()], window, cx);
+                if let Some(index) = self.playlist.items.iter().rposition(|item| item.source == source) {
+                    self.open_playlist_item_paused(index, window, cx);
+                }
+            }
+            SyncEvent::Written => {
+                live.placed = true;
+                let (path, order) = (live.path.clone(), std::mem::take(&mut live.order));
+                self.sequence_reopen_placed(&path, &order, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The sequence in `path` again (rewritten while it is open): at the same
+    /// time and pause, its clips sliding from where they were to where they
+    /// are now, one after another in `order`.
+    fn sequence_reopen_placed(&mut self, path: &Path, order: &[PathBuf], cx: &mut Context<Self>) {
+        /// The first clip moves at once, each next one this much later.
+        const STAGGER: Duration = Duration::from_millis(90);
+        /// The whole procession is never longer than this.
+        const LONGEST: Duration = Duration::from_millis(1800);
+        let Some(seq) = self.sequence.as_ref().filter(|seq| seq.source.as_deref() == Some(path)) else { return };
+        let before: std::collections::HashMap<PathBuf, f64> =
+            seq.model.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.path.clone(), c.start))).collect();
+        let position = self.sequence_position().unwrap_or(0.0);
+        let paused = self.sequence_paused();
+        if !self.open_sequence(path, paused, cx) {
+            return;
+        }
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let now = Instant::now();
+        let moved: Vec<&PathBuf> = order
+            .iter()
+            .chain(before.keys().filter(|p| !order.contains(p)))
+            .filter(|p| {
+                let to = seq.model.tracks.iter().flat_map(|t| &t.clips).find(|c| &c.path == *p).map(|c| c.start);
+                to.zip(before.get(*p)).is_some_and(|(to, from)| (to - from).abs() > 1e-3)
+            })
+            .collect();
+        let step = if moved.len() > 1 { STAGGER.min(LONGEST / moved.len() as u32) } else { STAGGER };
+        for (i, p) in moved.into_iter().enumerate() {
+            seq.slides.insert(p.clone(), (before[p], now + step * i as u32));
+        }
+        // The view shows the whole timeline: the clips may go anywhere in it.
+        seq.view = seq.fit_all();
+        let end = seq.model.duration();
+        self.sequence_seek(position.min(end), cx);
+        self.sequence_slide_frames(cx);
+    }
+
+    /// Redraws the timeline each frame while clips slide (`sequence_reopen_placed`).
+    fn sequence_slide_frames(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let sliding = this.update(cx, |view, cx| {
+                    let Some(seq) = view.sequence.as_mut() else { return false };
+                    let now = Instant::now();
+                    seq.slides.retain(|_, (_, begin)| now < *begin + SLIDE);
+                    cx.notify();
+                    !seq.slides.is_empty()
+                });
+                if !matches!(sliding, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Where each sliding clip is drawn now: where it was, and how far (0 to
+    /// 1, eased) it has gone towards where it is.
+    fn sequence_slide_positions(seq: &SequencePlayback) -> std::collections::HashMap<PathBuf, (f64, f32)> {
+        let now = Instant::now();
+        seq.slides
+            .iter()
+            .map(|(path, (from, begin))| {
+                let t = now.saturating_duration_since(*begin).as_secs_f32() / SLIDE.as_secs_f32();
+                let t = t.clamp(0.0, 1.0);
+                // Ease in and out.
+                let eased = t * t * (3.0 - 2.0 * t);
+                (path.clone(), (*from, eased))
+            })
+            .collect()
+    }
+
+    /// What the synchronization making `seq` is doing, for the timeline's header.
+    fn live_sync_status(&self, seq: &SequencePlayback) -> Option<String> {
+        let live = self.live_sync_of(seq)?;
+        if live.placed {
+            return None;
+        }
+        // A camera's picture and sound are one recording.
+        let total = seq
+            .model
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .map(|c| &c.path)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let done = live.analysed.values().filter(|d| **d >= 1.0).count().min(total);
+        Some(if done < total {
+            format!("Analysing the sound · {done} of {total}")
+        } else {
+            "Placing the clips…".to_owned()
+        })
+    }
+
+    /// The synchronization under way that makes `seq`, if any.
+    fn live_sync_of(&self, seq: &SequencePlayback) -> Option<&LiveSync> {
+        self.live_sync.as_ref().filter(|live| seq.source.as_deref() == Some(live.path.as_path()))
     }
 
     pub(super) fn close_sequence(&mut self) {
@@ -2312,6 +2480,9 @@ impl PlayerView {
                 model.clock_label(playhead)
             )))
             .when(paused, |d| d.child(div().text_size(px(11.)).text_color(t.text_dim).child("paused")))
+            .when_some(self.live_sync_status(seq), |d, status| {
+                d.child(div().text_size(px(11.)).text_color(t.accent).child(status))
+            })
             .child(div().flex_1())
             .child(self.sequence_chip(
                 "seq-skip",
@@ -2724,6 +2895,10 @@ impl PlayerView {
         let painted = model.clone();
         let in_out = self.in_out;
         let program = seq.source.is_some().then(|| seq.program.preview(position));
+        let look = LaneLook {
+            slides: Self::sequence_slide_positions(seq),
+            analysed: self.live_sync_of(seq).filter(|live| !live.placed).map(|live| live.analysed.clone()),
+        };
         let lanes_canvas = canvas(
             move |bounds, _, _| lane_bounds.set(bounds),
             move |bounds, _, window, _| {
@@ -2739,6 +2914,7 @@ impl PlayerView {
                     (lane, scroll),
                     in_out,
                     program.as_deref(),
+                    &look,
                     theme,
                 )
             },
@@ -3187,6 +3363,7 @@ fn paint_lanes(
     (lane, scroll): (f32, f32),
     in_out: (Option<f64>, Option<f64>),
     program: Option<&[super::program::Cut]>,
+    look: &LaneLook,
     t: Theme,
 ) {
     let width = f32::from(bounds.size.width);
@@ -3260,12 +3437,29 @@ fn paint_lanes(
         let Some(track) = SequencePlayback::camera_track(camera) else { continue };
         let video = camera.video.is_some();
         let default = if video { 0x4a6fa5 } else { 0x4f8a5b };
-        for clip in model.tracks[track].clips.iter().filter(|c| c.start <= b && c.end() >= a) {
+        for clip in &model.tracks[track].clips {
+            // Sliding to where a synchronization placed it.
+            let start =
+                look.slides.get(&clip.path).map_or(clip.start, |(from, e)| from + (clip.start - from) * *e as f64);
+            if start > b || start + clip.duration < a {
+                continue;
+            }
+            let x = x_of(start);
+            let w = (x_of(start + clip.duration) - x).max(1.);
+            let dim = |color: Hsla| if row == active { color } else { color.opacity(0.7) };
+            if let Some(analysed) = &look.analysed {
+                // Its sound being analysed: faint, filling as it goes.
+                let done = analysed.get(&clip.path).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                let grey: Hsla = rgb(0x707070).into();
+                row_rect(x, y + 3., w, lane - 6., grey.opacity(0.3));
+                row_rect(x, y + 3., w * done, lane - 6., dim(grey));
+                if w > 6. {
+                    row_rect(x, y + 3., 1., lane - 6., rgb(0x101010).into());
+                }
+                continue;
+            }
             let base = clip.color.as_deref().and_then(clip_color).unwrap_or(default);
-            let color: Hsla = rgb(base).into();
-            let color = if row == active { color } else { color.opacity(0.7) };
-            let x = x_of(clip.start);
-            let w = (x_of(clip.end()) - x).max(1.);
+            let color = dim(rgb(base).into());
             row_rect(x, y + 3., w, lane - 6., color);
             if w > 6. {
                 // A thin dark edge between consecutive clips.

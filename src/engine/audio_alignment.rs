@@ -15,9 +15,9 @@ use super::{EngineConfig, MediaInfo, TrackId, TrackKind, probe, waveform};
 use anyhow::Context;
 use landmarks::{Landmarks, Outcome};
 use matching::Features;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The clip colours DaVinci Resolve offers, by the names its API uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -223,6 +223,7 @@ struct Source {
     recording_start: Option<i64>,
 }
 
+#[derive(Default)]
 pub(crate) struct ExportReport {
     pub matched: usize,
     pub timestamp_aligned: usize,
@@ -243,6 +244,22 @@ pub(crate) struct ExportReport {
     pub unreadable: Vec<String>,
     /// Files whose name time disagreed with their own clock, placed by the clock.
     pub corrected: Vec<String>,
+    /// Why nothing could be synchronized, when it couldn't: the timeline then
+    /// holds the clips by camera, one after another.
+    pub failed: Option<String>,
+    /// The clips in the order they were placed (the reference first).
+    pub placed_order: Vec<PathBuf>,
+}
+
+/// How a synchronization goes, as it goes (`synchronize_to_otio`).
+pub(crate) enum SyncEvent {
+    /// The timeline so far is in the destination file: at first the clips by
+    /// camera, one after another; at the end, where they were placed.
+    Written,
+    /// How far the analysis of a recording's sound is, 0 to 1 (1: done).
+    Analysing(PathBuf, f32),
+    /// The order clips were placed in, before the timeline with them is written.
+    Placed(Vec<PathBuf>),
 }
 
 pub(crate) fn synchronize_to_otio(
@@ -252,21 +269,78 @@ pub(crate) fn synchronize_to_otio(
     directory: &Path,
     destination: &Path,
     options: &ExportOptions,
+    events: &dyn Fn(SyncEvent),
 ) -> anyhow::Result<ExportReport> {
     let mut seen = HashSet::new();
     let mut sources = Vec::new();
     for path in paths {
         let path = path.canonicalize().with_context(|| format!("Could not open {}", path.display()))?;
         if seen.insert(path.clone()) {
-            sources.push(prepare(path, cfg, directory)?);
+            sources.push(probe_source(path, cfg)?);
         }
     }
     anyhow::ensure!(sources.len() >= 2, "Select at least two distinct local recordings");
+    // At once: the recordings by camera, to watch while their sound is analysed.
+    let name = file_name(destination);
+    let by_camera = by_camera(&sources, name.clone());
+    // No "x" before every name: nothing is placed, and it is what an editor
+    // gets if nothing can be.
+    otio::write(&by_camera, destination, &ExportOptions { mark_names: false, ..options.clone() })?;
+    events(SyncEvent::Written);
+    for source in &mut sources {
+        let path = source.clip.path.clone();
+        analyse(source, cfg, directory, &|done| events(SyncEvent::Analysing(path.clone(), done)));
+        events(SyncEvent::Analysing(path, 1.0));
+    }
     let requested_reference = requested_reference.map(std::fs::canonicalize).transpose()?;
-    let (sequence, report) = assemble(&mut sources, requested_reference.as_deref(), directory, file_name(destination))?;
+    let (sequence, report) = match assemble(&mut sources, requested_reference.as_deref(), directory, name) {
+        Ok(done) => done,
+        // Nothing in step: the clips stay by camera, a start for an editor.
+        Err(err) => {
+            let unmatched = sources.iter().map(|s| file_name(&s.clip.path)).collect();
+            let report = ExportReport { unmatched, failed: Some(format!("{err:#}")), ..ExportReport::default() };
+            return Ok(report);
+        }
+    };
+    events(SyncEvent::Placed(report.placed_order.clone()));
     otio::write(&sequence, destination, options)?;
+    events(SyncEvent::Written);
     let summary = options.report.then(|| report::write(&sequence, destination)).transpose()?;
     Ok(ExportReport { summary, ..report })
+}
+
+/// The recordings by camera, each camera's one after another (by recording
+/// time, then name) from the start, a second apart, none placed.
+fn by_camera(sources: &[Source], name: String) -> Sequence {
+    let second = waveform::SYNC_RATE as i64;
+    let mut order: Vec<usize> = (0..sources.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&sources[a], &sources[b]);
+        (a.recording_start.is_none(), a.recording_start, &a.clip.path).cmp(&(
+            b.recording_start.is_none(),
+            b.recording_start,
+            &b.clip.path,
+        ))
+    });
+    let mut ends: HashMap<&str, i64> = HashMap::new();
+    let mut entries = Vec::new();
+    for index in order {
+        let source = &sources[index];
+        let end = ends.entry(source.group.as_str()).or_insert(0);
+        let mut clip = source.clip.clone();
+        clip.start = *end;
+        *end += clip.duration + second;
+        entries.push((source.label.clone(), source.group.clone(), clip, false));
+    }
+    let fps = sources.iter().filter_map(|s| s.fps).next().unwrap_or(25.0);
+    let mut tracks = lay_out(entries, fps, 3);
+    for track in &mut tracks {
+        if let Some(name) = track.name.strip_prefix("Unmatched · ") {
+            track.name = name.to_owned();
+        }
+    }
+    let reference = sources.first().map(|s| s.clip.path.clone()).unwrap_or_default();
+    Sequence { name, fps, reference, tracks, markers: Vec::new(), wall_clock: None }
 }
 
 /// Some recorders name a file a few seconds off now and then (a Reolink
@@ -554,6 +628,7 @@ pub(crate) fn sequence_from_names_to_otio(
         summary,
         events: sequence.markers.len(),
         skipped_copies: copies,
+        ..ExportReport::default()
     })
 }
 
@@ -580,7 +655,8 @@ fn file_name(path: &Path) -> String {
     path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
-fn prepare(path: PathBuf, cfg: &EngineConfig, directory: &Path) -> anyhow::Result<Source> {
+/// What a recording is (streams, length, camera), its sound not analysed yet.
+fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
     let (result, media, timecode) =
         probe::sequence_media(&path, cfg).with_context(|| format!("Could not inspect {}", path.display()))?;
     anyhow::ensure!(
@@ -600,36 +676,6 @@ fn prepare(path: PathBuf, cfg: &EngineConfig, directory: &Path) -> anyhow::Resul
     let source_timecode = timecode.as_deref().zip(fps).and_then(|(label, rate)| SourceTimecode::parse(label, rate));
     let recording_start = video.and_then(|_| recording_time(&media));
     let (group, label) = camera_group(&path, &media, video.is_some());
-    let analysis = if let Some(stream) = audio {
-        // Missing or outdated analysis is filled on demand. A bad stream can
-        // still be carried in the sequence as an unmatched clip.
-        let prepared = (|| {
-            if waveform::open_sync_cached(&path, stream, directory).is_err() {
-                waveform::load_or_generate_with_sync(
-                    &path,
-                    cfg,
-                    stream,
-                    directory,
-                    false,
-                    true,
-                    &AtomicBool::new(false),
-                    &waveform::Progress::default(),
-                    &|| true,
-                )?;
-            }
-            anyhow::Ok((matching::features(&path, stream, directory)?, landmarks::landmarks(&path, stream, directory)?))
-        })();
-        match prepared {
-            Ok(analysis) => Some(analysis),
-            Err(err) => {
-                log::warn!("Could not prepare synchronization audio for {}: {err:#}", path.display());
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let (features, landmarks) = analysis.unzip();
     Ok(Source {
         clip: SequenceClip {
             path,
@@ -647,10 +693,45 @@ fn prepare(path: PathBuf, cfg: &EngineConfig, directory: &Path) -> anyhow::Resul
         group,
         label,
         fps,
-        features,
-        landmarks,
+        features: None,
+        landmarks: None,
         recording_start,
     })
+}
+
+/// The sound's features for matching, from NAVP's cache or worked out now
+/// (`progress` hears how far, 0 to 1). A bad stream leaves the recording
+/// without them: it is carried in the sequence as an unmatched clip.
+fn analyse(source: &mut Source, cfg: &EngineConfig, directory: &Path, progress: &dyn Fn(f32)) {
+    let Some(stream) = source.clip.audio else { return };
+    let path = source.clip.path.clone();
+    let prepared = (|| {
+        if waveform::open_sync_cached(&path, stream, directory).is_err() {
+            let percent = waveform::Progress::default();
+            waveform::load_or_generate_with_sync(
+                &path,
+                cfg,
+                stream,
+                directory,
+                false,
+                true,
+                &AtomicBool::new(false),
+                &percent,
+                &|| {
+                    progress(percent.percent.load(Ordering::Relaxed) as f32 / 100.0);
+                    true
+                },
+            )?;
+        }
+        anyhow::Ok((matching::features(&path, stream, directory)?, landmarks::landmarks(&path, stream, directory)?))
+    })();
+    match prepared {
+        Ok((features, landmarks)) => {
+            source.features = Some(features);
+            source.landmarks = Some(landmarks);
+        }
+        Err(err) => log::warn!("Could not prepare synchronization audio for {}: {err:#}", path.display()),
+    }
 }
 
 /// FFmpeg exposes a MOV/MP4 recording date in UTC. Filesystem dates are
@@ -967,6 +1048,7 @@ fn assemble(
     }
     .0;
     let mut aligned = VecDeque::from([reference]);
+    let mut order = vec![reference];
     sources[reference].clip.confidence = Some(1.0);
     // Exhaust matching by audio before the camera clock narrows the search,
     // then let every clip that confirmed it serve as an anchor in turn.
@@ -976,6 +1058,7 @@ fn assemble(
             if confirmed.is_empty() {
                 break;
             }
+            order.extend(&confirmed);
             aligned.extend(confirmed);
             continue;
         };
@@ -993,9 +1076,15 @@ fn assemble(
         for (index, found) in matches {
             place(sources, anchor, index, &found);
             aligned.push_back(index);
+            order.push(index);
         }
     }
     place_by_recording_times(sources);
+    let mut by_time: Vec<usize> =
+        (0..sources.len()).filter(|i| !order.contains(i) && sources[*i].clip.placed()).collect();
+    by_time.sort_by_key(|&i| sources[i].clip.start);
+    order.extend(by_time);
+    let placed_order = order.iter().map(|&i| sources[i].clip.path.clone()).collect();
     let matched = sources.iter().filter(|s| s.clip.confidence.is_some()).count();
     anyhow::ensure!(matched > 1, "No reliable shared audio was found between the selected recordings");
     let timestamp_aligned = sources.iter().filter(|s| s.clip.timestamp_aligned).count();
@@ -1046,6 +1135,8 @@ fn assemble(
         skipped_copies: 0,
         unreadable: Vec::new(),
         corrected: Vec::new(),
+        failed: None,
+        placed_order,
     };
     Ok((Sequence { name, fps, reference: reference_path, tracks, markers: Vec::new(), wall_clock: None }, report))
 }
@@ -1283,14 +1374,32 @@ mod tests {
             write_wav(&recorder, &pcm)?;
             write_wav(&sample, &pcm[start..end])?;
             write_wav(&silent, &vec![0; waveform::SYNC_RATE * 2])?;
+            let seen = std::sync::Mutex::new(Vec::new());
             let report = synchronize_to_otio(
-                vec![sample.clone(), silent, recorder.clone()],
+                vec![sample.clone(), silent.clone(), recorder.clone()],
                 None,
                 &EngineConfig::default(),
                 &root,
                 &output,
                 &ExportOptions::default(),
+                &|event| {
+                    seen.lock().unwrap().push(match event {
+                        SyncEvent::Written => "written".to_owned(),
+                        SyncEvent::Analysing(path, done) if done >= 1.0 => format!("analysed {}", file_name(&path)),
+                        SyncEvent::Analysing(..) => return,
+                        SyncEvent::Placed(order) => {
+                            format!("placed {:?}", order.iter().map(|p| file_name(p)).collect::<Vec<_>>())
+                        }
+                    })
+                },
             )?;
+            // By camera at once, each sound analysed, then placed.
+            let seen = seen.into_inner().unwrap();
+            assert_eq!(seen.first().map(String::as_str), Some("written"));
+            assert_eq!(seen.iter().filter(|e| e.starts_with("analysed")).count(), 3);
+            assert_eq!(seen[seen.len() - 2], r#"placed ["recorder", "sample"]"#);
+            assert_eq!(seen.last().map(String::as_str), Some("written"));
+            assert!(report.failed.is_none());
             assert_eq!(report.reference, "recorder");
             assert_eq!(report.matched, 2);
             assert_eq!(report.unmatched, ["other"]);
@@ -1298,6 +1407,28 @@ mod tests {
             let timeline: serde_json::Value = serde_json::from_slice(&std::fs::read(output)?)?;
             let tracks = timeline["tracks"]["children"].as_array().unwrap();
             assert_eq!(tracks.len(), 2);
+            // Nothing shared: no error, the recordings stay by camera.
+            let quiet = root.join("quiet.wav");
+            write_wav(&quiet, &vec![0; waveform::SYNC_RATE * 3])?;
+            let apart = root.join("apart.otio");
+            let apart_report = synchronize_to_otio(
+                vec![silent.clone(), quiet],
+                None,
+                &EngineConfig::default(),
+                &root,
+                &apart,
+                &ExportOptions::default(),
+                &|_| {},
+            )?;
+            assert!(apart_report.failed.is_some());
+            let apart: serde_json::Value = serde_json::from_slice(&std::fs::read(apart)?)?;
+            let clips: usize = apart["tracks"]["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["children"].as_array().unwrap().iter().filter(|c| c["OTIO_SCHEMA"] == "Clip.2").count())
+                .sum();
+            assert_eq!(clips, 2);
             assert_eq!(tracks[0]["children"][0]["name"], "recorder.wav");
             assert_eq!(tracks[1]["children"][0]["source_range"]["duration"]["value"], 75);
             assert_eq!(tracks[1]["children"][1]["name"], "sample.wav");
@@ -1350,6 +1481,7 @@ mod tests {
             Path::new(&std::env::var("NAVP_SYNC_CACHE")?),
             Path::new(&std::env::var("NAVP_SYNC_OUTPUT")?),
             &ExportOptions::default(),
+            &|_| {},
         )?;
         eprintln!(
             "{:.1} s: {} matched to {}, {} by recording time, edited {:?}, unmatched {:?}, largest drift {:?}",

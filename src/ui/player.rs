@@ -817,6 +817,8 @@ pub struct PlayerView {
     generation_request_epoch: u64,
     source_barcode_import: SourceBarcodeImportQueue,
     pub(super) sequence_export_running: bool,
+    /// A synchronization by audio under way, its sequence open (`LiveSync`).
+    pub(super) live_sync: Option<super::sequence_view::LiveSync>,
     pub(super) bitrate_generation: super::bitrate_generation::BitrateGeneration,
     pub(super) background_tasks: TaskRegistry,
     generation_checkpoint_owner: Option<GenerationCheckpointOwner>,
@@ -1435,6 +1437,7 @@ impl PlayerView {
             generation_request_epoch: 0,
             source_barcode_import: SourceBarcodeImportQueue::default(),
             sequence_export_running: false,
+            live_sync: None,
             bitrate_generation: Default::default(),
             background_tasks: TaskRegistry::default(),
             generation_checkpoint_owner: None,
@@ -2899,28 +2902,74 @@ impl PlayerView {
                 let busy = if by_names { "Placing recordings by their file-name times…" } else { "Synchronizing selected recordings…" };
                 let _ = this.update(cx, |view, cx| view.osd(busy, cx));
                 let (send, receive) = futures::channel::oneshot::channel();
+                let (events, mut heard) = futures::channel::mpsc::unbounded();
                 let destination = output.clone();
+                if !by_names {
+                    // Opened at once, to watch the clips find their places.
+                    let _ = this.update(cx, |view, _| {
+                        view.live_sync = Some(super::sequence_view::LiveSync {
+                            path: output.clone(),
+                            analysed: Default::default(),
+                            order: Vec::new(),
+                            opened: false,
+                            placed: false,
+                        });
+                    });
+                }
                 std::thread::Builder::new().name("audio-alignment".into()).spawn(move || {
                     super::background_priority::lower();
                     let result = if by_names {
                         engine::audio_alignment::sequence_from_names_to_otio(paths, &config, &destination, &options)
                     } else {
-                        engine::audio_alignment::synchronize_to_otio(paths, reference, &config, &cache, &destination, &options)
+                        engine::audio_alignment::synchronize_to_otio(
+                            paths,
+                            reference,
+                            &config,
+                            &cache,
+                            &destination,
+                            &options,
+                            &|event| {
+                                let _ = events.unbounded_send(event);
+                            },
+                        )
                     };
+                    drop(events);
                     let _ = send.send(result);
                 })?;
+                while let Some(event) = heard.next().await {
+                    let _ = this.update_in(cx, |view, window, cx| {
+                        let items = &view.playlist.items;
+                        let after = items.iter().rposition(|item| ids.contains(&item.id)).map_or(items.len(), |i| i + 1);
+                        view.live_sync_event(event, after, window, cx);
+                    });
+                }
                 let report = receive.await??;
                 Ok::<_, anyhow::Error>(Some((output, report)))
             }
             .await;
             let _ = this.update_in(cx, |view, window, cx| {
                 view.sequence_export_running = false;
+                // Put in the playlist and opened while it was made.
+                let live = view.live_sync.take().is_some_and(|live| live.opened);
                 match result {
+                    Ok(Some((path, report))) if report.failed.is_some() => {
+                        if !live {
+                            let items = &view.playlist.items;
+                            let at =
+                                items.iter().rposition(|item| ids.contains(&item.id)).map_or(items.len(), |i| i + 1);
+                            view.enqueue_at(at, vec![MediaSource::File(path)], window, cx);
+                        }
+                        let why = report.failed.as_deref().unwrap_or_default();
+                        view.osd(format!("Could not synchronize · {why} · the recordings are on the timeline by camera"), cx);
+                    }
                     Ok(Some((path, report))) => {
                         // After the last recording it was made from, if the playlist still holds it.
-                        let items = &view.playlist.items;
-                        let at = items.iter().rposition(|item| ids.contains(&item.id)).map_or(items.len(), |i| i + 1);
-                        view.enqueue_at(at, vec![MediaSource::File(path.clone())], window, cx);
+                        if !live {
+                            let items = &view.playlist.items;
+                            let at =
+                                items.iter().rposition(|item| ids.contains(&item.id)).map_or(items.len(), |i| i + 1);
+                            view.enqueue_at(at, vec![MediaSource::File(path.clone())], window, cx);
+                        }
                         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                         if let Some(summary) = &report.summary {
                             log::info!("Synchronization report: {}", summary.display());
@@ -7239,6 +7288,12 @@ impl PlayerView {
         self.settings.save();
         self.saved_volume = (self.settings.volume, self.settings.muted);
         self.resume.save();
+    }
+
+    /// Opens playlist item `idx`, paused (a sequence being made).
+    pub(super) fn open_playlist_item_paused(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.playlist.choose(idx);
+        self.start_item(idx, true, true, window, cx);
     }
 
     /// Plays playlist item `idx` because the user chose it (paused instead
