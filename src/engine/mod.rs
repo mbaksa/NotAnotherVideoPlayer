@@ -130,11 +130,19 @@ impl Controls {
     }
 }
 
+impl Shared {
+    pub fn wake(&self) {
+        let wake = self.wake.lock().clone();
+        wake();
+    }
+}
+
 /// State visible to the UI.
 pub struct Shared {
     pub state: Mutex<PlaybackState>,
     pub frame_slot: Mutex<Option<PresentedFrame>>,
-    pub wake: Box<dyn Fn() + Send + Sync>,
+    /// Wakes the UI. Two players can trade theirs (`Player::swap_wake`).
+    wake: Mutex<Arc<dyn Fn() + Send + Sync>>,
     pub events: Sender<PlayerEvent>,
     pub current_session: AtomicU64,
     next_id: AtomicU64,
@@ -336,7 +344,7 @@ impl SessionCtx {
         }
         if self.is_current() {
             let _ = self.shared.events.send(ev);
-            (self.shared.wake)();
+            self.shared.wake();
         }
     }
 
@@ -390,14 +398,14 @@ impl SessionCtx {
         }
         drop(sb);
         log::debug!("session {} took over from {}", self.id, self.follows);
-        (self.shared.wake)();
+        self.shared.wake();
         self.wake_demuxer();
         true
     }
 
     pub fn wake(&self) {
         if self.is_current() {
-            (self.shared.wake)();
+            self.shared.wake();
         }
     }
 
@@ -781,7 +789,7 @@ impl Player {
             shared: Arc::new(Shared {
                 state: Mutex::new(PlaybackState::default()),
                 frame_slot: Mutex::new(None),
-                wake: Box::new(wake),
+                wake: Mutex::new(Arc::new(wake)),
                 events: tx,
                 current_session: AtomicU64::new(0),
                 next_id: AtomicU64::new(1),
@@ -805,7 +813,7 @@ impl Player {
         }
         *self.shared.frame_slot.lock() = None;
         self.session = Some(start_session(ctx, source, opts));
-        (self.shared.wake)();
+        self.shared.wake();
     }
 
     /// Queues what to play when the current item ends (`None`: nothing).
@@ -878,7 +886,7 @@ impl Player {
         self.shared.current_session.store(0, Ordering::Release);
         *self.shared.state.lock() = PlaybackState::default();
         *self.shared.frame_slot.lock() = None;
-        (self.shared.wake)();
+        self.shared.wake();
     }
 
     pub fn is_active(&self) -> bool {
@@ -908,6 +916,14 @@ impl Player {
 
     pub fn position(&self) -> f64 {
         self.session.as_ref().map(|s| s.ctx.position()).unwrap_or(0.0)
+    }
+
+    /// Trades who is woken with `other`: for two players that trade places
+    /// in the UI (a camera of a sequence's grid becoming the main player).
+    pub fn swap_wake(&self, other: &Player) {
+        let mut a = self.shared.wake.lock();
+        let mut b = other.shared.wake.lock();
+        std::mem::swap(&mut *a, &mut *b);
     }
 
     pub fn duration(&self) -> f64 {
@@ -969,7 +985,7 @@ impl Player {
             });
             ctx.wake_demuxer();
         }
-        (self.shared.wake)();
+        self.shared.wake();
     }
 
     pub fn toggle_pause(&mut self) {
@@ -1253,7 +1269,7 @@ impl Player {
                     // Stop routing any embedded subtitle stream.
                     s.ctx.switch_req.lock().push((kind, None));
                     s.ctx.wake_demuxer();
-                    (self.shared.wake)();
+                    self.shared.wake();
                     return;
                 }
                 s.ctx.subs.select_external(None);
@@ -1265,7 +1281,7 @@ impl Player {
                 TrackKind::Subtitle => st.selected.subtitle = id,
             });
             s.ctx.wake_demuxer();
-            (self.shared.wake)();
+            self.shared.wake();
         }
     }
 

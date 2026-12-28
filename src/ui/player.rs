@@ -895,7 +895,7 @@ pub struct PlayerView {
     last_render: Instant,
     /// Frames keep arriving but the window isn't drawn (minimised, on
     /// another desktop): the engine skips converting pictures for it.
-    video_hidden: bool,
+    pub(super) video_hidden: bool,
     /// The window is hidden in the tray ("Play in the background").
     pub hidden_to_tray: bool,
     /// When the window last lost the focus (see `in_front`).

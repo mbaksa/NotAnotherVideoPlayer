@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 
 /// How long the grid's cameras wait for it to come back on.
 const PARKED_FOR: Duration = Duration::from_secs(60);
+/// How long parked cameras play on (silent, their pictures not converted):
+/// the grid turned back on within this shows them in step without a seek.
+const PARKED_PLAYING: Duration = Duration::from_secs(15);
 const LABEL_W: f32 = 168.;
 const RULER_H: f32 = 18.;
 const MARKER_H: f32 = 10.;
@@ -530,6 +533,10 @@ impl SequencePlayback {
         }
     }
 
+    fn video_track_of(&self, camera: usize) -> Option<usize> {
+        self.cameras.get(camera)?.video
+    }
+
     fn camera_track(camera: &Camera) -> Option<usize> {
         camera.video.or(camera.audio)
     }
@@ -561,9 +568,11 @@ impl SequencePlayback {
         let source = match self.audio {
             AudioSource::Camera(i) => i,
             AudioSource::FollowVideo if self.grid => self.active,
+            // The main player came from the grid, without sound.
+            AudioSource::FollowVideo if self.video.silent => self.shown?,
             AudioSource::FollowVideo => return None,
         };
-        if self.shown == Some(source) {
+        if self.shown == Some(source) && !self.video.silent {
             return None;
         }
         self.cameras.get(source).and_then(|c| c.audio.or(c.video))
@@ -571,7 +580,7 @@ impl SequencePlayback {
 
     /// Whether the sound may need a player of its own.
     fn separate_sound(&self) -> bool {
-        self.audio != AudioSource::FollowVideo || self.grid
+        self.audio != AudioSource::FollowVideo || self.grid || self.video.silent
     }
 
     /// Tracks whose recordings keep the sequence going: every camera's, and the sound's.
@@ -871,9 +880,18 @@ impl PlayerView {
         let model = seq.model.clone();
         let paused = seq.clock.paused;
         if wanted.is_empty() {
-            // The grid goes off: its cameras wait, with their pictures.
+            // The grid goes off: its cameras wait, with their pictures. While
+            // the sequence plays they play on for a while (see
+            // `PARKED_PLAYING`), with no pictures made for the screen.
+            let speed = self.player.speed();
             for mut tile in spare.drain(..) {
-                tile.player.set_paused(true);
+                tile.wait = None;
+                tile.player.set_video_hidden(true);
+                if paused || tile.lane.loaded.is_none() {
+                    tile.player.set_paused(true);
+                } else {
+                    tile.player.set_speed(speed);
+                }
                 seq.parked.push((tile, Instant::now()));
             }
         } else {
@@ -883,6 +901,7 @@ impl PlayerView {
                     continue;
                 }
                 let track = seq.cameras[tile.camera].video;
+                tile.player.set_video_hidden(false);
                 // The sequence stood still: as it was (also a little off, as
                 // the grid showed it); while it plays, only if still in step.
                 let here = tile.lane.track == track
@@ -969,9 +988,83 @@ impl PlayerView {
         seq.grid = !seq.grid;
         self.settings.sequence_grid = seq.grid;
         let grid = seq.grid;
+        if !grid {
+            self.sequence_take_tile(t);
+        }
         self.sequence_set_audio_player(cx);
         self.sequence_switch_picture(t, cx);
         self.osd(if grid { "All cameras" } else { "One camera" }, cx);
+    }
+
+    /// The grid goes off: the camera to show becomes the main player's by
+    /// trading players with its tile, when that plays where the timeline is.
+    /// No file opens, nothing is sought, and no other camera's picture shows
+    /// while it would. The main player's camera goes where the tile was
+    /// (and is parked with the rest).
+    fn sequence_take_tile(&mut self, t: f64) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if seq.backward {
+            return;
+        }
+        let camera = seq.camera_at(t);
+        let model = seq.model.clone();
+        let paused = seq.clock.paused;
+        let Some(i) = seq.tiles.iter().position(|tile| {
+            tile.camera == camera
+                && tile.frame.is_some()
+                && tile.lane.awaiting.is_none()
+                && tile.lane.position(&model, &tile.player).is_some_and(|p| paused || (p - t).abs() < 0.5)
+        }) else {
+            return;
+        };
+        let mut tile = seq.tiles.remove(i);
+        log::debug!("sequence: camera {camera}'s player from the grid becomes the main one");
+        let old_camera = seq.shown.filter(|c| *c != camera);
+        std::mem::swap(&mut self.player, &mut tile.player);
+        self.player.swap_wake(&tile.player);
+        std::mem::swap(&mut seq.video, &mut tile.lane);
+        seq.shown = Some(camera);
+        // The main player's controls go with the place: the tile's speed
+        // was nudged to keep it in step, and only the main one is adjusted.
+        self.player.set_speed(tile.player.speed());
+        self.player.set_volume(tile.player.volume());
+        self.player.set_muted(tile.player.muted());
+        self.player.set_audio_delay(tile.player.audio_delay());
+        self.player.set_video_adjust(self.video_adjust.clone());
+        self.player.set_video_hidden(self.video_hidden);
+        tile.player.set_video_hidden(false);
+        tile.player.set_hushed(true);
+        // The pictures trade places too.
+        let main_frame = std::mem::replace(&mut self.frame, tile.frame.take());
+        let main_painted = std::mem::replace(&mut self.frame_painted, tile.painted);
+        let main_size = std::mem::replace(&mut self.frame_size, tile.size);
+        let main_pad = std::mem::replace(&mut self.frame_pad, tile.pad);
+        let main_backdrop = std::mem::replace(&mut self.frame_backdrop, tile.backdrop);
+        self.frame_session = 0;
+        self.fps_meter.reset();
+        match old_camera {
+            Some(old) if seq.video_track_of(old).is_some() => {
+                tile.camera = old;
+                tile.frame = main_frame;
+                tile.painted = main_painted;
+                tile.size = main_size;
+                tile.pad = main_pad;
+                tile.backdrop = main_backdrop;
+                tile.frames_taken = 0;
+                tile.wait = None;
+                // From now on it opens files as a tile does, without sound.
+                tile.lane.silent = true;
+                seq.tiles.push(tile);
+            }
+            _ => {
+                if let Some(old) = main_frame
+                    && main_painted
+                {
+                    self.retired.push_back((old.id, super::player::RETIRE_AFTER));
+                }
+                tile.player.stop();
+            }
+        }
     }
 
     /// A picture came from the main player, `position` seconds into its file.
@@ -1288,6 +1381,16 @@ impl PlayerView {
                 }
             }
         }
+        // Parked cameras playing on: no pictures, but their ends count.
+        for (tile, _) in &mut seq.parked {
+            for event in tile.player.drain_events() {
+                match event {
+                    PlayerEvent::EndOfFile | PlayerEvent::Error(_) => tile.lane.loaded = None,
+                    PlayerEvent::Advanced(src) => tile.lane.advanced(&seq.model, &src),
+                    _ => {}
+                }
+            }
+        }
         if drawn {
             self.picture.update(cx, |_, cx| cx.notify());
         }
@@ -1356,6 +1459,11 @@ impl PlayerView {
         for tile in &mut seq.tiles {
             tile.wait = None;
             if tile.lane.loaded.is_some() {
+                tile.player.set_paused(paused);
+            }
+        }
+        for (tile, since) in &mut seq.parked {
+            if tile.lane.loaded.is_some() && (paused || since.elapsed() < PARKED_PLAYING) {
                 tile.player.set_paused(paused);
             }
         }
@@ -1810,6 +1918,13 @@ impl PlayerView {
         }
         self.sequence_release_hold();
         self.program_tick(cx);
+        if let Some(seq) = self.sequence.as_mut() {
+            for (tile, since) in &mut seq.parked {
+                if since.elapsed() > PARKED_PLAYING && !tile.player.paused() {
+                    tile.player.set_paused(true);
+                }
+            }
+        }
         if let Some(seq) = self.sequence.as_mut()
             && seq.parked.iter().any(|(_, since)| since.elapsed() > PARKED_FOR)
         {
