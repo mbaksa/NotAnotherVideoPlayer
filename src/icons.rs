@@ -282,6 +282,7 @@ const ALL: &[Icon] = &[
     Icon::Barcode,
     Icon::Copy,
     Icon::LinkedFolder,
+    Icon::Detach,
 ];
 
 #[cfg(target_os = "linux")]
@@ -542,5 +543,22 @@ impl AssetSource for Assets {
                 .map(SharedString::from),
         );
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod bundled_tests {
+    use super::*;
+
+    /// Every icon the UI uses is there without the desktop's theme: in the
+    /// bundled Papirus subset (`ICONS` in build.rs) or NAVP's own.
+    #[test]
+    fn every_icon_is_bundled() {
+        let missing: Vec<_> = ALL
+            .iter()
+            .map(|i| i.freedesktop_name())
+            .filter(|n| !matches!(Assets.load(&format!("icons/{n}.svg")), Ok(Some(_))))
+            .collect();
+        assert!(missing.is_empty(), "add to ICONS in build.rs: {missing:?}");
     }
 }
