@@ -213,17 +213,45 @@ pub(crate) struct PlaylistPlace {
     /// Whether playback goes on into the sub-playlists after its own items
     /// (None: as its parent, then Preferences).
     pub play_children: Option<bool>,
+    /// Its own repeat, shuffle and loop file, once changed while it plays.
+    pub play_modes: PlayModes,
 }
 
 impl PlaylistPlace {
     pub fn of(manifest: &PlaylistManifest) -> Self {
-        Self { parent: manifest.parent, live: manifest.live.clone(), play_children: manifest.play_children }
+        Self {
+            parent: manifest.parent,
+            live: manifest.live.clone(),
+            play_children: manifest.play_children,
+            play_modes: manifest.play_modes,
+        }
     }
 
     pub fn write(&self, manifest: &mut PlaylistManifest) {
         manifest.parent = self.parent;
         manifest.live = self.live.clone();
         manifest.play_children = self.play_children;
+        manifest.play_modes = self.play_modes;
+    }
+}
+
+/// A playlist's own play modes: each is set once it is changed while the
+/// playlist plays, and until then the general one counts (Preferences, or
+/// what was last chosen without a playlist that keeps its own). A playlist of
+/// short animations can loop while the others don't. (After MavPlayer.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PlayModes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<crate::settings::RepeatMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shuffle: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_file: Option<bool>,
+}
+
+impl PlayModes {
+    pub fn is_inherited(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -254,6 +282,8 @@ pub(crate) struct PlaylistManifest {
     pub live: Option<LiveFolder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_children: Option<bool>,
+    #[serde(default, skip_serializing_if = "PlayModes::is_inherited")]
+    pub play_modes: PlayModes,
 }
 
 fn default_playlist_autosave() -> bool {
@@ -277,6 +307,7 @@ impl PlaylistManifest {
             parent: None,
             live: None,
             play_children: None,
+            play_modes: PlayModes::default(),
         }
     }
 

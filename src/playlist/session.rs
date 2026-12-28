@@ -5668,6 +5668,7 @@ impl Library {
             parent: None,
             live: None,
             play_children: None,
+            play_modes: Default::default(),
         };
         slot.place.write(&mut manifest);
         let mut updated = storage.collection.clone();
@@ -10379,6 +10380,7 @@ impl Library {
                 parent: slot.place.parent,
                 live: slot.place.live.clone(),
                 play_children: slot.place.play_children,
+                play_modes: slot.place.play_modes,
             };
             let store = PlaylistStore::new(&storage.paths, storage.collection.id, slot.id);
             if let Some(loaded) = &mut slot.stored {
@@ -10765,6 +10767,28 @@ mod tests {
         assert_eq!(library.active_playlist_id(), Some(origin));
         drop(library);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_playlists_own_play_modes_are_kept_with_it() {
+        use super::super::collections::{PlayModes, PlaylistPlace};
+        use crate::settings::RepeatMode;
+        let root = std::env::temp_dir().join(format!("navp-modes-{}", uuid::Uuid::new_v4()));
+        let mut library = Library::open(&root).unwrap();
+        let first = library.active_playlist_id().unwrap();
+        let file = |name: &str| vec![MediaSource::File(root.join("m").join(name))];
+        let animations = library.create_inactive("Animations", PlaylistPlace::default(), file("a.mkv")).unwrap();
+        library.set_playlist_place(animations, |p| p.play_modes.loop_file = Some(true)).unwrap();
+        library.set_playlist_place(animations, |p| p.play_modes.repeat = Some(RepeatMode::All)).unwrap();
+        library.flush().unwrap();
+        drop(library);
+        let library = Library::open(&root).unwrap();
+        let modes = library.playlist_place(animations).unwrap().play_modes;
+        assert_eq!(modes, PlayModes { repeat: Some(RepeatMode::All), shuffle: None, loop_file: Some(true) });
+        // The others keep the general ones.
+        assert!(library.playlist_place(first).unwrap().play_modes.is_inherited());
+        drop(library);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

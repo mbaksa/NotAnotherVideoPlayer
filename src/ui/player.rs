@@ -845,6 +845,9 @@ pub struct PlayerView {
     pub loop_file: bool,
     /// Loop File as it was before an image sequence set its own.
     pub loop_before_sequences: Option<bool>,
+    /// Loop File where the playlist playing keeps none of its own (see
+    /// `PlayModes`).
+    general_loop_file: bool,
     /// The frame-rate list open in an image sequence's panel: the item and
     /// where the list opens.
     pub sequence_rate_dropdown: Option<(u64, gpui::Point<Pixels>, super::image_sequences::SequenceList)>,
@@ -1450,6 +1453,7 @@ impl PlayerView {
             ab_loop: (None, None),
             loop_file: false,
             loop_before_sequences: None,
+            general_loop_file: false,
             sequence_rate_dropdown: None,
             sequence_rate_field: Default::default(),
             sequence_rate_scroll: gpui::ScrollHandle::new(),
@@ -1518,6 +1522,7 @@ impl PlayerView {
         v.refresh_collection_thumbnail_quality();
         v.recover_generation_checkpoint_on_startup();
         window.set_window_title(APP_DISPLAY_NAME);
+        v.apply_play_modes();
         if !sources.is_empty() {
             let range = v.playlist.add(sources);
             if restored_position.is_some() {
@@ -7177,6 +7182,7 @@ impl PlayerView {
         self.playlist_previews.hover = None;
         self.armed = None;
         self.playlist.add(snapshot.sources);
+        self.apply_play_modes();
         for (item, id) in self.playlist.items.iter_mut().zip(snapshot.ids) {
             item.persistent_id = id;
         }
@@ -7224,8 +7230,11 @@ impl PlayerView {
         self.save_playlist_session(true, false);
         self.settings.volume = self.player.volume();
         self.settings.muted = self.player.muted();
-        self.settings.repeat = self.playlist.repeat;
-        self.settings.shuffle = self.playlist.shuffle();
+        // (A playlist's own play modes are kept with it, not here.)
+        if self.play_modes_owner().is_none() {
+            self.settings.repeat = self.playlist.repeat;
+            self.settings.shuffle = self.playlist.shuffle();
+        }
         self.settings.show_playlist = self.show_playlist;
         self.settings.save();
         self.saved_volume = (self.settings.volume, self.settings.muted);
@@ -10227,18 +10236,92 @@ impl PlayerView {
     }
 
     pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
-        self.playlist.repeat = match self.playlist.repeat {
+        let next = match self.playlist.repeat {
             RepeatMode::Off => RepeatMode::All,
             RepeatMode::All => RepeatMode::One,
             RepeatMode::One => RepeatMode::Off,
         };
-        self.settings.repeat = self.playlist.repeat;
-        let s = match self.playlist.repeat {
+        self.set_repeat(next, cx);
+    }
+
+    pub(super) fn set_repeat(&mut self, repeat: RepeatMode, cx: &mut Context<Self>) {
+        self.playlist.repeat = repeat;
+        let ours = self.keep_play_mode(|m| m.repeat = Some(repeat), cx);
+        if !ours {
+            self.settings.repeat = repeat;
+        }
+        let s = match repeat {
             RepeatMode::Off => "Repeat: off",
             RepeatMode::All => "Repeat: all",
             RepeatMode::One => "Repeat: current item",
         };
         self.osd(s, cx);
+    }
+
+    pub(super) fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
+        let s = !self.playlist.shuffle();
+        self.playlist.set_shuffle(s);
+        if !self.keep_play_mode(|m| m.shuffle = Some(s), cx) {
+            self.settings.shuffle = s;
+        }
+        self.osd(if s { "Shuffle: on" } else { "Shuffle: off" }, cx)
+    }
+
+    pub(super) fn toggle_loop_file(&mut self, cx: &mut Context<Self>) {
+        self.loop_file = !self.loop_file;
+        let l = self.loop_file;
+        // A sequence of NAVP's pictures keeps its own (see `image_sequence_loop_changed`).
+        if self.current_image_sequence().is_some() {
+            self.image_sequence_loop_changed();
+        } else if !self.keep_play_mode(|m| m.loop_file = Some(l), cx) {
+            self.general_loop_file = l;
+        }
+        self.osd(if l { "Loop file: on" } else { "Loop file: off" }, cx)
+    }
+
+    /// The playlist playing, if it keeps play modes of its own: a saved one,
+    /// not a temporary session.
+    fn play_modes_owner(&self) -> Option<crate::playlist::collections::PlaylistId> {
+        if self.playlist_library.is_temporary() { None } else { self.playlist_library.active_playlist_id() }
+    }
+
+    /// Records a play mode just changed in the playlist playing. False where
+    /// it keeps none (the general one changes then).
+    fn keep_play_mode(
+        &mut self,
+        change: impl FnOnce(&mut crate::playlist::collections::PlayModes),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(id) = self.play_modes_owner() else { return false };
+        match self.playlist_library.set_playlist_place(id, |p| change(&mut p.play_modes)) {
+            Ok(_) => true,
+            Err(err) => {
+                log::warn!("could not keep the play mode with the playlist: {err}");
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    /// Repeat, shuffle and loop file for the playlist just entered: its own
+    /// where it has them, else the general ones.
+    fn apply_play_modes(&mut self) {
+        let own = self
+            .play_modes_owner()
+            .and_then(|id| self.playlist_library.playlist_place(id))
+            .map(|p| p.play_modes)
+            .unwrap_or_default();
+        self.playlist.repeat = own.repeat.unwrap_or(self.settings.repeat);
+        let shuffle = own.shuffle.unwrap_or(self.settings.shuffle);
+        if shuffle != self.playlist.shuffle() {
+            self.playlist.set_shuffle(shuffle);
+        }
+        let looped = own.loop_file.unwrap_or(self.general_loop_file);
+        // While a sequence of NAVP's plays, it has its own until it ends.
+        match self.loop_before_sequences.as_mut() {
+            Some(before) => *before = looped,
+            None => self.loop_file = looped,
+        }
     }
 
     pub fn screenshot(&mut self, cx: &mut Context<Self>) {
@@ -10593,14 +10676,9 @@ impl PlayerView {
                 };
                 this.osd(msg, cx)
             },
-            ToggleLoopFile => |this, _w, cx| { this.loop_file = !this.loop_file; this.image_sequence_loop_changed(); let l = this.loop_file; this.osd(if l { "Loop file: on" } else { "Loop file: off" }, cx) },
+            ToggleLoopFile => |this, _w, cx| this.toggle_loop_file(cx),
             CycleRepeat => |this, _w, cx| this.cycle_repeat(cx),
-            ToggleShuffle => |this, _w, cx| {
-                let s = !this.playlist.shuffle();
-                this.playlist.set_shuffle(s);
-                this.settings.shuffle = s;
-                this.osd(if s { "Shuffle: on" } else { "Shuffle: off" }, cx)
-            },
+            ToggleShuffle => |this, _w, cx| this.toggle_shuffle(cx),
             OpenFile => |this, w, cx| this.prompt_open(false, false, w, cx),
             OpenFolder => |this, w, cx| this.prompt_open(true, false, w, cx),
             OpenUrl => |this, w, cx| this.show_dialog(Dialog::OpenUrl, w, cx),
