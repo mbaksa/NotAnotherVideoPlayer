@@ -1144,8 +1144,10 @@ impl PlayerView {
                 }
                 let (x0, x1) = (x_of(clip.start), x_of(clip.end()));
                 // No room for a picture (a day of surveillance clips): none
-                // asked for, nor read, nor made.
-                if x1 - x0 < inner * 16. / 9. * 0.6 {
+                // asked for, nor read, nor made. A fixed width: clips
+                // narrower than a picture show part of one (it is cut to the
+                // clip), however tall the lanes.
+                if x1 - x0 < TILE_MIN_CLIP {
                     continue;
                 }
                 let shown = analysed.as_ref().map_or(1., |done| done.get(&clip.path).copied().unwrap_or(0.));
@@ -1158,7 +1160,13 @@ impl PlayerView {
                 let time_at = |x: f32| clip.file_time((a + (x / width) as f64 * span).clamp(clip.start, clip.end()));
                 // The places: (left edge, the moment wanted).
                 let mut places: Vec<(f32, f64)> = Vec::new();
+                let narrow = x1 - x0 < w;
                 match mode {
+                    // Narrower than a picture: one, its middle on the clip's.
+                    _ if narrow && mode != LaneThumbnails::Off => {
+                        let middle = (x0 + x1) / 2.;
+                        places.push((middle - w / 2., time_at(middle)));
+                    }
                     LaneThumbnails::Off => {}
                     LaneThumbnails::ClipEnds | LaneThumbnails::VisibleEnds => {
                         let (from, to) =
@@ -4082,6 +4090,8 @@ use crate::engine::thumbnails::cache::HoverCache;
 
 /// Files whose caches are kept at once.
 const THUMB_FILES: usize = 256;
+/// A clip narrower than this (px) has no pictures in its lane.
+const TILE_MIN_CLIP: f32 = 16.;
 /// Lane pictures are made at most this tall (device pixels).
 const MAX_TILE_H: u32 = 192;
 /// A lane picture fades in over this long when it first comes.
