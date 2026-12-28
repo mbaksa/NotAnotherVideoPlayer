@@ -33,6 +33,10 @@ pub struct Windows {
     /// When it opened: its size is kept only once it has settled (see
     /// `SETTLED`).
     opened_at: Option<std::time::Instant>,
+    /// The size it was opened at, and how often it was asked again: a size
+    /// asked for before the compositor's first configure can be lost
+    /// (Wayland), and it opened at a small size of its own at times.
+    requested: Option<((f32, f32), u8)>,
     /// It is being closed (by NAVP, or NAVP is quitting): its size is no
     /// longer its own (the compositor may squash it on the way out).
     pub closing: bool,
@@ -49,6 +53,7 @@ impl Windows {
             playlist: None,
             opening: false,
             opened_at: None,
+            requested: None,
             closing: false,
             input: None,
             menu: None,
@@ -154,6 +159,7 @@ impl PlayerView {
         // `restore_size`): one kept before that was known gives way.
         let (w, h) = self.settings.playlist_window_size.filter(|size| !at_least(*size)).unwrap_or(SIZE);
         log::debug!("playlist window: opening at {w}×{h} (kept {:?})", self.settings.playlist_window_size);
+        self.windows.requested = Some(((w.max(MIN.0), h.max(MIN.1)), 0));
         let playlist_focus = self.playlist_focus.clone();
         let collection_focus = self.collection_panel.focus.clone();
         let browse_focus = self.collection_panel.browse.focus.clone();
@@ -320,6 +326,17 @@ impl PlayerView {
         let s = window.viewport_size();
         if let Some(size) = restore_size(window).filter(|_| self.playlist_window_settled()) {
             self.keep_playlist_window_size(size, "resized");
+        }
+        // Not yet settled and much smaller than asked: the size was lost
+        // (Wayland, before the first configure); asked again, a few times.
+        if !self.playlist_window_settled()
+            && let Some(((w, h), tries)) = self.windows.requested
+            && tries < 3
+            && (f32::from(s.width) < w * 0.8 || f32::from(s.height) < h * 0.8)
+        {
+            log::debug!("playlist window: {}×{} is not the {w}×{h} asked for; asking again", s.width, s.height);
+            self.windows.requested = Some(((w, h), tries + 1));
+            window.resize(size(px(w), px(h)));
         }
         let (menu_here, dialog_here) = self.overlays_in(here);
         let overlay_open = menu_here || dialog_here;
