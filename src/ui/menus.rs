@@ -1088,11 +1088,11 @@ impl PlayerView {
                     M::action("Side by side when space permits", |this, w, cx| {
                         this.set_collection_panel_replace(false, w, cx)
                     })
-                    .selected(!self.settings.collection_panel_replace),
+                    .selected(!self.collection_replace_wanted()),
                     M::action("Replace the media playlist panel", |this, w, cx| {
                         this.set_collection_panel_replace(true, w, cx)
                     })
-                    .selected(self.settings.collection_panel_replace),
+                    .selected(self.collection_replace_wanted()),
                 ],
             ),
             M::Separator,

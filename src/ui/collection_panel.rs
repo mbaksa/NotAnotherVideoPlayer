@@ -470,7 +470,41 @@ impl PlayerView {
     /// it closes once a playlist is activated (like a context menu), unless
     /// it replaces the playlist or the playlist hides itself anyway.
     pub(super) fn collection_panel_over_video(&self) -> bool {
-        self.settings.collection_close_on_activate && !self.collection_panel.replace_media && !self.playlist_autohide()
+        !self.playlist_detached()
+            && self.settings.collection_close_on_activate
+            && !self.collection_panel.replace_media
+            && !self.playlist_autohide()
+    }
+
+    /// "Replace the media playlist panel", as set for where the playlist is
+    /// now (in the player window or its own).
+    pub(super) fn collection_replace_wanted(&self) -> bool {
+        if self.playlist_detached() {
+            self.settings.collection_panel_replace_detached
+        } else {
+            self.settings.collection_panel_replace
+        }
+    }
+
+    /// "Close panel after activating a playlist", as set for where the
+    /// playlist is now.
+    pub(super) fn collection_close_wanted(&self) -> bool {
+        if self.playlist_detached() {
+            self.settings.collection_close_on_activate_detached
+        } else {
+            self.settings.collection_close_on_activate
+        }
+    }
+
+    pub(super) fn toggle_collection_close_on_activate(&mut self, cx: &mut Context<Self>) {
+        let value = if self.playlist_detached() {
+            &mut self.settings.collection_close_on_activate_detached
+        } else {
+            &mut self.settings.collection_close_on_activate
+        };
+        *value = !*value;
+        self.settings.save();
+        cx.notify();
     }
 
     pub(super) fn collection_filter_focused(&self, window: &Window, cx: &App) -> bool {
@@ -996,10 +1030,14 @@ impl PlayerView {
     }
 
     pub(super) fn set_collection_panel_replace(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.collection_panel_replace == replace {
+        if self.collection_replace_wanted() == replace {
             return;
         }
-        self.settings.collection_panel_replace = replace;
+        if self.playlist_detached() {
+            self.settings.collection_panel_replace_detached = replace;
+        } else {
+            self.settings.collection_panel_replace = replace;
+        }
         self.settings.save();
         if self.collection_panel.open && self.playlist_region_shown() {
             window.focus(&self.collection_panel.focus);
@@ -1064,7 +1102,7 @@ impl PlayerView {
         self.switch_playlist_workspace(index, window, cx);
         self.collection_panel.selected = Some(id);
         self.collection_panel.browse.hide();
-        if self.collection_panel.replace_media || self.settings.collection_close_on_activate {
+        if self.collection_panel.replace_media || self.collection_close_wanted() {
             self.toggle_collection_panel(window, cx);
         } else {
             window.focus(&self.collection_panel.focus);
@@ -1627,9 +1665,13 @@ impl PlayerView {
         let detached = self.playlist_detached();
         let (width, max_width) = if detached {
             // Beside the playlist in its own window: the edge between them
-            // (the playlist's) sizes it.
+            // (the playlist's) sizes it. In the playlist's place, the window.
             let w = f32::from(viewport.width);
-            (detached_width(w, self.settings.collection_panel_width), (w - 120.).max(120.))
+            if replace_media && self.browsed_playlist_id().is_none() {
+                (w, w)
+            } else {
+                (detached_width(w, self.settings.collection_panel_width), (w - 120.).max(120.))
+            }
         } else {
             panel_width(
                 f32::from(viewport.width),
@@ -2021,15 +2063,15 @@ impl PlayerView {
         );
         let layout = self.icon_button(
             "collection-panel-layout",
-            if self.settings.collection_panel_replace { Icon::WindowRestore } else { Icon::WindowMaximize },
-            if self.settings.collection_panel_replace {
+            if self.collection_replace_wanted() { Icon::WindowRestore } else { Icon::WindowMaximize },
+            if self.collection_replace_wanted() {
                 "Show panels side by side when space permits"
             } else {
                 "Replace the media playlist panel"
             },
             t,
             |this, _, w, cx| {
-                this.set_collection_panel_replace(!this.settings.collection_panel_replace, w, cx);
+                this.set_collection_panel_replace(!this.collection_replace_wanted(), w, cx);
             },
             cx,
         );
@@ -2070,6 +2112,18 @@ impl PlayerView {
             |this, _, w, cx| this.toggle_collection_panel(w, cx),
             cx,
         );
+        // In the playlist's place, its button for its own window, at the far
+        // right as in the playlist's header.
+        let window_button = (replace_media && self.browsed_playlist_id().is_none()).then(|| {
+            self.icon_button(
+                "collection-pl-window",
+                Icon::Detach,
+                if detached { "Back into the player window" } else { "Playlist in its own window" },
+                t,
+                |this, _, _, cx| this.toggle_playlist_window(cx),
+                cx,
+            )
+        });
         let toolbar = if width >= 330. {
             div()
                 .flex_none()
@@ -2085,13 +2139,24 @@ impl PlayerView {
                 .child(layout)
                 .child(settings)
                 .child(close)
+                .children(window_button)
         } else if width >= 152. {
             div()
                 .flex_none()
                 .flex()
                 .flex_col()
                 .px_1()
-                .child(div().h(px(32.)).flex().items_center().gap_1().child(title).child(settings).child(close))
+                .child(
+                    div()
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(title)
+                        .child(settings)
+                        .child(close)
+                        .children(window_button),
+                )
                 .child(
                     div()
                         .h(px(32.))
@@ -2109,7 +2174,7 @@ impl PlayerView {
                 .flex()
                 .flex_col()
                 .px_1()
-                .child(div().h(px(24.)).flex().items_center().child(title))
+                .child(div().h(px(24.)).flex().items_center().child(title).children(window_button))
                 .child(div().h(px(32.)).flex().items_center().gap_1().child(search).child(lock).child(refresh))
                 .child(div().h(px(32.)).flex().items_center().gap_1().child(layout).child(settings).child(close))
         }

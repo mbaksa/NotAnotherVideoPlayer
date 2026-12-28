@@ -959,10 +959,14 @@ impl PlayerView {
                 .child(self.timeline_panel_toggle(
                     "collection-panel-replace-media",
                     "Replace the media playlist panel",
-                    self.settings.collection_panel_replace,
+                    self.collection_replace_wanted(),
                     true,
-                    "Use the same panel space for playlists and media items.",
-                    |this, _, w, cx| this.set_collection_panel_replace(!this.settings.collection_panel_replace, w, cx),
+                    if self.playlist_detached() {
+                        "Use the same space for playlists and media items. Set apart for the playlist in its own window."
+                    } else {
+                        "Use the same panel space for playlists and media items. Set apart for the playlist in its own window."
+                    },
+                    |this, _, w, cx| this.set_collection_panel_replace(!this.collection_replace_wanted(), w, cx),
                     cx,
                 ))
                 .child(heading("BEHAVIOR", t))
@@ -983,14 +987,11 @@ impl PlayerView {
                 .child(self.timeline_panel_toggle(
                     "collection-close-on-activate",
                     "Close panel after activating a playlist",
-                    self.settings.collection_close_on_activate,
+                    self.collection_close_wanted(),
                     true,
-                    "Close the collection panel when activating a playlist. In replacement mode it always closes.",
-                    |this, _, _, cx| {
-                        this.settings.collection_close_on_activate = !this.settings.collection_close_on_activate;
-                        this.settings.save();
-                        cx.notify();
-                    },
+                    "Close the collection panel when activating a playlist. In replacement mode it always closes. \
+                     Set apart for the playlist in its own window.",
+                    |this, _, _, cx| this.toggle_collection_close_on_activate(cx),
                     cx,
                 ));
         }

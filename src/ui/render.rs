@@ -4970,8 +4970,13 @@ impl PlayerView {
         self.thumbnails.age_barcode_display();
         self.sync_playlist_window(cx);
         let detached = self.playlist_detached();
-        let replace_media =
-            !detached && (self.settings.collection_panel_replace || f32::from(window.viewport_size().width) < 400.);
+        // Too narrow for both side by side: the one in place of the other.
+        let narrow = if detached {
+            self.settings.playlist_window_size.is_some_and(|(w, _)| w < 400.)
+        } else {
+            f32::from(window.viewport_size().width) < 400.
+        };
+        let replace_media = self.collection_replace_wanted() || narrow;
         if self.collection_panel.open && replace_media && !self.collection_panel.replace_media {
             self.stop_playlist_pan();
             self.playlist_previews.hover = None;
