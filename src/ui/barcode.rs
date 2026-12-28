@@ -31,7 +31,8 @@ pub(super) fn cache_key(
         Mode::VisualComplexity => (7, 1),
         Mode::FrameDifference => (8, 1),
         Mode::ToneColors => (9, HEIGHT),
-        Mode::OrangeTeal => (10, 1),
+        // 10: before it compared the frame's own thirds.
+        Mode::OrangeTeal => (12, 1),
         Mode::ColorCast => (11, 1),
         _ => return None,
     };

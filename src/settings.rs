@@ -252,7 +252,7 @@ impl TimelineVisualization {
             Self::Waveform => "Audio waveform",
             Self::FilmstripWaveform => "Filmstrip + waveform",
             Self::Bitrate => "Bitrate",
-            Self::ToneColors => "Barcode – color by tone",
+            Self::ToneColors => "Color by tone",
             Self::OrangeTeal => "Orange and teal",
             Self::ColorCast => "Color cast",
         }

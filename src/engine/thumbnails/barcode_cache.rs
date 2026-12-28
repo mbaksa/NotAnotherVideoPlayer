@@ -261,6 +261,16 @@ pub(crate) const SOURCE_MAGIC: &[u8; 8] = b"NAVPBRS1";
 const SOURCE_DIRECTORY: &str = "barcode-source-v1";
 const SOURCE_REVISION: u32 = 1;
 
+/// A mode whose analysis changed on its own counts from its own revision,
+/// so the other modes' files stay valid.
+fn source_revision(mode: crate::settings::TimelineVisualization) -> u32 {
+    match mode {
+        // Thirds of the frame's own luma (was fixed bands).
+        crate::settings::TimelineVisualization::OrangeTeal => SOURCE_REVISION + 1,
+        _ => SOURCE_REVISION,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[allow(dead_code)] // Connected to the source analysis worker in C.5.6.
 pub(crate) struct SourceKey {
@@ -306,7 +316,7 @@ impl SourceKey {
         let meta = path.metadata()?;
         anyhow::ensure!(meta.is_file(), "not a regular file");
         let key = Self {
-            revision: SOURCE_REVISION,
+            revision: source_revision(mode),
             path,
             size: meta.len(),
             modified: meta.modified()?,

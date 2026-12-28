@@ -41,10 +41,13 @@ fn description(mode: V) -> &'static str {
         V::VisualComplexity => "Highlight local brightness changes, detail and texture within sampled frames.",
         V::FrameDifference => "Show visual changes between sampled frames, not a measurement of motion.",
         V::ToneColors => {
-            "Show the color of the highlights (top), midtones and shadows (bottom) of each sampled frame, \
-             strengthened so a grade shows: split toning, orange and teal, a tint in the shadows."
+            "Show the color of the highlights (top), midtones and shadows (bottom) of each sampled frame.\n\
+             Strengthened so a grade shows: split toning, orange and teal, a tint in the shadows."
         }
-        V::OrangeTeal => "Show how much warmer the highlights are than the shadows: the orange and teal look.",
+        V::OrangeTeal => {
+            "Show how much warmer the lighter parts of each sampled frame are than its darker ones:\n\
+             the orange and teal look, also in dark frames."
+        }
         V::ColorCast => "Show the color the midtones lean to, strengthened. Gray means neutral.",
     }
 }

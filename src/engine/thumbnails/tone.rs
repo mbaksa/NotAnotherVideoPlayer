@@ -21,13 +21,21 @@ const DEAD_ZONE: f32 = 2.0;
 /// BT.709 (B − Y, R − Y), normalised; teal is roughly its opposite.
 const ORANGE: [f32; 2] = [-0.77, 0.64];
 
-/// Sums per band of a frame's colour away from grey.
-#[derive(Clone, Copy, Debug, Default)]
+/// A frame's colour away from grey, summed per level of luma, so its bands
+/// can be cut at fixed levels (what is shown) or at the frame's own thirds
+/// (orange and teal, which a dark frame has in its midtones and shadows).
+#[derive(Clone, Debug)]
 pub(crate) struct ToneBands {
-    count: [u64; BANDS],
+    count: [u64; 256],
     /// Sums of B − Y and R − Y.
-    chroma: [[f64; 2]; BANDS],
+    chroma: [[f64; 2]; 256],
     pixels: u64,
+}
+
+impl Default for ToneBands {
+    fn default() -> Self {
+        Self { count: [0; 256], chroma: [[0.0; 2]; 256], pixels: 0 }
+    }
 }
 
 fn luma([r, g, b]: [f32; 3]) -> f32 {
@@ -42,18 +50,25 @@ impl ToneBands {
         if !USABLE.contains(&y) {
             return;
         }
-        let band = SPLITS.iter().filter(|split| y >= **split).count();
-        self.count[band] += 1;
-        self.chroma[band][0] += f64::from(rgb[2] - y);
-        self.chroma[band][1] += f64::from(rgb[0] - y);
+        let level = y as usize;
+        self.count[level] += 1;
+        self.chroma[level][0] += f64::from(rgb[2] - y);
+        self.chroma[level][1] += f64::from(rgb[0] - y);
     }
 
-    /// A band's mean (B − Y, R − Y), if enough of the frame is in it.
+    /// The mean (B − Y, R − Y) of the levels in `levels`, if enough of the
+    /// frame is there.
+    fn mean_of(&self, levels: std::ops::Range<usize>) -> Option<[f32; 2]> {
+        let n: u64 = self.count[levels.clone()].iter().sum();
+        let (cb, cr) = self.chroma[levels].iter().fold((0.0, 0.0), |(b, r), [cb, cr]| (b + cb, r + cr));
+        (n > 0 && n as f64 >= self.pixels as f64 * MIN_SHARE)
+            .then(|| without_noise([(cb / n as f64) as f32, (cr / n as f64) as f32]))
+    }
+
+    /// A band's mean, cut at the fixed levels.
     fn mean(&self, band: usize) -> Option<[f32; 2]> {
-        let n = self.count[band];
-        (n > 0 && n as f64 >= self.pixels as f64 * MIN_SHARE).then(|| {
-            without_noise([(self.chroma[band][0] / n as f64) as f32, (self.chroma[band][1] / n as f64) as f32])
-        })
+        let edges = [0, SPLITS[0] as usize, SPLITS[1] as usize, 256];
+        self.mean_of(edges[band]..edges[band + 1])
     }
 
     /// The colour shown for a band: grey at a lightness of its own, tinted
@@ -69,11 +84,37 @@ impl ToneBands {
         (0..height).map(|y| colors[(y * BANDS / height.max(1)).min(BANDS - 1)]).collect()
     }
 
-    /// How much warmer (more orange) the highlights are than the shadows,
-    /// 0–255; 0 also when they are cooler.
+    /// How much warmer (more orange) the frame's lighter parts are than its
+    /// darker ones, 0–255 (0 also when they are cooler): its usable pixels
+    /// cut into thirds by their own luma, the largest step up in warmth from
+    /// a darker third to a lighter one. So a dark frame (faces in its
+    /// midtones over teal shadows, no highlights) counts as much as a bright one.
     pub(crate) fn orange_teal(&self) -> u8 {
-        let along = |band| self.mean(band).map_or(0.0, |[cb, cr]| cb * ORANGE[0] + cr * ORANGE[1]);
-        let split = along(2) - along(0);
+        let total: u64 = self.count.iter().sum();
+        if total == 0 {
+            return 0;
+        }
+        let mut edges = vec![0usize];
+        let mut seen = 0;
+        for (level, n) in self.count.iter().enumerate() {
+            seen += n;
+            if edges.len() < BANDS && seen * BANDS as u64 >= total * edges.len() as u64 {
+                edges.push(level + 1);
+            }
+        }
+        edges.push(256);
+        let along: Vec<_> = edges
+            .windows(2)
+            .map(|w| self.mean_of(w[0]..w[1]).map(|[cb, cr]| cb * ORANGE[0] + cr * ORANGE[1]))
+            .collect();
+        let mut split = 0.0_f32;
+        for (i, dark) in along.iter().enumerate() {
+            for light in &along[i + 1..] {
+                if let (Some(dark), Some(light)) = (dark, light) {
+                    split = split.max(light - dark);
+                }
+            }
+        }
         (split * 5.0).clamp(0.0, 255.0).round() as u8
     }
 
@@ -148,6 +189,9 @@ mod tests {
         // The other way round is no orange and teal.
         let reversed = frame(&[([70, 60, 30], 10), ([235, 210, 240], 10)]);
         assert_eq!(reversed.orange_teal(), 0);
+        // A dark frame: warm faces in the midtones, teal shadows, no highlights.
+        let dark = frame(&[([15, 35, 40], 20), ([30, 55, 62], 20), ([120, 85, 60], 20)]);
+        assert!(dark.orange_teal() > 100, "{}", dark.orange_teal());
     }
 
     #[test]
