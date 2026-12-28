@@ -125,3 +125,21 @@ binary, and Windows' own `d3dcompiler_47.dll` compiles it at startup
 reads the source from the build machine's path, so its binaries run only
 where they were built. This lets a release build be made on Linux for trying
 it on Windows (`scripts/build-windows-cross.sh`); packages still use fxc.
+
+From MavPlayer (`0010-mavplayer-fixes.patch`):
+
+- Wayland: waking the frame loop also wakes the event loop
+  (`LoopSignal::wakeup`, passed in by `client.rs`). GPUI runs its tasks in
+  idle callbacks, and calloop runs an idle added from inside one only after
+  its next poll returns: without the wake-up, a frame waited for an
+  unrelated event (a timer), so video frames reached the compositor up to
+  20 ms late and in uneven pairs, which made variable-refresh displays
+  flicker.
+- Wayland: `resize` also records the size as the window's restore size
+  (`window_bounds`) unless it is maximized or fullscreen. Upstream kept the
+  last size the compositor configured, so un-maximizing a window the app had
+  resized brought back an older size.
+- `stacksafe` is raised from 0.1 to 1.0.2 or later. 0.1's macro uses
+  `proc-macro-error2`, which re-exports a private `extern crate`: Rust warns
+  that it will become an error (rust-lang/rust#127909), and no fixed release
+  exists.

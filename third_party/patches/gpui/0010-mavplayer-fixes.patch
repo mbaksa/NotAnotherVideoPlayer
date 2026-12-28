@@ -1,0 +1,122 @@
+From f6e5d0d37abc9e8e93d7dee02b6123896e89db10 Mon Sep 17 00:00:00 2001
+From: NAVP patch inventory <patches@localhost>
+Date: Mon, 28 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Wayland event-loop wake-up and restore size, stacksafe 1.x
+ (from MavPlayer)
+
+---
+ Cargo.toml                           |  2 +-
+ NAVP-PATCH.md                        | 18 ++++++++++++++++++
+ src/platform/linux/wayland/client.rs |  2 +-
+ src/platform/linux/wayland/window.rs | 25 +++++++++++++++++++++++--
+ 4 files changed, 43 insertions(+), 4 deletions(-)
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 0c7c4a0..d62b594 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -255,7 +255,7 @@ features = ["union"]
+ version = "2.0"
+ 
+ [dependencies.stacksafe]
+-version = "0.1"
++version = "1.0.2"
+ 
+ [dependencies.strum]
+ version = "0.27.2"
+diff --git a/NAVP-PATCH.md b/NAVP-PATCH.md
+index c9488cd..83764af 100644
+--- a/NAVP-PATCH.md
++++ b/NAVP-PATCH.md
+@@ -125,3 +125,21 @@ binary, and Windows' own `d3dcompiler_47.dll` compiles it at startup
+ reads the source from the build machine's path, so its binaries run only
+ where they were built. This lets a release build be made on Linux for trying
+ it on Windows (`scripts/build-windows-cross.sh`); packages still use fxc.
++
++From MavPlayer (`0010-mavplayer-fixes.patch`):
++
++- Wayland: waking the frame loop also wakes the event loop
++  (`LoopSignal::wakeup`, passed in by `client.rs`). GPUI runs its tasks in
++  idle callbacks, and calloop runs an idle added from inside one only after
++  its next poll returns: without the wake-up, a frame waited for an
++  unrelated event (a timer), so video frames reached the compositor up to
++  20 ms late and in uneven pairs, which made variable-refresh displays
++  flicker.
++- Wayland: `resize` also records the size as the window's restore size
++  (`window_bounds`) unless it is maximized or fullscreen. Upstream kept the
++  last size the compositor configured, so un-maximizing a window the app had
++  resized brought back an older size.
++- `stacksafe` is raised from 0.1 to 1.0.2 or later. 0.1's macro uses
++  `proc-macro-error2`, which re-exports a private `extern crate`: Rust warns
++  that it will become an error (rust-lang/rust#127909), and no fixed release
++  exists.
+diff --git a/src/platform/linux/wayland/client.rs b/src/platform/linux/wayland/client.rs
+index 88b4e22..6437519 100644
+--- a/src/platform/linux/wayland/client.rs
++++ b/src/platform/linux/wayland/client.rs
+@@ -746,7 +746,7 @@ impl LinuxClient for WaylandClient {
+             state.common.appearance,
+             parent,
+         )?;
+-        window.0.set_loop_handle(state.loop_handle.clone());
++        window.0.set_loop_handle(state.loop_handle.clone(), state.common.signal.clone());
+         state.windows.insert(surface_id, window.0.clone());
+ 
+         Ok(Box::new(window))
+diff --git a/src/platform/linux/wayland/window.rs b/src/platform/linux/wayland/window.rs
+index 353420d..afd8f95 100644
+--- a/src/platform/linux/wayland/window.rs
++++ b/src/platform/linux/wayland/window.rs
+@@ -153,6 +153,13 @@ struct FrameLoop {
+     /// at the compositor's pace even if this one draws nothing.
+     wanted: Cell<bool>,
+     loop_handle: RefCell<Option<calloop::LoopHandle<'static, WaylandClientStatePtr>>>,
++    /// Wakes the event loop, so the frame scheduled by `wake_frame_loop` runs
++    /// now. GPUI runs its tasks in idle callbacks, and an idle callback added
++    /// from inside one only runs after the loop's next poll returns, which
++    /// waits for an unrelated event (a timer, input): a video frame was drawn
++    /// up to a timer tick late, so frames reached the compositor in uneven
++    /// pairs, which makes a variable-refresh display flicker. (From MavPlayer.)
++    signal: RefCell<Option<calloop::LoopSignal>>,
+ }
+ 
+ impl WaylandWindowState {
+@@ -452,10 +459,18 @@ impl WaylandWindowStatePtr {
+                 this.run_frame();
+             }
+         });
++        if let Some(signal) = frame_loop.signal.borrow().as_ref() {
++            signal.wakeup();
++        }
+     }
+ 
+-    pub fn set_loop_handle(&self, handle: calloop::LoopHandle<'static, WaylandClientStatePtr>) {
++    pub fn set_loop_handle(
++        &self,
++        handle: calloop::LoopHandle<'static, WaylandClientStatePtr>,
++        signal: calloop::LoopSignal,
++    ) {
+         *self.frame_loop.loop_handle.borrow_mut() = Some(handle);
++        *self.frame_loop.signal.borrow_mut() = Some(signal);
+     }
+ 
+     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
+@@ -971,8 +986,14 @@ impl PlatformWindow for WaylandWindow {
+     }
+ 
+     fn resize(&mut self, size: Size<Pixels>) {
+-        let state = self.borrow();
++        let mut state = self.borrow_mut();
+         let state_ptr = self.0.clone();
++        // NAVP patch (from MavPlayer): remember the size, which un-maximizing
++        // restores (upstream restored the last size the compositor configured,
++        // an older one).
++        if !state.maximized && !state.fullscreen {
++            state.window_bounds.size = size;
++        }
+ 
+         // NAVP patch: the window geometry is in surface coordinates (logical
+         // pixels), as `handle_toplevel_event` sets it; device pixels made a
+-- 
+2.98.0
+
