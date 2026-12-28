@@ -168,10 +168,12 @@ impl PlayerView {
                     }
                     let closing = player.clone();
                     window.on_window_should_close(cx, move |window, cx| {
-                        let size = window.bounds().size;
+                        let size = restore_size(window);
                         let _ = closing.update(cx, |v, cx| {
                             // Closing it hides the playlist; showing it again opens it.
-                            v.settings.playlist_window_size = Some((f32::from(size.width), f32::from(size.height)));
+                            if size.is_some() {
+                                v.settings.playlist_window_size = size;
+                            }
                             v.show_playlist = false;
                             v.settings.set_playlist_visibility(false, false);
                             v.windows.playlist = None;
@@ -273,7 +275,9 @@ impl PlayerView {
         let t = self.theme;
         let here = window.window_handle();
         let s = window.viewport_size();
-        self.settings.playlist_window_size = Some((f32::from(s.width), f32::from(s.height)));
+        if let Some(size) = restore_size(window) {
+            self.settings.playlist_window_size = Some(size);
+        }
         let (menu_here, dialog_here) = self.overlays_in(here);
         let overlay_open = menu_here || dialog_here;
         let width = f32::from(s.width);
@@ -494,4 +498,15 @@ impl PlayerView {
         .absolute()
         .size_0()
     }
+}
+
+/// The size the playlist's window has when neither maximized nor full
+/// screen: what it opens at next time. Not a maximized window's size, and
+/// none before the window has one (it opens at the size asked for anyway).
+fn restore_size(window: &Window) -> Option<(f32, f32)> {
+    let size = match window.window_bounds() {
+        WindowBounds::Windowed(b) | WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => b.size,
+    };
+    let (w, h) = (f32::from(size.width), f32::from(size.height));
+    (w >= 240. && h >= 200.).then_some((w, h))
 }
