@@ -1912,7 +1912,11 @@ impl PlayerView {
                 // an earlier regeneration is no change (taking it for one reset
                 // the timeline a second or two after startup, its barcode
                 // made again).
-                let changed = v.generation_seen.as_ref().is_some_and(|previous| previous != &next);
+                // This process's own regenerations refreshed just their files
+                // already: dropping every picture read for them made every
+                // list blink at each file of a batch.
+                let ours = next.1.as_ref().is_some_and(engine::thumbnails::cache::epoch_is_ours);
+                let changed = !ours && v.generation_seen.as_ref().is_some_and(|previous| previous != &next);
                 v.generation_seen = Some(next);
                 if changed {
                     v.playlist_previews.invalidate_read_cache();

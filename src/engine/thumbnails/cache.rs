@@ -215,10 +215,26 @@ pub(crate) fn mark_regenerated(directory: &Path, path: &Path, stream: usize, aud
     write_generation_token(&file)?;
     // Publish only after the per-stream revision is visible. Concurrent publishers
     // use distinct tokens; observers need only detect that the value changed.
-    write_generation_token(&directory.join("generation-v1").join("epoch"))
+    let epoch = write_generation_token(&directory.join("generation-v1").join("epoch"))?;
+    let mut ours = OWN_EPOCHS.lock().unwrap_or_else(|e| e.into_inner());
+    if ours.len() >= 64 {
+        ours.remove(0);
+    }
+    ours.push(epoch);
+    Ok(())
 }
 
-fn write_generation_token(file: &Path) -> anyhow::Result<()> {
+/// Epochs this process published: it has refreshed what each changed already
+/// (just that file's pictures), so seeing one is no reason to drop every
+/// picture read; only another NAVP's is.
+static OWN_EPOCHS: std::sync::Mutex<Vec<uuid::Uuid>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether this process published `epoch` (see [`generation_epoch`]).
+pub(crate) fn epoch_is_ours(epoch: &uuid::Uuid) -> bool {
+    OWN_EPOCHS.lock().unwrap_or_else(|e| e.into_inner()).contains(epoch)
+}
+
+fn write_generation_token(file: &Path) -> anyhow::Result<uuid::Uuid> {
     let parent = file.parent().context("invalid generation path")?;
     create_private_dir(parent)?;
     let token = uuid::Uuid::new_v4();
@@ -234,7 +250,7 @@ fn write_generation_token(file: &Path) -> anyhow::Result<()> {
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }
-    result
+    result.map(|()| token)
 }
 
 pub struct GenerationControl<'a> {
@@ -1651,6 +1667,10 @@ mod tests {
             assert_ne!(generation_epoch(&root)?, first);
             assert_eq!(generation_token(&root, &source, 0, false)?, video);
             assert!(generation_token(&root, &source, 1, true)?.is_some());
+            // This process wrote both: neither is another NAVP's change.
+            assert!(first.as_ref().is_some_and(epoch_is_ours));
+            assert!(generation_epoch(&root)?.as_ref().is_some_and(epoch_is_ours));
+            assert!(!epoch_is_ours(&uuid::Uuid::new_v4()));
             Ok(())
         })();
         let _ = fs::remove_dir_all(root);
