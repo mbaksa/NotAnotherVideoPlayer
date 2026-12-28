@@ -162,6 +162,9 @@ impl CachedStream {
 pub(super) struct TimelineBitrate {
     primary: CachedStream,
     audio: CachedStream,
+    /// How many columns each of the sound's dashes takes, fading between
+    /// groupings as the barcode's bars do.
+    audio_span: super::barcode::SharedBarSpan,
 }
 
 impl TimelineBitrate {
@@ -234,6 +237,7 @@ impl TimelineBitrate {
         let style = settings.timeline_bitrate_style;
         let peak = stream_peak(&series.columns);
         let audio_peak = audio.as_ref().map(|series| stream_peak(&series.columns));
+        let audio_span = self.audio_span.clone();
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -242,6 +246,23 @@ impl TimelineBitrate {
                 if width <= 0.0 || height <= 0.0 {
                     return;
                 }
+                // The sound's dashes: their grouping, and where it changes,
+                // the new one coming in as the old one fades out.
+                let dash_layers: Vec<(usize, f32)> = match &audio {
+                    Some(audio) if style == TimelineBitrateStyle::Barcode => {
+                        let columns = audio.columns.len();
+                        let mut grouping = audio_span.borrow_mut();
+                        let measured = grouping.measure(width);
+                        let span = grouping.span(columns, 5.0);
+                        let fading = grouping.fading();
+                        if measured || fading.is_some() {
+                            window.request_animation_frame();
+                        }
+                        let span = span.unwrap_or_else(|| super::barcode::span_for(columns, width, 5.0));
+                        std::iter::once((span, fading.map_or(1.0, |(_, o)| 1.0 - o))).chain(fading).collect()
+                    }
+                    _ => Vec::new(),
+                };
                 let scale = window.scale_factor();
                 let left = f32::from(bounds.left());
                 let first_pixel = (left * scale).round();
@@ -263,19 +284,20 @@ impl TimelineBitrate {
                             rect(i as f32 * column_width, 0., column_width, height, rgb(gray * 0x010101).into());
                         }
                         if let (Some(audio), Some(peak)) = (&audio, audio_peak) {
-                            let per_column = width / audio.columns.len().max(1) as f32;
-                            for range in super::barcode::bars_of(
-                                audio.columns.len(),
-                                super::barcode::span_for(audio.columns.len(), width, 5.0),
-                            ) {
-                                let rate = audio.columns[range.clone()].iter().copied().fold(0.0, f64::max);
-                                let pitch = range.len() as f32 * per_column;
-                                let dash = 3.0_f32.min(pitch * 0.7);
-                                if rate > 0.0 {
-                                    let x = range.start as f32 * per_column + (pitch - dash) / 2.;
-                                    let y = (height - 3.).max(0.) * (1. - (rate / peak) as f32);
-                                    rect(x - 0.5, y, dash + 1., 3., rgb(0x19151e).into());
-                                    rect(x, y + 0.5, dash, 2., theme.accent_end);
+                            let columns = audio.columns.len();
+                            let per_column = width / columns.max(1) as f32;
+                            for &(span, opacity) in &dash_layers {
+                                for range in super::barcode::bars_of(columns, span) {
+                                    let rate = audio.columns[range.clone()].iter().copied().fold(0.0, f64::max);
+                                    let pitch = range.len() as f32 * per_column;
+                                    let dash = 3.0_f32.min(pitch * 0.7);
+                                    if rate > 0.0 {
+                                        let x = range.start as f32 * per_column + (pitch - dash) / 2.;
+                                        let y = (height - 3.).max(0.) * (1. - (rate / peak) as f32);
+                                        let edge: gpui::Hsla = rgb(0x19151e).into();
+                                        rect(x - 0.5, y, dash + 1., 3., edge.opacity(opacity));
+                                        rect(x, y + 0.5, dash, 2., theme.accent_end.opacity(opacity));
+                                    }
                                 }
                             }
                         }
@@ -427,6 +449,7 @@ mod tests {
         let timeline = TimelineBitrate {
             primary: stream(primary, vec![(0.0, 1.0, 2_000_000.0), (1.0, 2.0, 9_000_000.0)]),
             audio: stream(overlay, vec![(1.0, 2.0, 128_000.0)]),
+            ..Default::default()
         };
         assert_eq!(
             timeline.hover_label(&state, &settings, 0.15).as_deref(),
