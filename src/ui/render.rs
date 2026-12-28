@@ -5124,7 +5124,12 @@ impl PlayerView {
             || (!detached && !window.is_window_hovered())
             || (!super::playlist_thumbnails::PlaylistPreviews::mode(&self.settings).scrubbing()
                 && self.menu.as_ref().and_then(|m| m.playlist_item).is_none())
-            || self.cache_badges.audio_hover.as_ref().is_some_and(|h| !h.bounds.contains(&window.mouse_position()))
+            // Its bounds are in the playlist's window when that is apart:
+            // this window's pointer says nothing about them (that window
+            // checks them itself). Taken for this window's, they cleared the
+            // preview at each of this window's renders.
+            || (!detached
+                && self.cache_badges.audio_hover.as_ref().is_some_and(|h| !h.bounds.contains(&window.mouse_position())))
         {
             self.cache_badges.audio_hover = None;
         }
