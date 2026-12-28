@@ -4970,7 +4970,10 @@ impl PlayerView {
         for tile in grid.tiles.iter_mut().filter(|_| wanted) {
             let cell = super::picture::grid_cell(area, grid.cells, grid.focus, grid.inset, tile.cell);
             let rect = video_rect(cell, tile.shape, Aspect::Auto, 1.0);
-            if rect.bottom() <= controls.top() {
+            // From the last layout: a camera that reached the controls'
+            // top then (beside the picture, now over it) goes under them in
+            // this one, and has its glass in the same frame.
+            if rect.bottom() < controls.top() - px(1.) {
                 continue;
             }
             let mut cache = self.grid_glass.remove(&tile.cell);
