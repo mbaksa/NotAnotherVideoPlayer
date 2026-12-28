@@ -1394,14 +1394,16 @@ impl PlayerView {
             return None;
         }
         let (key, preview, caption) = scrub.loaded.as_ref()?;
-        if key != target {
+        // The last picture of this playlist stays until the one asked for
+        // comes (it blinked away at every item passed), with what it is of.
+        if key.playlist != target.playlist {
             return None;
         }
         let preview = preview.as_ref()?.clone();
         let title = caption.title.clone();
         let file_name = caption.file_name.clone().unwrap_or_default();
         let duration = caption.duration.clone().unwrap_or_default();
-        let label = format!("Item {} of {}", target.index + 1, target.count);
+        let label = format!("Item {} of {}", key.index + 1, key.count);
         let region = self.collection_panel.region_bounds.clone();
         let items = self.playlist_bounds.clone();
         let top = scrub.bounds.top();
@@ -1805,7 +1807,10 @@ impl PlayerView {
                         let scrub = &this.collection_panel.scrub;
                         let target = scrub.target.as_ref().filter(|target| target.playlist == id && mode.scrubbing());
                         let inline_scrub = if mode == PlaylistThumbnails::Inline {
-                            scrub.loaded.as_ref().filter(|(key, preview, _)| Some(key) == target && preview.is_some())
+                            // The last of this playlist until the next comes (no blink).
+                            scrub.loaded.as_ref().filter(|(key, preview, _)| {
+                                target.is_some_and(|t| t.playlist == key.playlist) && preview.is_some()
+                            })
                         } else {
                             None
                         };
