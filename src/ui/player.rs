@@ -843,6 +843,9 @@ pub struct PlayerView {
     pub shape_area: Option<f32>,
     /// When the window was last resized to its shape by NAVP itself.
     pub shape_resized: Option<Instant>,
+    /// The user changed the height under the picture (the filmstrip's edge,
+    /// Preferences): the window follows it once, keeping its width.
+    pub(super) shape_bars_moved: Option<Instant>,
     /// The size NAVP last gave the window for its shape, and the video area
     /// width to come back to where the screen kept a panel from widening it.
     pub shape_own_size: Option<gpui::Size<Pixels>>,
@@ -1419,6 +1422,7 @@ impl PlayerView {
             shape_ratio: None,
             shape_area: None,
             shape_resized: None,
+            shape_bars_moved: None,
             shape_own_size: None,
             shape_wanted_area: None,
             pending_fit: None,
@@ -9231,7 +9235,11 @@ impl PlayerView {
         // The bottom bar laid out again after a resize of NAVP's own (it is
         // a little taller in a wider window): the height follows once more.
         let settling = self.shape_resized.is_some_and(|at| at.elapsed() < Duration::from_millis(1500));
-        if !new_shape && !panel_changed && !settling {
+        let bars_moved = self.shape_bars_moved.take().is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+            && prev.is_some_and(|p| {
+                (f32::from(p.extra.height) - f32::from(shape.extra.height)).abs() > 3.0 || p.ramp != shape.ramp
+            });
+        if !new_shape && !panel_changed && !settling && !bars_moved {
             return;
         }
         // Settling from here even where the size already fits: the chrome
@@ -9626,6 +9634,7 @@ impl PlayerView {
     }
 
     pub fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        self.shape_bars_moved = Some(Instant::now());
         self.settings.configure_navp_files();
         self.update_thumbnails(self.in_fullscreen);
         let before = self.player.config();

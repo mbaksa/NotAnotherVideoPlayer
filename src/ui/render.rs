@@ -2560,7 +2560,10 @@ impl PlayerView {
                                                 this.settings.timeline_filmstrip_min_height.min(n);
                                         }
                                     }),
-                                    on_release: Some(Rc::new(|this, _, _, _| this.settings.save())),
+                                    on_release: Some(Rc::new(|this, _, _, _| {
+                                        this.shape_bars_moved = Some(std::time::Instant::now());
+                                        this.settings.save();
+                                    })),
                                 });
                                 cx.stop_propagation();
                                 cx.notify();
