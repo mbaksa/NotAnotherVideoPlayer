@@ -390,33 +390,42 @@ impl Ribbon {
         self.dots.retain(|d| d.age < DOTS_LIFE);
     }
 
-    /// The dots: a grid bent as if round a ball (closer together at its
-    /// edges, deepest in its middle), coming in from inside the ring.
-    fn draw_dots(&mut self, side: u32, inner: f32) {
+    /// The dots: a patch of a grid on a ball whose middle is the ring's
+    /// (the ring its outline), on the half facing the viewer: seen from the
+    /// front, its rows crowd together at the ball's edge and spread out
+    /// towards the middle. The ball turns towards the viewer as the patch
+    /// lives, so the dots come out of the ring and spread inwards.
+    fn draw_dots(&mut self, side: u32, ball: f32) {
+        use std::f32::consts::FRAC_PI_2;
         let s = side as f32;
         let centre = s / 2.;
-        let r = (s / 450.).max(0.9);
+        let size = (s / 520.).max(0.7);
         for dots in &self.dots {
             let life = dots.age / DOTS_LIFE;
-            let fade = (life * 6.).min(1.) * (1. - life).powf(1.5);
+            let fade = (life * 5.).min(1.) * (1. - life).powf(1.5);
+            // How far the ball has turned the patch towards the viewer.
+            let turned = 0.08 + 0.3 * life;
             for i in 0..DOTS_ACROSS {
                 let u = i as f32 / (DOTS_ACROSS - 1) as f32 * 2. - 1.;
-                // Round a ball: even steps on the ball, closer seen from the front.
-                let (wrap, depth) = ((u * 1.2).sin() / 1.2f32.sin(), (u * 1.2).cos());
+                let angle = dots.angle + u * 0.5;
                 for k in 0..DOTS_DEEP {
                     let v = k as f32 / (DOTS_DEEP - 1) as f32;
-                    let angle = dots.angle + wrap * 0.42 * (1. - 0.35 * v);
-                    let into = s * (0.012 + 0.11 * v * depth + 0.06 * life);
-                    let radius = inner - into;
-                    if radius <= 0. {
+                    // Away from the line of sight: a right angle at the
+                    // ball's edge (the ring), less towards its middle.
+                    let tilt = FRAC_PI_2 - turned - v * 0.85;
+                    if tilt <= 0.3 {
                         continue;
                     }
+                    let radius = ball * 0.97 * tilt.sin();
                     let (x, y) = (centre + radius * angle.sin(), centre - radius * angle.cos());
-                    let a = fade * depth * (1. - 0.6 * v);
+                    // Facing the viewer: larger and brighter; at the edges
+                    // of the patch, fainter.
+                    let facing = tilt.cos();
+                    let a = 1.6 * fade * (0.45 + 0.55 * facing) * (1. - u.abs().powi(4)) * (1. - 0.4 * v);
                     let rgb: [f32; 3] = std::array::from_fn(|c| {
-                        (BARS_FROM[c] as f32 + (BARS_TO[c] as f32 - BARS_FROM[c] as f32) * v) / 255.
+                        (BARS_FROM[c] as f32 + (BARS_TO[c] as f32 - BARS_FROM[c] as f32) * (0.3 + 0.5 * v)) / 255.
                     });
-                    dot(&mut self.light, side, (x, y), r, rgb, a);
+                    dot(&mut self.light, side, (x, y), size * (1. + 1.6 * facing), rgb, a);
                 }
             }
         }
@@ -425,8 +434,8 @@ impl Ribbon {
 
 /// How long a swarm of dots lasts (s), and its grid.
 const DOTS_LIFE: f32 = 1.3;
-const DOTS_ACROSS: usize = 15;
-const DOTS_DEEP: usize = 7;
+const DOTS_ACROSS: usize = 21;
+const DOTS_DEEP: usize = 11;
 
 /// A soft round dot of radius `r`, added as light.
 fn dot(light: &mut [f32], side: u32, (x, y): (f32, f32), r: f32, rgb: [f32; 3], a: f32) {
