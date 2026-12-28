@@ -327,7 +327,7 @@ impl PlayerView {
             Command::Toggle => self.on_media_event(super::media_keys::Event::Toggle, window, cx),
             Command::Previous => {
                 if let Some(index) = self.playlist.prev_index() {
-                    self.play_index(index, window, cx);
+                    self.play_in_order(index, window, cx);
                 }
             }
             Command::Next => self.next_item(window, cx),

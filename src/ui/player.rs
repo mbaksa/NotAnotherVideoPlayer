@@ -7232,6 +7232,13 @@ impl PlayerView {
     /// Plays playlist item `idx` because the user chose it (paused instead
     /// if "Start files paused" is on).
     pub fn play_index(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.playlist.choose(idx);
+        self.play_in_order(idx, window, cx);
+    }
+
+    /// Plays item `idx`, the next or previous one in the playing order (a
+    /// shuffled order stays as it is: see `Playlist::choose`).
+    pub(super) fn play_in_order(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.start_item(idx, true, self.settings.start_paused, window, cx);
     }
 
@@ -9077,7 +9084,9 @@ impl PlayerView {
             it.duration = Some(t.duration());
             it.probed = true;
         }
-        self.start_item(range.start + first.min(range.len() - 1), true, paused, window, cx);
+        let first = range.start + first.min(range.len() - 1);
+        self.playlist.choose(first);
+        self.start_item(first, true, paused, window, cx);
     }
 
     pub fn play_dvd_title(&mut self, path: String, title: u32, window: &mut Window, cx: &mut Context<Self>) {
@@ -10086,7 +10095,7 @@ impl PlayerView {
             return self.sequence_step_recording(true, cx);
         }
         if let Some(n) = self.playlist.next_index(true) {
-            self.play_index(n, window, cx);
+            self.play_in_order(n, window, cx);
         } else if !self.play_next_playlist(window, cx) {
             self.osd("End of playlist", cx);
         }
@@ -10102,7 +10111,7 @@ impl PlayerView {
             return;
         }
         if let Some(p) = self.playlist.prev_index() {
-            self.play_index(p, window, cx);
+            self.play_in_order(p, window, cx);
         }
     }
 
