@@ -47,9 +47,15 @@ fn lanes_top(seq: &SequencePlayback) -> f32 {
 }
 /// A lane's height, by the user's choice (`Settings::sequence_lane_height`).
 pub(super) const LANE_MIN: f32 = 14.;
-pub(super) const LANE_MAX: f32 = 48.;
-/// The lanes take at most this much height; more of them scroll.
+pub(super) const LANE_MAX: f32 = 96.;
+/// The lanes take at most this much height (or three lanes, if more); more
+/// of them scroll.
 const LANES_MAX_H: f32 = 216.;
+/// A lane's height in a sequence being synchronized (`SequencePlayback::tall`):
+/// tall enough for pictures, as the timeline is what there is to see then.
+const SYNC_LANE: f32 = 64.;
+/// The lanes' height then, at most.
+const SYNC_LANES_MAX_H: f32 = 432.;
 const BAR_H: f32 = 10.;
 const DAY: f64 = 86_400.;
 
@@ -392,6 +398,9 @@ pub(super) struct SequencePlayback {
     pub program: super::program::Program,
     /// Clips moving to where a synchronization placed them (`LiveSync`).
     slides: std::collections::HashMap<PathBuf, Slide>,
+    /// Made by a synchronization just now: tall lanes ([`SYNC_LANE`]) until
+    /// the user sets their height.
+    pub tall: bool,
     /// Plays the sound when it doesn't come from the camera on screen.
     audio_player: Option<Player>,
     video: Lane,
@@ -488,6 +497,7 @@ impl SequencePlayback {
             fixed_markers: Vec::new(),
             program: Default::default(),
             slides: Default::default(),
+            tall: false,
             audio_player: None,
             video: Lane::default(),
             sound: Lane::blind(),
@@ -750,10 +760,25 @@ fn clip_rows(model: &Sequence, cameras: &[Camera]) -> std::collections::HashMap<
         .collect()
 }
 
+/// A picture in a video clip's lane: its row, the clip's extent and the
+/// picture's (x, width), all in lane pixels.
+struct LaneTile {
+    row: usize,
+    clip: (f32, f32),
+    x: f32,
+    w: f32,
+    image: Arc<RenderImage>,
+}
+
+/// Lanes at least this high show pictures in video clips.
+const TILE_LANE: f32 = 30.;
+
 /// What `paint_lanes` draws beyond the clips where they are: clips sliding
 /// (from where, row too, and how far, eased), and while a synchronization
 /// analyses the recordings' sound, how far each is.
 struct LaneLook {
+    /// Pictures in video clips (tall lanes).
+    tiles: Vec<LaneTile>,
     slides: std::collections::HashMap<PathBuf, (f64, Option<usize>, f32)>,
     analysed: Option<std::collections::HashMap<PathBuf, f32>>,
 }
@@ -889,6 +914,7 @@ impl PlayerView {
         }
         self.sequence_set_tiles(first, cx);
         self.sequence_seek(first, cx);
+        self.sequence_make_filmstrips();
         if colors_to_write {
             self.sequence_colors_changed(cx);
         }
@@ -925,6 +951,9 @@ impl PlayerView {
                 self.enqueue_at(after, vec![source.clone()], window, cx);
                 if let Some(index) = self.playlist.items.iter().rposition(|item| item.source == source) {
                     self.open_playlist_item_paused(index, window, cx);
+                    if let Some(seq) = self.sequence.as_mut().filter(|seq| seq.source.as_deref() == Some(&path)) {
+                        seq.tall = true;
+                    }
                 }
             }
             SyncEvent::Written => {
@@ -955,10 +984,12 @@ impl PlayerView {
         let rows_before = clip_rows(&seq.model, &seq.cameras);
         let position = self.sequence_position().unwrap_or(0.0);
         let paused = self.sequence_paused();
+        let tall = seq.tall;
         if !self.open_sequence(path, paused, cx) {
             return;
         }
         let Some(seq) = self.sequence.as_mut() else { return };
+        seq.tall = tall;
         let now = Instant::now();
         let rows_now = clip_rows(&seq.model, &seq.cameras);
         let moved: Vec<(&PathBuf, Option<usize>)> = order
@@ -1024,6 +1055,113 @@ impl PlayerView {
     fn live_sync_status(&self, seq: &SequencePlayback) -> Option<String> {
         let live = self.live_sync_of(seq)?;
         (!live.placed).then(|| live.doing().0)
+    }
+
+    /// The pictures to draw in the video clips' lanes, when they are tall
+    /// enough: one every picture's width along each clip, of the moment at
+    /// its middle, from the files' filmstrips. Those not decoded yet come in
+    /// the next frames.
+    fn sequence_lane_tiles(
+        &mut self,
+        width: f32,
+        (a, b): (f64, f64),
+        lane: f32,
+        scroll: f32,
+        top: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<LaneTile> {
+        let mut tiles = Vec::new();
+        if lane < TILE_LANE || width <= 0. || !self.settings.timeline_thumbnails {
+            return tiles;
+        }
+        let analysing = self.sequence.as_ref().and_then(|seq| self.live_sync_of(seq)).is_some_and(|l| !l.placed);
+        if analysing {
+            return tiles;
+        }
+        let (policy, directory) = (self.settings.thumbnail_policy(), self.settings.thumbnail_cache_dir());
+        let Some(seq) = self.sequence.as_mut() else { return tiles };
+        let span = (b - a).max(1e-3);
+        let x_of = |time: f64| ((time - a) / span) as f32 * width;
+        let inner = lane - 6.;
+        // Device pixels, for a sharp picture on screens up to twice as dense.
+        let height = (inner * 2.).round() as u32;
+        let (mut budget, mut freed, mut wanting) = (TILES_PER_FRAME, Vec::new(), false);
+        let wake = seq.wake.clone();
+        let rows = (0, seq.cameras.len());
+        for row in rows.0..rows.1 {
+            let y = top + row as f32 * lane - scroll;
+            let Some(track) = seq.cameras[row].video else { continue };
+            if y + lane < top || y > top + SYNC_LANES_MAX_H.max(LANES_MAX_H) {
+                continue;
+            }
+            for clip in &seq.model.tracks[track].clips {
+                if clip.start > b || clip.end() < a || seq.slides.contains_key(&clip.path) {
+                    continue;
+                }
+                let (x0, x1) = (x_of(clip.start), x_of(clip.end()));
+                // The pictures' shape: the first one says it.
+                let mut shape = 16. / 9.;
+                let mut k = ((0. - x0) / (inner * shape)).floor().max(0.) as usize;
+                loop {
+                    let w = inner * shape;
+                    let x = x0 + k as f32 * w;
+                    if x >= x1.min(width) || tiles.len() >= 600 {
+                        break;
+                    }
+                    let mid = a + ((x + w / 2.) / width) as f64 * span;
+                    let at = clip.file_time(mid.clamp(clip.start, clip.end()));
+                    let got = seq.thumbs.tile(
+                        &clip.path,
+                        at,
+                        height,
+                        policy,
+                        &directory,
+                        wake.clone(),
+                        &mut budget,
+                        &mut freed,
+                    );
+                    match got {
+                        Some((image, own)) => {
+                            if (own - shape).abs() > 0.01 && k == ((0. - x0) / w).floor().max(0.) as usize {
+                                // The real shape, before any is placed.
+                                shape = own;
+                                k = ((0. - x0) / (inner * shape)).floor().max(0.) as usize;
+                                continue;
+                            }
+                            tiles.push(LaneTile { row, clip: (x0, x1), x, w, image });
+                        }
+                        None => wanting = budget == 0,
+                    }
+                    k += 1;
+                }
+            }
+        }
+        for id in freed {
+            self.retired.push_back((id, super::player::RETIRE_AFTER));
+        }
+        if wanting {
+            // More to decode: the next frame.
+            cx.notify();
+        }
+        tiles
+    }
+
+    /// Has the filmstrips the open sequence's video files lack made, in the
+    /// background (the thumbnail queue, as the playlist's are): its lanes and
+    /// hover pictures show them.
+    fn sequence_make_filmstrips(&mut self) {
+        if !self.settings.timeline_thumbnails {
+            return;
+        }
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let mut files: Vec<PathBuf> =
+            seq.model.tracks.iter().filter(|t| t.video).flat_map(|t| t.clips.iter().map(|c| c.path.clone())).collect();
+        files.sort();
+        files.dedup();
+        let policy = self.settings.thumbnail_policy();
+        for path in files {
+            self.playlist_previews.generate_missing(path, None, policy);
+        }
     }
 
     /// The synchronization under way that makes `seq`, if any.
@@ -1430,13 +1568,17 @@ impl PlayerView {
 
     /// The lanes' height, as the user set it.
     pub(super) fn sequence_lane_h(&self) -> f32 {
+        if self.sequence.as_ref().is_some_and(|seq| seq.tall) {
+            return SYNC_LANE;
+        }
         (self.settings.sequence_lane_height as f32).clamp(LANE_MIN, LANE_MAX)
     }
 
     /// The height the lanes take on screen (at most [`LANES_MAX_H`], and
     /// never less than one lane).
     fn sequence_rows_h(seq: &SequencePlayback, lane: f32) -> f32 {
-        (seq.cameras.len().max(1) as f32 * lane).min(LANES_MAX_H.max(lane))
+        let most = if seq.tall { SYNC_LANES_MAX_H } else { LANES_MAX_H.max(3. * lane) };
+        (seq.cameras.len().max(1) as f32 * lane).min(most)
     }
 
     /// The most the lanes scroll.
@@ -2921,6 +3063,7 @@ impl PlayerView {
             }
             preview
         });
+        let tiles = self.sequence_lane_tiles(lanes_w, (a, b), lane, scroll, top, cx);
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         let model = seq.model.clone();
         let hover_time = seq.hover_x.filter(|_| lanes_w > 0.).map(|x| {
@@ -3004,6 +3147,7 @@ impl PlayerView {
         let in_out = self.in_out;
         let program = seq.source.is_some().then(|| seq.program.preview(position));
         let look = LaneLook {
+            tiles,
             slides: Self::sequence_slide_positions(seq),
             analysed: self.live_sync_of(seq).filter(|live| !live.placed).map(|live| live.analysed.clone()),
         };
@@ -3615,6 +3759,30 @@ fn paint_lanes(
     // Playhead.
     let x = x_of(playhead);
     rect(x - 1., 0., 2., f32::from(bounds.size.height), t.accent);
+    // Pictures in the video clips, each within its clip and the rows (after
+    // the rest, which `rect` draws), the playhead over them again.
+    for tile in &look.tiles {
+        let y = row_y(tile.row) + 3.;
+        let (x0, x1) = (tile.clip.0.max(0.) + 1., tile.clip.1.min(width) - 1.);
+        let (y0, y1) = (y.max(rows_top), (y + lane - 6.).min(rows_bottom));
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let origin = bounds.origin;
+        let mask = Bounds::new(origin + gpui::point(px(x0), px(y0)), gpui::size(px(x1 - x0), px(y1 - y0)));
+        let at = Bounds::new(origin + gpui::point(px(tile.x), px(y)), gpui::size(px(tile.w), px(lane - 6.)));
+        window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
+            let _ = window.paint_image(at, gpui::Corners::default(), tile.image.clone(), 0, false);
+            // Rows not chosen are dimmer, as their colours are.
+            if tile.row != active {
+                window.paint_quad(gpui::fill(at, t.surface.opacity(0.3)));
+            }
+        });
+    }
+    if !look.tiles.is_empty() {
+        let at = Bounds::new(bounds.origin + gpui::point(px(x - 1.), px(0.)), gpui::size(px(2.), bounds.size.height));
+        window.paint_quad(fill(at, t.accent));
+    }
 }
 
 /// A grid cell for the chrome: camera, name, whether it records now,
@@ -3659,6 +3827,10 @@ struct Thumbs {
     inbox: Arc<parking_lot::Mutex<Vec<ReadCache>>>,
     /// The picture shown: its file and sample.
     shown: Option<(std::path::PathBuf, usize, super::thumbnails::Preview)>,
+    /// Pictures in the lanes, by file and sample (`usize::MAX`: the file's
+    /// one picture), with when each was last drawn (for making room).
+    tiles: std::collections::HashMap<(std::path::PathBuf, usize), (Arc<RenderImage>, u64)>,
+    drawn: u64,
 }
 
 /// A file's pictures as read in the background (`None`: there are none yet).
@@ -3678,6 +3850,12 @@ use crate::engine::thumbnails::cache::HoverCache;
 
 /// Files whose caches are kept at once.
 const THUMB_FILES: usize = 48;
+/// A file without pictures is looked at again after this (they may be being made).
+const MISSING_AGAIN: Duration = Duration::from_secs(5);
+/// Pictures kept for the lanes.
+const TILES_KEPT: usize = 400;
+/// Pictures decoded for the lanes in one frame; the rest come in the next ones.
+const TILES_PER_FRAME: usize = 12;
 
 impl Thumbs {
     /// Whether caches came in since last asked (the view redraws).
@@ -3720,7 +3898,7 @@ impl Thumbs {
                 return (Some((preview, false)), old.map(|(_, _, p)| p.image.id));
             }
             Some(ThumbFile::Reading) => return (None, None),
-            Some(ThumbFile::Missing(since)) if since.elapsed() < Duration::from_secs(20) => return (None, None),
+            Some(ThumbFile::Missing(since)) if since.elapsed() < MISSING_AGAIN => return (None, None),
             _ => {
                 self.read(clip.path.clone(), policy, directory, wake);
                 return (None, None);
@@ -3745,6 +3923,86 @@ impl Thumbs {
         let preview = super::thumbnails::Preview::from_bgra(thumbnail);
         let old = self.shown.replace((clip.path.clone(), index, preview.clone()));
         (Some((preview, true)), old.map(|(_, _, p)| p.image.id))
+    }
+
+    /// The picture for a lane of `file` at `at` seconds into it, `height`
+    /// device pixels high (decoded now if `budget` allows), the images it
+    /// pushed out (to be freed), and its shape (width / height). `None`:
+    /// none yet (the file's pictures are being read, made, or the budget is
+    /// spent).
+    #[allow(clippy::too_many_arguments)]
+    fn tile(
+        &mut self,
+        file: &Path,
+        at: f64,
+        height: u32,
+        policy: crate::engine::thumbnails::ThumbnailPolicy,
+        directory: &Path,
+        wake: Option<Wake>,
+        budget: &mut usize,
+        freed: &mut Vec<gpui::ImageId>,
+    ) -> Option<(Arc<RenderImage>, f32)> {
+        for (path, read) in self.inbox.lock().drain(..) {
+            self.files.insert(path, read.unwrap_or(ThumbFile::Missing(Instant::now())));
+        }
+        let index = match self.files.get(file) {
+            Some(ThumbFile::Ready(cache)) => {
+                let times: Vec<f64> = cache.sample_times().collect();
+                let i = times.partition_point(|time| *time < at);
+                [i.saturating_sub(1), i.min(times.len().saturating_sub(1))]
+                    .into_iter()
+                    .filter(|_| !times.is_empty())
+                    .min_by(|x, y| (times[*x] - at).abs().total_cmp(&(times[*y] - at).abs()))?
+            }
+            Some(ThumbFile::Single(_)) => usize::MAX,
+            Some(ThumbFile::Reading) => return None,
+            Some(ThumbFile::Missing(since)) if since.elapsed() < MISSING_AGAIN => return None,
+            _ => {
+                self.read(file.to_path_buf(), policy, directory.to_path_buf(), wake);
+                return None;
+            }
+        };
+        self.drawn += 1;
+        let key = (file.to_path_buf(), index);
+        if let Some((image, used)) = self.tiles.get_mut(&key) {
+            *used = self.drawn;
+            let size = image.size(0);
+            return Some((image.clone(), size.width.0 as f32 / size.height.0.max(1) as f32));
+        }
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let mut picture = match self.files.get(file)? {
+            ThumbFile::Ready(cache) => {
+                let mut picture = cache.decode_at(index, &AtomicBool::new(false)).ok()?;
+                crate::engine::color::thumbnail_to_bgra(file, picture.image.as_mut());
+                picture
+            }
+            ThumbFile::Single(picture) => {
+                crate::engine::thumbnails::Thumbnail { time: picture.time, image: picture.image.clone() }
+            }
+            _ => return None,
+        };
+        // No larger than it is drawn: hundreds are kept.
+        let (w, h) = picture.image.dimensions();
+        if h > height.max(16) {
+            let nw = ((w as f32 * height as f32 / h as f32).round() as u32).max(1);
+            picture.image = image::imageops::resize(&picture.image, nw, height, image::imageops::FilterType::Triangle);
+        }
+        let shape = picture.image.width() as f32 / picture.image.height().max(1) as f32;
+        let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture.image)]));
+        if self.tiles.len() >= TILES_KEPT {
+            let mut by_age: Vec<_> = self.tiles.iter().map(|(k, (_, used))| (*used, k.clone())).collect();
+            by_age.sort_by_key(|(used, _)| *used);
+            for (_, old) in by_age.into_iter().take(TILES_KEPT / 4) {
+                if let Some((image, _)) = self.tiles.remove(&old) {
+                    freed.push(image.id);
+                }
+            }
+        }
+        self.tiles.insert(key, (image.clone(), self.drawn));
+        Some((image, shape))
     }
 
     fn read(

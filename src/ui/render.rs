@@ -2488,6 +2488,10 @@ impl PlayerView {
                                         vertical: true,
                                         last: (lane - LANE_MIN) / (LANE_MAX - LANE_MIN),
                                         on_change: Rc::new(|this, f, _, _| {
+                                            // The user's height from now on, not a synchronization's.
+                                            if let Some(seq) = this.sequence.as_mut() {
+                                                seq.tall = false;
+                                            }
                                             this.settings.sequence_lane_height =
                                                 (LANE_MIN + f * (LANE_MAX - LANE_MIN)).round() as u32;
                                         }),
