@@ -729,6 +729,40 @@ pub(super) struct LiveSync {
     pub opened: bool,
     /// The clips are where they were placed.
     pub placed: bool,
+    /// Its line in the control bar's ring of background tasks.
+    pub task: super::background_tasks::TaskId,
+    /// How many recordings there are, and how many were read so far.
+    pub total: usize,
+    pub read: usize,
+}
+
+impl LiveSync {
+    /// What it does now, and how far it is (0 to 100): reading the
+    /// recordings is the first tenth, analysing their sound most of the rest.
+    pub fn doing(&self) -> (String, u8) {
+        let total = self.total.max(1);
+        if self.read < total {
+            let n = self.read + 1;
+            return (format!("Reading the recordings · {n} of {total}"), (self.read * 10 / total) as u8);
+        }
+        if self.placed {
+            return ("Placing the clips".to_owned(), 99);
+        }
+        let done = self.analysed.values().filter(|d| **d >= 1.0).count();
+        if done >= total {
+            return ("Placing the clips".to_owned(), 95);
+        }
+        let part: f32 = self.analysed.values().map(|d| d.clamp(0.0, 1.0)).sum();
+        let current = self
+            .analysed
+            .iter()
+            .find(|(_, d)| **d < 1.0)
+            .and_then(|(path, _)| path.file_name())
+            .map(|name| format!(" · {}", name.to_string_lossy()))
+            .unwrap_or_default();
+        let percent = 10.0 + 85.0 * part / total as f32;
+        (format!("Analysing the sound · {} of {total}{current}", done + 1), percent as u8)
+    }
 }
 
 /// Ruler steps, in seconds, from a second to a day.
@@ -828,8 +862,13 @@ impl PlayerView {
     ) {
         use crate::engine::audio_alignment::SyncEvent;
         let Some(live) = self.live_sync.as_mut() else { return };
+        let task = live.task;
         match event {
+            SyncEvent::Reading(n, total) => {
+                (live.read, live.total) = (n, total);
+            }
             SyncEvent::Analysing(path, done) => {
+                live.read = live.total;
                 live.analysed.insert(path, done);
             }
             SyncEvent::Placed(order) => live.order = order,
@@ -847,6 +886,11 @@ impl PlayerView {
                 let (path, order) = (live.path.clone(), std::mem::take(&mut live.order));
                 self.sequence_reopen_placed(&path, &order, cx);
             }
+        }
+        if let Some(live) = self.live_sync.as_ref() {
+            let (doing, percent) = live.doing();
+            self.background_tasks.set_description(task, doing);
+            self.background_tasks.progress(task, percent);
         }
         cx.notify();
     }
@@ -927,24 +971,7 @@ impl PlayerView {
     /// What the synchronization making `seq` is doing, for the timeline's header.
     fn live_sync_status(&self, seq: &SequencePlayback) -> Option<String> {
         let live = self.live_sync_of(seq)?;
-        if live.placed {
-            return None;
-        }
-        // A camera's picture and sound are one recording.
-        let total = seq
-            .model
-            .tracks
-            .iter()
-            .flat_map(|t| &t.clips)
-            .map(|c| &c.path)
-            .collect::<std::collections::HashSet<_>>()
-            .len();
-        let done = live.analysed.values().filter(|d| **d >= 1.0).count().min(total);
-        Some(if done < total {
-            format!("Analysing the sound · {done} of {total}")
-        } else {
-            "Placing the clips…".to_owned()
-        })
+        (!live.placed).then(|| live.doing().0)
     }
 
     /// The synchronization under way that makes `seq`, if any.

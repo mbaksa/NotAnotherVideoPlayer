@@ -2035,16 +2035,27 @@ impl PlayerView {
 
         let pp_icon = if self.plays_now() { Icon::Pause } else { Icon::Play };
         // The play button of NAVP's icon (and bars in its colours to pause).
-        let art = if pp_icon == Icon::Pause { "navp-pause.svg" } else { "navp-play.svg" };
+        // Both are drawn, the other one fully transparent: one loaded only when
+        // first shown left the button empty for a moment.
+        let art = |name: &'static str, shown: bool| {
+            img(ImageSource::Resource(Resource::Embedded(name.into())))
+                .absolute()
+                .w(px(34.))
+                .h(px(35.))
+                .when(!shown, |i| i.opacity(0.))
+        };
+        let pausing = pp_icon == Icon::Pause;
         let play = div()
             .id("btn-play")
+            .relative()
             .size(px(38.))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.opacity(0.85))
-            .child(img(ImageSource::Resource(Resource::Embedded(art.into()))).w(px(34.)).h(px(35.)))
+            .child(art("navp-play.svg", !pausing))
+            .child(art("navp-pause.svg", pausing))
             .tooltip(tooltip("Play / Pause (Space)\nShift+click: play backward (Shift+Space)", t))
             .on_click(cx.listener(|this, ev: &gpui::ClickEvent, w, cx| {
                 if ev.modifiers().shift {
@@ -2111,6 +2122,21 @@ impl PlayerView {
             let thumbnails = self.thumbnails.progress();
             let waveform = self.thumbnails.waveform.progress();
             let playlist = self.playlist_previews.progress();
+            // Tasks of their own (a sequence being made, an applause track): what each does now.
+            let running: Vec<String> = self
+                .background_tasks
+                .snapshots()
+                .filter(|task| {
+                    matches!(
+                        task.info.kind,
+                        super::background_tasks::TaskKind::Applause | super::background_tasks::TaskKind::Sequence
+                    ) && !task.state.terminal()
+                })
+                .map(|task| {
+                    let percent = task.percent.map(|p| format!(" ({p}%)")).unwrap_or_default();
+                    format!("{} · {}{percent}", task.info.kind.label(), task.info.description)
+                })
+                .collect();
             right = right.child(
                 div()
                     .id("background-tasks-indicator")
@@ -2128,6 +2154,7 @@ impl PlayerView {
                     .child(div().text_size(px(12.)).child(task_count_text))
                     .tooltip(super::activity::tooltip(t, move || {
                         let mut lines = vec![label.clone()];
+                        lines.extend(running.iter().cloned());
                         if let Some(progress) = &thumbnails {
                             let (count, percent, extracted) = progress.snapshot();
                             lines.push(format!(

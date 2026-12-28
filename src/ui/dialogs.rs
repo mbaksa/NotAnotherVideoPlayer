@@ -2937,13 +2937,12 @@ impl PlayerView {
             list = list.child(div().text_color(t.text_dim).child("No matching background tasks."));
         }
         for task in tasks {
-            let (kind, task_icon) = match task.info.kind {
-                TaskKind::PlaylistThumbnail => ("Playlist thumbnail", Icon::Screenshot),
-                TaskKind::Filmstrip => ("Filmstrip", Icon::Filmstrip),
-                TaskKind::Waveform => ("Audio waveform", Icon::Waveform),
-                TaskKind::SourceBarcodes => ("Source barcodes", Icon::Barcode),
-                TaskKind::StreamBitrate => ("Stream bitrate", Icon::Barcode),
-                TaskKind::Applause => ("Applause track", Icon::Waveform),
+            let kind = task.info.kind.label();
+            let task_icon = match task.info.kind {
+                TaskKind::PlaylistThumbnail => Icon::Screenshot,
+                TaskKind::Filmstrip => Icon::Filmstrip,
+                TaskKind::Waveform | TaskKind::Applause | TaskKind::Sequence => Icon::Waveform,
+                TaskKind::SourceBarcodes | TaskKind::StreamBitrate => Icon::Barcode,
             };
             let description = task.info.description.trim();
             let detail = if description.is_empty() || description.eq_ignore_ascii_case(kind) {
@@ -3190,6 +3189,7 @@ impl PlayerView {
                             ("Source barcodes".into(), Some(TaskKind::SourceBarcodes)),
                             ("Stream bitrate".into(), Some(TaskKind::StreamBitrate)),
                             ("Applause tracks".into(), Some(TaskKind::Applause)),
+                            ("Sequences".into(), Some(TaskKind::Sequence)),
                         ],
                         self.background_kind_filter,
                         |this, value, cx| {

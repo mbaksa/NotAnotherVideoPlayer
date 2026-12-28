@@ -2895,6 +2895,21 @@ impl PlayerView {
         let cache = self.settings.thumbnail_cache_dir();
         let options = self.settings.sync_export_options();
         self.sequence_export_running = true;
+        // In the control bar's ring from the click on, saying what it does.
+        let count = paths.len();
+        let task = self.background_tasks.insert(super::background_tasks::TaskInfo {
+            kind: super::background_tasks::TaskKind::Sequence,
+            path: first.clone(),
+            stream: None,
+            cache_directory: cache.clone(),
+            description: if by_names {
+                format!("Placing {count} recordings by their file-name times")
+            } else {
+                format!("Synchronizing {count} recordings · starting")
+            },
+        });
+        self.background_tasks.transition(task, super::background_tasks::TaskState::Running, None);
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let dir = crate::navp_files::dir_for_writing(&first, crate::navp_files::Kind::Sequences)?;
@@ -2913,6 +2928,9 @@ impl PlayerView {
                             order: Vec::new(),
                             opened: false,
                             placed: false,
+                            task,
+                            total: count,
+                            read: 0,
                         });
                     });
                 }
@@ -2951,6 +2969,12 @@ impl PlayerView {
                 view.sequence_export_running = false;
                 // Put in the playlist and opened while it was made.
                 let live = view.live_sync.take().is_some_and(|live| live.opened);
+                use super::background_tasks::TaskState;
+                match &result {
+                    Err(err) => view.background_tasks.transition(task, TaskState::Failed, Some(format!("{err:#}"))),
+                    _ => view.background_tasks.transition(task, TaskState::Completed, None),
+                };
+                cx.notify();
                 match result {
                     Ok(Some((path, report))) if report.failed.is_some() => {
                         if !live {

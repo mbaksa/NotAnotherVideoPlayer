@@ -17,13 +17,30 @@ pub(super) enum TaskKind {
     StreamBitrate,
     /// Finding applause for an audience track.
     Applause,
+    /// Making a sequence: synchronizing recordings by their sound, or
+    /// placing them by the times in their names.
+    Sequence,
 }
 
 impl TaskKind {
+    /// What the task is, as the Background Tasks list and the control bar's
+    /// ring say it.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::PlaylistThumbnail => "Playlist thumbnail",
+            Self::Filmstrip => "Filmstrip",
+            Self::Waveform => "Audio waveform",
+            Self::SourceBarcodes => "Source barcodes",
+            Self::StreamBitrate => "Stream bitrate",
+            Self::Applause => "Applause track",
+            Self::Sequence => "Sequence",
+        }
+    }
+
     pub(super) fn generation_queue(self) -> GenerationQueue {
         match self {
             Self::PlaylistThumbnail | Self::Filmstrip => GenerationQueue::Thumbnails,
-            Self::Waveform | Self::Applause => GenerationQueue::Waveforms,
+            Self::Waveform | Self::Applause | Self::Sequence => GenerationQueue::Waveforms,
             Self::SourceBarcodes => GenerationQueue::Barcodes,
             Self::StreamBitrate => GenerationQueue::Bitrate,
         }

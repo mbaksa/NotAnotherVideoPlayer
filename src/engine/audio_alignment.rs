@@ -253,6 +253,8 @@ pub(crate) struct ExportReport {
 
 /// How a synchronization goes, as it goes (`synchronize_to_otio`).
 pub(crate) enum SyncEvent {
+    /// Reading what recording `n` (from 0) of all is: streams, length, camera.
+    Reading(usize, usize),
     /// The timeline so far is in the destination file: at first the clips by
     /// camera, one after another; at the end, where they were placed.
     Written,
@@ -273,7 +275,9 @@ pub(crate) fn synchronize_to_otio(
 ) -> anyhow::Result<ExportReport> {
     let mut seen = HashSet::new();
     let mut sources = Vec::new();
-    for path in paths {
+    let total = paths.len();
+    for (n, path) in paths.into_iter().enumerate() {
+        events(SyncEvent::Reading(n, total));
         let path = path.canonicalize().with_context(|| format!("Could not open {}", path.display()))?;
         if seen.insert(path.clone()) {
             sources.push(probe_source(path, cfg)?);
@@ -708,6 +712,8 @@ fn analyse(source: &mut Source, cfg: &EngineConfig, directory: &Path, progress: 
     let prepared = (|| {
         if waveform::open_sync_cached(&path, stream, directory).is_err() {
             let percent = waveform::Progress::default();
+            // Each percent once: the checkpoint is called far more often.
+            let told = std::cell::Cell::new(u32::MAX);
             waveform::load_or_generate_with_sync(
                 &path,
                 cfg,
@@ -718,7 +724,10 @@ fn analyse(source: &mut Source, cfg: &EngineConfig, directory: &Path, progress: 
                 &AtomicBool::new(false),
                 &percent,
                 &|| {
-                    progress(percent.percent.load(Ordering::Relaxed) as f32 / 100.0);
+                    let now = percent.percent.load(Ordering::Relaxed);
+                    if told.replace(now) != now {
+                        progress(now as f32 / 100.0);
+                    }
                     true
                 },
             )?;
@@ -1386,7 +1395,7 @@ mod tests {
                     seen.lock().unwrap().push(match event {
                         SyncEvent::Written => "written".to_owned(),
                         SyncEvent::Analysing(path, done) if done >= 1.0 => format!("analysed {}", file_name(&path)),
-                        SyncEvent::Analysing(..) => return,
+                        SyncEvent::Analysing(..) | SyncEvent::Reading(..) => return,
                         SyncEvent::Placed(order) => {
                             format!("placed {:?}", order.iter().map(|p| file_name(p)).collect::<Vec<_>>())
                         }
