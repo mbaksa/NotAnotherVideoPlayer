@@ -756,6 +756,7 @@ impl PlayerView {
         let chosen = self.sequence.as_ref().map(|s| s.active);
         let heard = self.sequence_heard_camera();
         let grid_focus = self.sequence_grid_focus();
+        let full_size = self.settings.sequence_full_size;
         let grid_inset = self.sequence_grid_inset(fullscreen);
         let last_area = self.video_bounds.get();
 
@@ -808,17 +809,22 @@ impl PlayerView {
                 // Tell the engine the size as soon as layout knows it, so a
                 // paused picture is redone for a resized window right away.
                 if grid_n > 0 {
-                    // Each camera of the grid is shown at its cell's size, and
-                    // decoded for the screen (the whole picture if larger),
-                    // which the focus key or fullscreen may make it: sharp
-                    // from its first frame there, and not decoded again.
+                    // Each camera of the grid is shown at its cell's size. With
+                    // "Always decode cameras at full size" it is decoded for the
+                    // screen (the whole picture if larger), which the focus key
+                    // or fullscreen may make it: sharp from its first frame
+                    // there, and not decoded again; off, for its cell.
                     let s = window.scale_factor();
                     let device = |size: gpui::Size<Pixels>| {
                         ((f32::from(size.width) * s).round() as u32, (f32::from(size.height) * s).round() as u32)
                     };
-                    let area = device(b.size);
-                    let screen = window.display(cx).map_or(area, |d| device(d.bounds().size));
-                    let room = (area.0.max(screen.0), area.1.max(screen.1));
+                    let room = if full_size {
+                        let area = device(b.size);
+                        let screen = window.display(cx).map_or(area, |d| device(d.bounds().size));
+                        (area.0.max(screen.0), area.1.max(screen.1))
+                    } else {
+                        (0, 0)
+                    };
                     for (i, setter) in grid_setters.iter().enumerate() {
                         let cell = device(super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i).size);
                         if cell.0 > 16 && cell.1 > 16 {
@@ -1847,18 +1853,20 @@ impl PlayerView {
                 .absolute()
                 .size_full(),
             )
+            .when(!filmstrip, |d| {
+                self.thumbnails.not_shown();
+                d
+            })
             .when(filmstrip, |d| {
-                let element = if mode == TimelineVisualization::Bitrate {
-                    self.thumbnails.bitrate.element(&st, &self.settings, height, t)
-                } else {
-                    self.thumbnails.visualization(
-                        mode,
-                        dur,
-                        height,
-                        resizing,
-                        self.settings.timeline_barcode_bars.then_some(t),
-                    )
-                };
+                let bitrate = || self.thumbnails.bitrate.element(&st, &self.settings, height, t);
+                let element = self.thumbnails.visualization(
+                    mode,
+                    dur,
+                    height,
+                    resizing,
+                    self.settings.timeline_barcode_bars.then_some(t),
+                    &bitrate,
+                );
                 d.child(
                     div()
                         .absolute()

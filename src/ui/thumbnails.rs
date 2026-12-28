@@ -428,7 +428,21 @@ impl PartialFilmstrip {
 const COLUMN_STAGGER: std::time::Duration = std::time::Duration::from_millis(4);
 
 /// Two barcodes fading into each other (another one chosen, or found).
-const BARCODE_FADE: std::time::Duration = std::time::Duration::from_millis(250);
+const MODE_FADE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A visualization fading out: which, a barcode's picture, since when.
+type ModeFade = (TimelineVisualization, Option<Arc<Barcode>>, std::time::Instant);
+
+/// Visualizations that draw the same thing (the filmstrip, the waveform)
+/// with the state of one: drawn twice at two sizes in one frame, it would be
+/// laid out again each frame. They change into each other without a fade.
+fn share_parts(a: TimelineVisualization, b: TimelineVisualization) -> bool {
+    use TimelineVisualization as V;
+    matches!(
+        (a, b),
+        (V::Filmstrip | V::Waveform, V::FilmstripWaveform) | (V::FilmstripWaveform, V::Filmstrip | V::Waveform)
+    )
+}
 
 /// A barcode at `height`: bars for one-row barcodes when `bars` gives a
 /// theme, otherwise its picture scaled to the strip (kept in `display`, made
@@ -1204,10 +1218,11 @@ pub(super) struct TimelineThumbnails {
     generation_finished: Cell<Option<std::time::Instant>>,
     barcodes: Vec<(TimelineVisualization, Arc<Barcode>)>,
     barcode_display: Rc<RefCell<BarcodeDisplay>>,
-    /// The barcode shown before, fading out (`BARCODE_FADE`), its picture
-    /// and bars kept apart from the current one's.
-    barcode_fade: RefCell<Option<(TimelineVisualization, Arc<Barcode>, std::time::Instant)>>,
-    last_barcode: Cell<Option<TimelineVisualization>>,
+    /// The visualization shown before, fading out (`MODE_FADE`): a barcode
+    /// has its picture with it, drawn apart from the current one's.
+    mode_fade: RefCell<Option<ModeFade>>,
+    /// The visualization drawn last (None once none is drawn: `not_shown`).
+    last_shown: Cell<Option<TimelineVisualization>>,
     fading_display: Rc<RefCell<BarcodeDisplay>>,
     fading_bar_span: super::barcode::SharedBarSpan,
     partial_barcode: PartialBarcode,
@@ -2195,6 +2210,8 @@ impl TimelineThumbnails {
         (self.request.as_ref() == Some(&request)).then(|| self.barcode_for(mode)).flatten()
     }
 
+    /// The timeline's visualization `mode` (`bitrate` draws that one). When
+    /// it changes, whatever showed before fades out over it.
     pub(super) fn visualization(
         &self,
         mode: TimelineVisualization,
@@ -2202,6 +2219,78 @@ impl TimelineThumbnails {
         height: f32,
         resizing: bool,
         barcode_bars: Option<super::theme::Theme>,
+        bitrate: &dyn Fn() -> AnyElement,
+    ) -> AnyElement {
+        let fading = {
+            let mut fade = self.mode_fade.borrow_mut();
+            if let Some(last) = self.last_shown.replace(Some(mode))
+                && last != mode
+            {
+                self.fading_display.borrow_mut().invalidate();
+                *fade = (!share_parts(last, mode))
+                    .then(|| (last, self.barcode_for(last).map(|(b, _)| b), std::time::Instant::now()));
+            }
+            if fade.as_ref().is_some_and(|(.., at)| at.elapsed() >= MODE_FADE) {
+                *fade = None;
+                self.fading_display.borrow_mut().invalidate();
+            }
+            fade.as_ref().map(|(m, b, at)| (*m, b.clone(), 1.0 - at.elapsed().as_secs_f32() / MODE_FADE.as_secs_f32()))
+        };
+        let current = self.mode_element(
+            mode,
+            self.barcode_for(mode).map(|(barcode, _)| barcode),
+            duration,
+            height,
+            resizing,
+            barcode_bars,
+            (&self.bar_span, &self.barcode_display),
+            bitrate,
+        );
+        let Some((old_mode, old, opacity)) = fading else { return current };
+        let old = self.mode_element(
+            old_mode,
+            old,
+            duration,
+            height,
+            resizing,
+            barcode_bars,
+            (&self.fading_bar_span, &self.fading_display),
+            bitrate,
+        );
+        let layer = || div().absolute().top_0().left_0().w_full().h(px(height));
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(height))
+            .child(layer().opacity(1.0 - opacity).child(current))
+            .child(layer().opacity(opacity).child(old))
+            .child(canvas(|_, _, _| (), |_, _, window, _| window.request_animation_frame()).absolute().size_full())
+            .into_any_element()
+    }
+
+    /// No visualization is drawn: the next one shown fades from nothing.
+    pub(super) fn not_shown(&self) {
+        self.last_shown.set(None);
+        if self.mode_fade.borrow_mut().take().is_some() {
+            self.fading_display.borrow_mut().invalidate();
+        }
+    }
+
+    /// One visualization; a barcode with `barcode`, drawn with `drawing`'s
+    /// bars and picture.
+    #[allow(clippy::too_many_arguments)]
+    fn mode_element(
+        &self,
+        mode: TimelineVisualization,
+        barcode: Option<Arc<Barcode>>,
+        duration: f64,
+        height: f32,
+        resizing: bool,
+        barcode_bars: Option<super::theme::Theme>,
+        drawing: (&super::barcode::SharedBarSpan, &Rc<RefCell<BarcodeDisplay>>),
+        bitrate: &dyn Fn() -> AnyElement,
     ) -> AnyElement {
         match mode {
             TimelineVisualization::Filmstrip => self.filmstrip(duration, height),
@@ -2212,62 +2301,9 @@ impl TimelineThumbnails {
                 .child(self.filmstrip(duration, height * 0.6))
                 .child(self.waveform.element(height * 0.4, height * 0.6, resizing))
                 .into_any_element(),
-            TimelineVisualization::None | TimelineVisualization::Bitrate => div().into_any_element(),
-            _ => {
-                let barcode = self.barcode_for(mode).map(|(barcode, _)| barcode);
-                // Another barcode than the one shown last: the old one fades out.
-                let fading = {
-                    let mut fade = self.barcode_fade.borrow_mut();
-                    if let Some(last) = self.last_barcode.replace(Some(mode))
-                        && last != mode
-                        && let Some((old, _)) = self.barcode_for(last)
-                    {
-                        self.fading_display.borrow_mut().invalidate();
-                        *fade = Some((last, old, std::time::Instant::now()));
-                    }
-                    let done = fade.as_ref().is_some_and(|(.., at)| at.elapsed() >= BARCODE_FADE);
-                    if done {
-                        *fade = None;
-                        self.fading_display.borrow_mut().invalidate();
-                    }
-                    fade.as_ref().map(|(m, b, at)| {
-                        (*m, b.clone(), 1.0 - at.elapsed().as_secs_f32() / BARCODE_FADE.as_secs_f32())
-                    })
-                };
-                let current = barcode_element(
-                    barcode,
-                    mode,
-                    height,
-                    resizing,
-                    barcode_bars,
-                    &self.bar_span,
-                    &self.barcode_display,
-                    0,
-                );
-                let Some((old_mode, old, opacity)) = fading else { return current };
-                let layer = || div().absolute().top_0().left_0().w_full().h(px(height));
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(height))
-                    .child(layer().opacity(1.0 - opacity).child(current))
-                    .child(layer().opacity(opacity).child(barcode_element(
-                        Some(old),
-                        old_mode,
-                        height,
-                        resizing,
-                        barcode_bars,
-                        &self.fading_bar_span,
-                        &self.fading_display,
-                        0,
-                    )))
-                    .child(
-                        canvas(|_, _, _| (), |_, _, window, _| window.request_animation_frame()).absolute().size_full(),
-                    )
-                    .into_any_element()
-            }
+            TimelineVisualization::Bitrate => bitrate(),
+            TimelineVisualization::None => div().into_any_element(),
+            _ => barcode_element(barcode, mode, height, resizing, barcode_bars, drawing.0, drawing.1, 0),
         }
     }
 

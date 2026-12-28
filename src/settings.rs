@@ -876,6 +876,10 @@ pub struct Settings {
     /// shows its picture there; off, the cameras that can start at once do,
     /// and slower ones join as they catch up.
     pub sequence_wait_on_jump: bool,
+    /// Every camera of the grid is decoded at the screen's size, not its
+    /// cell's: sharp at once when made large or fullscreen, at the cost of
+    /// decoding every camera large (off for slower graphics cards).
+    pub sequence_full_size: bool,
     /// Which stream of a surveillance camera plays, where it has two.
     pub stream_quality: StreamQuality,
     /// The audience track's fades, and the shortest applause on it (seconds).
@@ -1118,6 +1122,7 @@ impl Default for Settings {
             sequence_small_grid: SmallGrid::default(),
             surveillance_as_sequence: true,
             sequence_wait_on_jump: false,
+            sequence_full_size: false,
             stream_quality: StreamQuality::High,
             applause_fade: 1.5,
             color_transform: Default::default(),

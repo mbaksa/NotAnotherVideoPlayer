@@ -6289,6 +6289,14 @@ impl PlayerView {
                         |t, _| t.settings.sequence_wait_on_jump = !t.settings.sequence_wait_on_jump,
                         cx,
                     ))
+                    .child(self.toggle_row(
+                        "sequence-full-size",
+                        "Always decode cameras at full size",
+                        Some("Every camera is decoded as large as the screen, so one made large (`) or fullscreen is sharp at once; it takes a faster graphics card. Off, each is decoded at its cell's size and sharpens a moment after it grows"),
+                        s.sequence_full_size,
+                        |t, _| t.settings.sequence_full_size = !t.settings.sequence_full_size,
+                        cx,
+                    ))
                     .child(self.row(
                         "Small cameras in a window",
                         Some("With one camera shown large (`), how large the others are, and where"),
