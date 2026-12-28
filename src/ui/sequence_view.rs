@@ -436,6 +436,8 @@ pub(super) struct SequencePlayback {
     hover_y: f32,
     /// How far the lanes are scrolled down (when they don't all fit).
     lane_scroll: f32,
+    /// The lanes' scroll bar held: where the press was (y), and the scroll then.
+    vbar_drag: Option<(f32, f32)>,
     /// A jump while playing: everything waits, paused, from then until each
     /// camera shows its picture there, and then starts at once. Otherwise the
     /// timeline runs on while a slow file (software 4K) opens, and its
@@ -447,6 +449,8 @@ pub(super) struct SequencePlayback {
     /// The picture stands still for a moment (see `sequence_tick`).
     picture_wait: Option<Instant>,
     thumbs: Thumbs,
+    /// The files' sound envelopes, for the audio lanes.
+    waves: Waves,
     /// Every camera at once.
     pub grid: bool,
     /// In the grid, the chosen camera large and the others small.
@@ -517,9 +521,11 @@ impl SequencePlayback {
             hover_x: None,
             hover_y: 0.0,
             lane_scroll: 0.0,
+            vbar_drag: None,
             hold: None,
             backward: false,
             thumbs: Thumbs::default(),
+            waves: Waves::default(),
             grid: false,
             focus: false,
             tiles: Vec::new(),
@@ -765,6 +771,9 @@ fn clip_rows(model: &Sequence, cameras: &[Camera]) -> std::collections::HashMap<
 struct LaneTile {
     row: usize,
     clip: (f32, f32),
+    /// How much of the clip, from its start, shows pictures: while its
+    /// sound is analysed, as far as that is (they appear as it goes).
+    shown: f32,
     x: f32,
     w: f32,
     image: Arc<RenderImage>,
@@ -772,6 +781,19 @@ struct LaneTile {
 
 /// Lanes at least this high show pictures in video clips.
 const TILE_LANE: f32 = 30.;
+/// The clip's colour left around its pictures.
+const TILE_FRAME: f32 = 3.;
+
+/// The lanes' scroll bar's width.
+const VBAR_W: f32 = 8.;
+
+/// The lanes' scroll bar's thumb: its top and height, for lanes `total` high
+/// shown `shown` high from `top`, scrolled by `scroll`.
+fn vbar_thumb(top: f32, shown: f32, total: f32, scroll: f32) -> (f32, f32) {
+    let h = (shown * shown / total.max(1.)).clamp(20f32.min(shown), shown);
+    let at = if total > shown { (scroll / (total - shown)).clamp(0., 1.) } else { 0. };
+    (top + (shown - h) * at, h)
+}
 
 /// What `paint_lanes` draws beyond the clips where they are: clips sliding
 /// (from where, row too, and how far, eased), and while a synchronization
@@ -779,6 +801,8 @@ const TILE_LANE: f32 = 30.;
 struct LaneLook {
     /// Pictures in video clips (tall lanes).
     tiles: Vec<LaneTile>,
+    /// Sound envelopes of the files (over each file's length, in seconds).
+    waves: std::collections::HashMap<PathBuf, Wave>,
     slides: std::collections::HashMap<PathBuf, (f64, Option<usize>, f32)>,
     analysed: Option<std::collections::HashMap<PathBuf, f32>>,
 }
@@ -794,6 +818,8 @@ pub(super) struct LiveSync {
     pub path: PathBuf,
     /// How far each recording's analysis is, 0 to 1.
     pub analysed: std::collections::HashMap<PathBuf, f32>,
+    /// Each recording's sound envelope, as far as it is analysed.
+    pub sound: std::collections::HashMap<PathBuf, Arc<crate::engine::waveform::Peaks>>,
     /// The clips in the order they were placed (for the slides).
     pub order: Vec<PathBuf>,
     /// The sequence was put in the playlist and opened.
@@ -944,6 +970,9 @@ impl PlayerView {
                 live.analysed.insert(path, done);
             }
             SyncEvent::Placed(order) => live.order = order,
+            SyncEvent::Sound(path, peaks) => {
+                live.sound.insert(path, peaks);
+            }
             SyncEvent::Written if !live.opened => {
                 live.opened = true;
                 let path = live.path.clone();
@@ -1074,15 +1103,17 @@ impl PlayerView {
         if lane < TILE_LANE || width <= 0. || !self.settings.timeline_thumbnails {
             return tiles;
         }
-        let analysing = self.sequence.as_ref().and_then(|seq| self.live_sync_of(seq)).is_some_and(|l| !l.placed);
-        if analysing {
-            return tiles;
-        }
         let (policy, directory) = (self.settings.thumbnail_policy(), self.settings.thumbnail_cache_dir());
+        let analysed = self
+            .sequence
+            .as_ref()
+            .and_then(|seq| self.live_sync_of(seq))
+            .filter(|live| !live.placed)
+            .map(|live| live.analysed.clone());
         let Some(seq) = self.sequence.as_mut() else { return tiles };
         let span = (b - a).max(1e-3);
         let x_of = |time: f64| ((time - a) / span) as f32 * width;
-        let inner = lane - 6.;
+        let inner = lane - 6. - 2. * TILE_FRAME;
         // Device pixels, for a sharp picture on screens up to twice as dense.
         let height = (inner * 2.).round() as u32;
         let (mut budget, mut freed, mut wanting) = (TILES_PER_FRAME, Vec::new(), false);
@@ -1099,6 +1130,10 @@ impl PlayerView {
                     continue;
                 }
                 let (x0, x1) = (x_of(clip.start), x_of(clip.end()));
+                let shown = analysed.as_ref().map_or(1., |done| done.get(&clip.path).copied().unwrap_or(0.));
+                if shown <= 0. {
+                    continue;
+                }
                 // The pictures' shape: the first one says it.
                 let mut shape = 16. / 9.;
                 let mut k = ((0. - x0) / (inner * shape)).floor().max(0.) as usize;
@@ -1128,7 +1163,7 @@ impl PlayerView {
                                 k = ((0. - x0) / (inner * shape)).floor().max(0.) as usize;
                                 continue;
                             }
-                            tiles.push(LaneTile { row, clip: (x0, x1), x, w, image });
+                            tiles.push(LaneTile { row, clip: (x0, x1), shown, x, w, image });
                         }
                         None => wanting = budget == 0,
                     }
@@ -1162,6 +1197,40 @@ impl PlayerView {
         for path in files {
             self.playlist_previews.generate_missing(path, None, policy);
         }
+    }
+
+    /// The sound envelopes the lanes draw: while a synchronization analyses
+    /// the recordings, every clip's as far as it is (so it shows how far);
+    /// otherwise the sound-only lanes', from the cache playing a file fills.
+    fn sequence_lane_waves(&mut self, (a, b): (f64, f64)) -> std::collections::HashMap<PathBuf, Wave> {
+        let mut waves = std::collections::HashMap::new();
+        let Some(seq) = self.sequence.as_ref() else { return waves };
+        if let Some(live) = self.live_sync_of(seq).filter(|live| !live.placed) {
+            for clip in seq.model.tracks.iter().flat_map(|t| &t.clips) {
+                if let Some(peaks) = live.sound.get(&clip.path) {
+                    waves.insert(clip.path.clone(), (peaks.clone(), clip.source_start + clip.duration));
+                }
+            }
+            return waves;
+        }
+        let directory = self.settings.thumbnail_cache_dir();
+        let Some(seq) = self.sequence.as_mut() else { return waves };
+        let wake = seq.wake.clone();
+        let paths: Vec<PathBuf> = seq
+            .cameras
+            .iter()
+            .filter(|camera| camera.video.is_none())
+            .filter_map(SequencePlayback::camera_track)
+            .flat_map(|track| &seq.model.tracks[track].clips)
+            .filter(|clip| clip.start <= b && clip.end() >= a)
+            .map(|clip| clip.path.clone())
+            .collect();
+        for path in paths {
+            if let Some(wave) = seq.waves.get(&path, &directory, wake.clone()) {
+                waves.insert(path, wave);
+            }
+        }
+        waves
     }
 
     /// The synchronization under way that makes `seq`, if any.
@@ -1568,8 +1637,10 @@ impl PlayerView {
 
     /// The lanes' height, as the user set it.
     pub(super) fn sequence_lane_h(&self) -> f32 {
-        if self.sequence.as_ref().is_some_and(|seq| seq.tall) {
-            return SYNC_LANE;
+        if let Some(seq) = self.sequence.as_ref().filter(|seq| seq.tall) {
+            // As tall as they fit, many of them lower, never too low for pictures.
+            let rows = seq.cameras.len().max(1) as f32;
+            return (SYNC_LANES_MAX_H / rows).floor().clamp(TILE_LANE, SYNC_LANE);
         }
         (self.settings.sequence_lane_height as f32).clamp(LANE_MIN, LANE_MAX)
     }
@@ -3064,6 +3135,7 @@ impl PlayerView {
             preview
         });
         let tiles = self.sequence_lane_tiles(lanes_w, (a, b), lane, scroll, top, cx);
+        let waves = self.sequence_lane_waves((a, b));
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         let model = seq.model.clone();
         let hover_time = seq.hover_x.filter(|_| lanes_w > 0.).map(|x| {
@@ -3148,6 +3220,7 @@ impl PlayerView {
         let program = seq.source.is_some().then(|| seq.program.preview(position));
         let look = LaneLook {
             tiles,
+            waves,
             slides: Self::sequence_slide_positions(seq),
             analysed: self.live_sync_of(seq).filter(|live| !live.placed).map(|live| live.analysed.clone()),
         };
@@ -3188,6 +3261,30 @@ impl PlayerView {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus);
+                    // The lanes' scroll bar, when they don't all fit.
+                    let lane = this.sequence_lane_h();
+                    if let Some(seq) = this.sequence.as_mut() {
+                        let bounds = seq.lanes.get();
+                        let (x, y) = (ev.position.x - bounds.left(), ev.position.y - bounds.top());
+                        let (top, shown) = (lanes_top(seq), Self::sequence_rows_h(seq, lane));
+                        let total = seq.cameras.len() as f32 * lane;
+                        if total > shown + 0.5
+                            && f32::from(x) >= f32::from(bounds.size.width) - VBAR_W - 2.
+                            && f32::from(y) >= top
+                        {
+                            let max = Self::sequence_scroll_max(seq, lane);
+                            let (thumb, h) = vbar_thumb(top, shown, total, seq.lane_scroll.clamp(0., max));
+                            // A press beside the thumb brings it there first.
+                            if f32::from(y) < thumb || f32::from(y) > thumb + h {
+                                let at = ((f32::from(y) - top - h / 2.) / (shown - h)).clamp(0., 1.);
+                                seq.lane_scroll = at * max;
+                            }
+                            seq.vbar_drag = Some((f32::from(y), seq.lane_scroll));
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                    }
                     if let Some(index) = this.program_cut_at(ev.position) {
                         if let Some(time) = this.sequence_time_at(ev.position.x) {
                             this.program_drag(index, time, false, cx);
@@ -3224,6 +3321,23 @@ impl PlayerView {
                     }
                 }
                 if ev.pressed_button == Some(MouseButton::Left)
+                    && let Some((from, scroll)) = this.sequence.as_ref().and_then(|s| s.vbar_drag)
+                {
+                    let lane = this.sequence_lane_h();
+                    if let Some(seq) = this.sequence.as_mut() {
+                        let y = f32::from(ev.position.y - seq.lanes.get().top());
+                        let shown = Self::sequence_rows_h(seq, lane);
+                        let total = seq.cameras.len() as f32 * lane;
+                        let max = Self::sequence_scroll_max(seq, lane);
+                        let (_, h) = vbar_thumb(0., shown, total, 0.);
+                        // The thumb follows the pointer.
+                        let per_px = if shown > h { max / (shown - h) } else { 0. };
+                        seq.lane_scroll = (scroll + (y - from) * per_px).clamp(0., max);
+                        cx.notify();
+                    }
+                    return;
+                }
+                if ev.pressed_button == Some(MouseButton::Left)
                     && let Some(index) = this.sequence.as_ref().and_then(|s| s.program.dragging)
                 {
                     if let Some(time) = this.sequence_time_at(ev.position.x) {
@@ -3252,6 +3366,12 @@ impl PlayerView {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                    if let Some(seq) = this.sequence.as_mut()
+                        && seq.vbar_drag.take().is_some()
+                    {
+                        cx.notify();
+                        return;
+                    }
                     let time = this.sequence_time_at(ev.position.x);
                     if let Some(index) = this.sequence.as_ref().and_then(|s| s.program.dragging) {
                         let at = time.or_else(|| this.sequence.as_ref().map(|s| s.program.cuts[index].at));
@@ -3272,6 +3392,16 @@ impl PlayerView {
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, window, cx| {
                 let delta = ev.delta.pixel_delta(px(20.));
                 let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+                // Ctrl (+Shift, as Resolve has it now): the tracks, up and down.
+                if ev.modifiers.control {
+                    let lane = this.sequence_lane_h();
+                    let Some(seq) = this.sequence.as_mut() else { return };
+                    let max = Self::sequence_scroll_max(seq, lane);
+                    seq.lane_scroll = (seq.lane_scroll - if dy != 0. { dy } else { dx }).clamp(0., max);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 let Some(seq) = this.sequence.as_mut() else { return };
                 let bounds = seq.lanes.get();
                 let w = f32::from(bounds.size.width).max(1.);
@@ -3708,11 +3838,15 @@ fn paint_lanes(
             let w = (x_of(start + clip.duration) - x).max(1.);
             let dim = |color: Hsla| if row == active { color } else { color.opacity(0.7) };
             if let Some(analysed) = &look.analysed {
-                // Its sound being analysed: faint, filling as it goes.
+                // Its sound being analysed: faint, its envelope appearing as
+                // it goes (filling, where there is none to show).
                 let done = analysed.get(&clip.path).copied().unwrap_or(0.0).clamp(0.0, 1.0);
                 let grey: Hsla = rgb(0x707070).into();
                 row_rect(x, y + 3., w, lane - 6., grey.opacity(0.3));
-                row_rect(x, y + 3., w * done, lane - 6., dim(grey));
+                match look.waves.get(&clip.path) {
+                    Some(wave) => paint_wave(&mut row_rect, clip, wave, (x, w), (y + 3., lane - 6.), width, dim(grey)),
+                    None => row_rect(x, y + 3., w * done, lane - 6., dim(grey)),
+                }
                 if w > 6. {
                     row_rect(x, y + 3., 1., lane - 6., rgb(0x101010).into());
                 }
@@ -3721,6 +3855,10 @@ fn paint_lanes(
             let base = clip.color.as_deref().and_then(clip_color).unwrap_or(default);
             let color = dim(rgb(base).into());
             row_rect(x, y + 3., w, lane - 6., color);
+            if let Some(wave) = look.waves.get(&clip.path) {
+                let ink: Hsla = rgb(0x101010).into();
+                paint_wave(&mut row_rect, clip, wave, (x, w), (y + 3., lane - 6.), width, ink.opacity(0.4));
+            }
             // Its clock drifts enough to move its ends half a frame or more:
             // an orange notch at each end.
             if drift_shows(clip, model.fps) && w > 10. {
@@ -3738,9 +3876,9 @@ fn paint_lanes(
     let total = cameras.len() as f32 * lane;
     let shown = rows_bottom - rows_top;
     if total > shown + 0.5 {
-        let h = (shown * shown / total).max(12.);
-        let y = rows_top + (shown - h) * (scroll / (total - shown)).clamp(0., 1.);
-        rect(width - 3., y, 3., h, t.text_dim.opacity(0.6));
+        let (y, h) = vbar_thumb(rows_top, shown, total, scroll);
+        rect(width - VBAR_W, rows_top, VBAR_W, shown, t.text_dim.opacity(0.12));
+        rect(width - VBAR_W + 1., y, VBAR_W - 2., h, t.text_dim.opacity(0.7));
     }
     // In–Out: shaded between, a line at each with a flag at the top
     // pointing into the range (In's to the right, Out's to the left).
@@ -3762,15 +3900,19 @@ fn paint_lanes(
     // Pictures in the video clips, each within its clip and the rows (after
     // the rest, which `rect` draws), the playhead over them again.
     for tile in &look.tiles {
-        let y = row_y(tile.row) + 3.;
-        let (x0, x1) = (tile.clip.0.max(0.) + 1., tile.clip.1.min(width) - 1.);
-        let (y0, y1) = (y.max(rows_top), (y + lane - 6.).min(rows_bottom));
+        // Inside a frame of the clip's colour: where it starts and ends, and
+        // which row it is, stay plain.
+        let h = lane - 6. - 2. * TILE_FRAME;
+        let y = row_y(tile.row) + 3. + TILE_FRAME;
+        let end = tile.clip.0 + (tile.clip.1 - tile.clip.0) * tile.shown.clamp(0., 1.);
+        let (x0, x1) = ((tile.clip.0 + TILE_FRAME).max(0.), (end - TILE_FRAME).min(width));
+        let (y0, y1) = (y.max(rows_top), (y + h).min(rows_bottom));
         if x1 <= x0 || y1 <= y0 {
             continue;
         }
         let origin = bounds.origin;
         let mask = Bounds::new(origin + gpui::point(px(x0), px(y0)), gpui::size(px(x1 - x0), px(y1 - y0)));
-        let at = Bounds::new(origin + gpui::point(px(tile.x), px(y)), gpui::size(px(tile.w), px(lane - 6.)));
+        let at = Bounds::new(origin + gpui::point(px(tile.x), px(y)), gpui::size(px(tile.w), px(h)));
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
             let _ = window.paint_image(at, gpui::Corners::default(), tile.image.clone(), 0, false);
             // Rows not chosen are dimmer, as their colours are.
@@ -4052,6 +4194,92 @@ fn read_thumbnails(
             ThumbFile::Single(picture)
         }
     })
+}
+
+/// A file's sound envelope over its length (seconds).
+type Wave = (Arc<crate::engine::waveform::Peaks>, f64);
+/// A file's envelope as read in the background (`None`: there is none yet).
+type ReadWave = (PathBuf, Option<Wave>);
+
+/// The sequence's files' sound envelopes, from the cache playing a file (or
+/// synchronizing) fills, never made here; read in the background.
+#[derive(Default)]
+struct Waves {
+    files: std::collections::HashMap<PathBuf, WaveFile>,
+    inbox: Arc<parking_lot::Mutex<Vec<ReadWave>>>,
+}
+
+enum WaveFile {
+    Reading,
+    /// None yet; looked at again later.
+    Missing(Instant),
+    /// The envelope over the file's length (seconds).
+    Ready(Wave),
+}
+
+impl Waves {
+    fn get(&mut self, path: &Path, directory: &Path, wake: Option<Wake>) -> Option<Wave> {
+        for (file, read) in self.inbox.lock().drain(..) {
+            let entry = read.map_or(WaveFile::Missing(Instant::now()), WaveFile::Ready);
+            self.files.insert(file, entry);
+        }
+        match self.files.get(path) {
+            Some(WaveFile::Ready(wave)) => return Some(wave.clone()),
+            Some(WaveFile::Reading) => return None,
+            Some(WaveFile::Missing(since)) if since.elapsed() < MISSING_AGAIN => return None,
+            _ => {}
+        }
+        self.files.insert(path.to_path_buf(), WaveFile::Reading);
+        let (inbox, file, directory) = (self.inbox.clone(), path.to_path_buf(), directory.to_path_buf());
+        let _ = std::thread::Builder::new().name("seq-waves".into()).spawn(move || {
+            let source = MediaSource::File(file.clone());
+            let read = crate::engine::probe::probe(&source, &crate::engine::EngineConfig::default()).and_then(|p| {
+                let peaks = crate::engine::waveform::load_cached(&file, p.audio_stream?, &directory).ok()?;
+                (p.duration > 0.0).then(|| (Arc::new(peaks), p.duration))
+            });
+            inbox.lock().push((file, read));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        None
+    }
+}
+
+/// Draws `clip`'s sound envelope over `x`..`x + w` (its extent on the
+/// lanes), centred in `y`..`y + h`: a line a pixel wide per column, as high
+/// as the loudest moment it covers.
+#[allow(clippy::too_many_arguments)]
+fn paint_wave(
+    rect: &mut impl FnMut(f32, f32, f32, f32, Hsla),
+    clip: &Clip,
+    (peaks, duration): &Wave,
+    (x, w): (f32, f32),
+    (y, h): (f32, f32),
+    width: f32,
+    color: Hsla,
+) {
+    let bins = peaks.len();
+    if bins == 0 || *duration <= 0. || w < 1. {
+        return;
+    }
+    let bin_of = |seconds: f64| ((seconds / duration) * bins as f64).clamp(0., bins as f64) as usize;
+    let per_px = clip.duration / w as f64;
+    let (from, to) = (x.max(0.).floor() as i32, (x + w).min(width).ceil() as i32);
+    for col in from..to {
+        let into = (col as f32 - x).max(0.) as f64 * per_px;
+        let (b0, b1) = (bin_of(clip.source_start + into), bin_of(clip.source_start + into + per_px));
+        let peak = peaks[b0.min(bins - 1)..b1.max(b0 + 1).min(bins)]
+            .iter()
+            .map(|[lo, hi]| (*lo as i32).abs().max((*hi as i32).abs()))
+            .max()
+            .unwrap_or(0) as f32
+            / 32768.;
+        let bar = (h - 4.) * peak.min(1.);
+        if bar >= 0.5 {
+            rect(col as f32, y + (h - bar) / 2., 1., bar, color);
+        }
+    }
 }
 
 /// The colour of the sky at `hours` past midnight: night blue, a rosy

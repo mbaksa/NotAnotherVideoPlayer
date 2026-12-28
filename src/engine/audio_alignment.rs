@@ -260,6 +260,9 @@ pub(crate) enum SyncEvent {
     Written,
     /// How far the analysis of a recording's sound is, 0 to 1 (1: done).
     Analysing(PathBuf, f32),
+    /// A recording's sound envelope (`waveform::Peaks` over the whole file),
+    /// as far as it is analysed, then whole.
+    Sound(PathBuf, std::sync::Arc<waveform::Peaks>),
     /// The order clips were placed in, before the timeline with them is written.
     Placed(Vec<PathBuf>),
 }
@@ -293,7 +296,17 @@ pub(crate) fn synchronize_to_otio(
     events(SyncEvent::Written);
     for source in &mut sources {
         let path = source.clip.path.clone();
-        analyse(source, cfg, directory, &|done| events(SyncEvent::Analysing(path.clone(), done)));
+        analyse(source, cfg, directory, &|done, peaks| {
+            if let Some(peaks) = peaks {
+                events(SyncEvent::Sound(path.clone(), std::sync::Arc::new(peaks)));
+            }
+            events(SyncEvent::Analysing(path.clone(), done));
+        });
+        if let Some(stream) = source.clip.audio
+            && let Ok(peaks) = waveform::load_cached(&path, stream, directory)
+        {
+            events(SyncEvent::Sound(path.clone(), std::sync::Arc::new(peaks)));
+        }
         events(SyncEvent::Analysing(path, 1.0));
     }
     let requested_reference = requested_reference.map(std::fs::canonicalize).transpose()?;
@@ -704,9 +717,9 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
 }
 
 /// The sound's features for matching, from NAVP's cache or worked out now
-/// (`progress` hears how far, 0 to 1). A bad stream leaves the recording
+/// (`progress` hears how far, 0 to 1, with the envelope so far). A bad stream leaves the recording
 /// without them: it is carried in the sequence as an unmatched clip.
-fn analyse(source: &mut Source, cfg: &EngineConfig, directory: &Path, progress: &dyn Fn(f32)) {
+fn analyse(source: &mut Source, cfg: &EngineConfig, directory: &Path, progress: &dyn Fn(f32, Option<waveform::Peaks>)) {
     let Some(stream) = source.clip.audio else { return };
     let path = source.clip.path.clone();
     let prepared = (|| {
@@ -726,7 +739,7 @@ fn analyse(source: &mut Source, cfg: &EngineConfig, directory: &Path, progress: 
                 &|| {
                     let now = percent.percent.load(Ordering::Relaxed);
                     if told.replace(now) != now {
-                        progress(now as f32 / 100.0);
+                        progress(now as f32 / 100.0, percent.peaks.lock().take());
                     }
                     true
                 },
@@ -1397,7 +1410,7 @@ mod tests {
                     seen.lock().unwrap().push(match event {
                         SyncEvent::Written => "written".to_owned(),
                         SyncEvent::Analysing(path, done) if done >= 1.0 => format!("analysed {}", file_name(&path)),
-                        SyncEvent::Analysing(..) | SyncEvent::Reading(..) => return,
+                        SyncEvent::Analysing(..) | SyncEvent::Reading(..) | SyncEvent::Sound(..) => return,
                         SyncEvent::Placed(order) => {
                             format!("placed {:?}", order.iter().map(|p| file_name(p)).collect::<Vec<_>>())
                         }

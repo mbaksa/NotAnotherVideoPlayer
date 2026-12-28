@@ -2925,6 +2925,7 @@ impl PlayerView {
                         view.live_sync = Some(super::sequence_view::LiveSync {
                             path: output.clone(),
                             analysed: Default::default(),
+                            sound: Default::default(),
                             order: Vec::new(),
                             opened: false,
                             placed: false,

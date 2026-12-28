@@ -149,6 +149,9 @@ fn cancelled(stop: &AtomicBool) -> anyhow::Result<()> {
 pub struct Progress {
     pub generating: AtomicBool,
     pub percent: AtomicU32,
+    /// The envelope so far, at each new percent (bins not reached yet are
+    /// silent): for showing it as it is made.
+    pub peaks: parking_lot::Mutex<Option<Peaks>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -448,7 +451,9 @@ impl AudioAnalysis {
         }
         self.drain_sync()?;
         let percent = ((self.next_pts - self.start) * 100.0 / self.envelope.duration).clamp(0.0, 99.0) as u32;
-        progress.percent.fetch_max(percent, Ordering::Relaxed);
+        if progress.percent.fetch_max(percent, Ordering::Relaxed) < percent {
+            *progress.peaks.lock() = Some(self.envelope.peaks.clone());
+        }
         Ok(())
     }
 }
