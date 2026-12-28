@@ -280,14 +280,11 @@ impl PlayerView {
                 let row = self.playlist_row_bounds_at(pointer).unwrap_or_else(|| {
                     Bounds::new(point(playlist.left(), row_top), size(playlist.size.width, px(28.)))
                 });
-                // The part of the row that scrubs, between its buttons.
-                let span = self
-                    .playlist_scrub_bounds
-                    .borrow()
-                    .iter()
-                    .map(|(_, b)| *b)
-                    .find(|b| b.top() <= pointer.y && pointer.y < b.bottom())
-                    .unwrap_or(row);
+                // The part of the row that scrubs, between its buttons: the
+                // card shows only while the pointer is over it (not over the
+                // number and play button, the gap or the delete button).
+                let span =
+                    self.playlist_scrub_bounds.borrow().iter().map(|(_, b)| *b).find(|b| b.contains(&pointer))?;
                 Box::new(move |area| around_pointer(area, row, span, pointer.x).to_vec())
             }
         };
