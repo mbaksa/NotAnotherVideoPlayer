@@ -42,6 +42,8 @@ pub struct Picture {
     /// Frosted glass: the picture blurred (`glass.rs`), drawn over it within
     /// `glass_area` (the fullscreen controls, as the chrome laid them out).
     pub glass: Option<Arc<RenderImage>>,
+    /// Its streaks of light (`glass::streaks`), over the controls' area.
+    pub glass_streaks: Option<Arc<RenderImage>>,
     pub glass_area: Rc<Cell<Bounds<Pixels>>>,
     /// The checkerboard drawn beneath transparent pictures (see [`Checker`]),
     /// and ones replaced, freed a few renders later.
@@ -98,6 +100,7 @@ impl Picture {
             dimmed: false,
             backdrop: None,
             glass: None,
+            glass_streaks: None,
             glass_area: Rc::new(Cell::new(Bounds::default())),
             checker: None,
             old_checkers: Vec::new(),
@@ -278,22 +281,26 @@ fn even_cell(area: Bounds<Pixels>, n: usize, i: usize) -> Bounds<Pixels> {
     )
 }
 
-/// Draws frosted glass (`glass.rs`) over the picture at `r` (in `b`): the
-/// blurred copy stretched over it, its border beyond it, shown only where
-/// the fullscreen controls are (`controls`). It fades in by itself.
+/// Draws frosted glass (`glass.rs`) over the picture at `r` (in `b`), where
+/// the fullscreen controls are (`controls`, from [`glass::TOP`] below their
+/// top): the blurred copy stretched over the picture (its border beyond it),
+/// the streaks of light over the controls' area, and an edge of light along
+/// the glass's top.
 fn paint_glass(
     window: &mut Window,
-    r: Bounds<Pixels>,
-    b: Bounds<Pixels>,
+    (r, b): (Bounds<Pixels>, Bounds<Pixels>),
     glass: Arc<RenderImage>,
+    streaks: Option<&Arc<RenderImage>>,
     controls: Bounds<Pixels>,
 ) {
-    let shown = r.intersect(&controls).intersect(&b);
+    use super::glass;
+    let pane = Bounds::from_corners(point(controls.left(), controls.top() + px(glass::TOP)), controls.bottom_right());
+    let shown = r.intersect(&pane).intersect(&b);
     if shown.size.width <= px(0.) || shown.size.height <= px(0.) {
         return;
     }
     let dims = glass.size(0);
-    let pad = super::glass::PAD as f32;
+    let pad = glass::PAD as f32;
     let (iw, ih) = ((dims.width.0 as f32 - 2. * pad).max(1.), (dims.height.0 as f32 - 2. * pad).max(1.));
     let (tx, ty) = (f32::from(r.size.width) / iw, f32::from(r.size.height) / ih);
     let at = Bounds::new(
@@ -302,7 +309,25 @@ fn paint_glass(
     );
     window.with_content_mask(Some(ContentMask { bounds: shown }), |window| {
         let _ = window.paint_image(at, Corners::default(), glass, 0, false);
+        if let Some(streaks) = streaks {
+            let _ = window.paint_image(pane, Corners::default(), streaks.clone(), 0, false);
+        }
     });
+    // The edge, where the glass begins (not where the picture does).
+    if (shown.top() - pane.top()).abs() < px(0.5) {
+        let (x, w, y) = (shown.left(), shown.size.width, shown.top());
+        let line = |y: Pixels, h: f32| Bounds::new(point(x, y), size(w, px(h)));
+        window.paint_quad(gpui::fill(line(y - px(1.), 1.), gpui::rgba(0x00000040)));
+        window.paint_quad(gpui::fill(line(y, 1.), gpui::rgba(0xffffff59)));
+        window.paint_quad(gpui::fill(
+            line(y + px(1.), 14.),
+            gpui::linear_gradient(
+                0.,
+                gpui::linear_color_stop(gpui::rgba(0xffffff00), 0.),
+                gpui::linear_color_stop(gpui::rgba(0xffffff1a), 1.),
+            ),
+        ));
+    }
 }
 
 /// Draws one picture in `b`, over its backdrop when it is transparent.
@@ -342,6 +367,7 @@ impl Render for Picture {
         let (frame, fsize, shape, pad, aspect, zoom) =
             (self.frame.clone(), self.size, self.shape, self.pad as f32, self.aspect, self.zoom);
         let (glass, glass_area) = (self.glass.clone(), self.glass_area.clone());
+        let streaks = self.glass_streaks.clone();
         let (backdrop, checker) = (self.backdrop, self.checker.clone());
         let area = self.area.clone();
         let grid = self.grid.clone();
@@ -374,7 +400,7 @@ impl Render for Picture {
                             if let Some(glass) = tile.glass.clone() {
                                 let scale = window.scale_factor();
                                 let r = picture_rect(cell, tile.size, tile.shape, Aspect::Auto, 1.0, scale);
-                                paint_glass(window, r, cell, glass, glass_area.get());
+                                paint_glass(window, (r, cell), glass, streaks.as_ref(), glass_area.get());
                             }
                             if tile.dimmed {
                                 window.paint_quad(gpui::fill(cell, gpui::rgba(0x000000b0)));
@@ -394,7 +420,7 @@ impl Render for Picture {
                 paint_frame(window, b, img, (fsize, shape), pad, aspect, zoom, under);
                 if let Some(glass) = glass {
                     let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
-                    paint_glass(window, r, b, glass, glass_area.get());
+                    paint_glass(window, (r, b), glass, streaks.as_ref(), glass_area.get());
                 }
                 if dimmed {
                     window.paint_quad(gpui::fill(b, gpui::rgba(0x000000b0)));

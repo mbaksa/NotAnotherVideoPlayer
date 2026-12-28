@@ -761,9 +761,10 @@ pub struct PlayerView {
     /// Where the fullscreen controls (and a sequence's timeline) float.
     pub overlay_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// The picture blurred, for frosted glass under the fullscreen controls
-    /// (`Settings::fullscreen_glass`, `glass.rs`), and what it was made for:
-    /// the picture, and where its fade starts and ends (thousandths of it).
+    /// (`Settings::fullscreen_glass`, `glass.rs`), and the picture it is of.
     pub glass: Option<super::glass::Made>,
+    /// The glass's streaks of light, and the size they were made at.
+    pub glass_streaks: Option<(Arc<RenderImage>, (u32, u32))>,
     /// The same for each cell of a sequence's grid.
     pub grid_glass: HashMap<usize, super::glass::Made>,
     pub pointer_over_controls: bool,
@@ -1398,6 +1399,7 @@ impl PlayerView {
             last_activity: Instant::now(),
             overlay_bounds: Rc::new(Cell::new(Bounds::default())),
             glass: None,
+            glass_streaks: None,
             grid_glass: HashMap::new(),
             pointer_over_controls: false,
             osd: None,
