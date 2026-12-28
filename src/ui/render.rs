@@ -849,7 +849,12 @@ impl PlayerView {
                         let cell = device(super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i).size);
                         if cell.0 > 16 && cell.1 > 16 {
                             let large = grid_ids.get(i).is_some_and(|camera| full_cameras.contains(camera));
-                            setter(cell, if large { room } else { (0, 0) });
+                            // Never less than its cell in the even grid: one
+                            // small in the corner while another is large comes
+                            // back sharp at once (it was blown up from the
+                            // corner's size until new pictures came).
+                            let even = device(super::picture::grid_cell(b, grid_n, None, grid_inset, i).size);
+                            setter(cell, if large { room } else { even });
                         }
                     }
                     return b;
