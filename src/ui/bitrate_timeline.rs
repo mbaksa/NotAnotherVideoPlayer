@@ -264,7 +264,10 @@ impl TimelineBitrate {
                         }
                         if let (Some(audio), Some(peak)) = (&audio, audio_peak) {
                             let per_column = width / audio.columns.len().max(1) as f32;
-                            for range in super::barcode::stable_bars(audio.columns.len(), width, 5.0) {
+                            for range in super::barcode::bars_of(
+                                audio.columns.len(),
+                                super::barcode::span_for(audio.columns.len(), width, 5.0),
+                            ) {
                                 let rate = audio.columns[range.clone()].iter().copied().fold(0.0, f64::max);
                                 let pitch = range.len() as f32 * per_column;
                                 let dash = 3.0_f32.min(pitch * 0.7);

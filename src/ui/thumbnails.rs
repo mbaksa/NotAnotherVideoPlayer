@@ -968,6 +968,8 @@ pub(super) struct TimelineThumbnails {
     filmstrip_selection: FilmstripSelection,
     /// The filmstrip's number of places (see `StripCount`).
     strip_count: SharedStripCount,
+    /// The bars' grouping, for one-row barcodes drawn as bars.
+    bar_span: super::barcode::SharedBarSpan,
     partial: PartialFilmstrip,
     /// When pictures made while shown were finished, for the strip's fade
     /// up to its full opacity (`finished_fade`).
@@ -1803,6 +1805,7 @@ impl TimelineThumbnails {
                         height,
                         mode == TimelineVisualization::BarcodeAverage,
                         theme,
+                        &self.bar_span,
                     );
                 }
                 let display = self.barcode_display.clone();

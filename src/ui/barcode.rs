@@ -251,18 +251,78 @@ pub(super) fn display_raster(image: &RgbaImage, width: u32, height: u32) -> Rgba
 }
 
 // Keep the peak and its color together when several cache columns share a bar.
-/// The bars of a one-row visualization: its `columns` of data grouped by a
+/// How many columns of data each bar of a one-row visualization takes: a
 /// power of two, the smallest giving bars at least `min_pitch` wide across
 /// `width`. Each bar keeps its stretch of the data while the width changes
 /// (bars only grow or shrink), and where the grouping has to change, pairs
-/// of bars become one, rather than every bar taking another stretch at each
-/// few pixels. The ranges of columns, one per bar.
-pub(super) fn stable_bars(columns: usize, width: f32, min_pitch: f32) -> impl Iterator<Item = std::ops::Range<usize>> {
+/// of bars become one (or one two), rather than every bar taking another
+/// stretch at each few pixels.
+pub(super) fn span_for(columns: usize, width: f32, min_pitch: f32) -> usize {
     let mut span = 1usize;
     while span < columns && columns as f32 / span as f32 * min_pitch > width {
         span *= 2;
     }
+    span
+}
+
+/// The ranges of columns, one per bar, `span` columns each.
+pub(super) fn bars_of(columns: usize, span: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let span = span.max(1);
     (0..columns.div_ceil(span)).map(move |i| i * span..((i + 1) * span).min(columns))
+}
+
+#[cfg(test)]
+fn stable_bars(columns: usize, width: f32, min_pitch: f32) -> impl Iterator<Item = std::ops::Range<usize>> {
+    bars_of(columns, span_for(columns, width, min_pitch))
+}
+
+/// The grouping of a bar view, decided before it paints (from the width it
+/// last painted at), so that where it changes the old bars fade out over
+/// the new ones in the same frame.
+#[derive(Default)]
+pub(super) struct BarSpan {
+    width: Option<f32>,
+    span: Option<usize>,
+    /// The grouping before the last change, and since when it fades out.
+    fading: Option<(usize, std::time::Instant)>,
+}
+
+pub(super) type SharedBarSpan = std::rc::Rc<std::cell::RefCell<BarSpan>>;
+
+/// The old bars fading out over the new ones.
+const BAR_FADE: std::time::Duration = std::time::Duration::from_millis(180);
+
+impl BarSpan {
+    /// Records the width painted. True when it changed (paint again).
+    pub(super) fn measure(&mut self, width: f32) -> bool {
+        let changed = self.width != Some(width);
+        self.width = Some(width);
+        changed
+    }
+
+    /// The grouping for `columns` at the width last painted.
+    pub(super) fn span(&mut self, columns: usize, min_pitch: f32) -> Option<usize> {
+        let width = self.width.filter(|w| *w > 0.0)?;
+        let span = span_for(columns, width, min_pitch);
+        if let Some(old) = self.span
+            && old != span
+        {
+            self.fading = Some((old, std::time::Instant::now()));
+        }
+        self.span = Some(span);
+        Some(span)
+    }
+
+    /// The grouping fading out, and its opacity, while it does.
+    pub(super) fn fading(&mut self) -> Option<(usize, f32)> {
+        let (span, since) = self.fading?;
+        let t = since.elapsed().as_secs_f32() / BAR_FADE.as_secs_f32();
+        if t >= 1.0 {
+            self.fading = None;
+            return None;
+        }
+        Some((span, 1.0 - t))
+    }
 }
 
 /// The brightest sample of `columns`, if any is set.
@@ -274,58 +334,104 @@ fn bar_sample(image: &RgbaImage, columns: std::ops::Range<usize>) -> Option<(u8,
         .max_by_key(|(level, _)| *level)
 }
 
-pub(super) fn bar_graph(barcode: Arc<Barcode>, height: f32, keep_color: bool, theme: Theme) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let image = &barcode.image;
-            let width = f32::from(bounds.size.width);
-            let height = f32::from(bounds.size.height);
-            if width <= 0.0 || height <= 0.0 || image.width() == 0 {
-                return;
-            }
-            let columns = image.width() as usize;
-            let per_column = width / columns as f32;
-            let samples: Vec<_> =
-                stable_bars(columns, width, 5.0).map(|range| (range.clone(), bar_sample(image, range))).collect();
-            let peak =
-                samples.iter().filter_map(|(_, s)| s.as_ref()).map(|(level, _)| *level).max().unwrap_or(0).max(1);
-            window.paint_quad(fill(bounds, theme.surface));
-            for (range, sample) in samples {
-                let Some((level, Rgba([blue, green, red, _]))) = sample else { continue };
-                if level == 0 {
-                    continue;
-                }
-                // Where its stretch of the data lies, so it stays with it.
-                let pitch = range.len() as f32 * per_column;
-                let bar_width = (pitch - 1.).max(pitch * 0.5);
-                let bar_height = (height * f32::from(level) / f32::from(peak)).max(1.0).min(height);
-                let origin = point(
-                    bounds.left() + px(range.start as f32 * per_column + (pitch - bar_width) / 2.),
-                    bounds.bottom() - px(bar_height),
-                );
-                let color = if keep_color {
-                    rgb((u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue)).into()
-                } else {
-                    theme.accent
-                };
-                window.paint_quad(fill(Bounds::new(origin, size(px(bar_width), px(bar_height))), color));
-                if keep_color {
-                    // A small cap keeps dark sample colors visible against the plot.
-                    window.paint_quad(fill(
-                        Bounds::new(origin, size(px(bar_width), px(bar_height.min(1.0)))),
-                        theme.text_dim.opacity(0.55),
-                    ));
-                }
-            }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .w_full()
-    .h(px(height))
-    .into_any_element()
+fn paint_bars(
+    window: &mut gpui::Window,
+    bounds: Bounds<gpui::Pixels>,
+    image: &RgbaImage,
+    span: usize,
+    keep_color: bool,
+    theme: Theme,
+) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    let columns = image.width() as usize;
+    let per_column = width / columns as f32;
+    let samples: Vec<_> = bars_of(columns, span).map(|range| (range.clone(), bar_sample(image, range))).collect();
+    let peak = samples.iter().filter_map(|(_, s)| s.as_ref()).map(|(level, _)| *level).max().unwrap_or(0).max(1);
+    for (range, sample) in samples {
+        let Some((level, Rgba([blue, green, red, _]))) = sample else { continue };
+        if level == 0 {
+            continue;
+        }
+        // Where its stretch of the data lies, so it stays with it.
+        let pitch = range.len() as f32 * per_column;
+        let bar_width = (pitch - 1.).max(pitch * 0.5);
+        let bar_height = (height * f32::from(level) / f32::from(peak)).max(1.0).min(height);
+        let origin = point(
+            bounds.left() + px(range.start as f32 * per_column + (pitch - bar_width) / 2.),
+            bounds.bottom() - px(bar_height),
+        );
+        let color = if keep_color {
+            rgb((u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue)).into()
+        } else {
+            theme.accent
+        };
+        window.paint_quad(fill(Bounds::new(origin, size(px(bar_width), px(bar_height))), color));
+        if keep_color {
+            // A small cap keeps dark sample colors visible against the plot.
+            window.paint_quad(fill(
+                Bounds::new(origin, size(px(bar_width), px(bar_height.min(1.0)))),
+                theme.text_dim.opacity(0.55),
+            ));
+        }
+    }
+}
+
+pub(super) fn bar_graph(
+    barcode: Arc<Barcode>,
+    height: f32,
+    keep_color: bool,
+    theme: Theme,
+    grouping: &SharedBarSpan,
+) -> AnyElement {
+    let columns = barcode.image.width() as usize;
+    let (span, fading) = {
+        let mut grouping = grouping.borrow_mut();
+        (grouping.span(columns, 5.0), grouping.fading())
+    };
+    let measure = grouping.clone();
+    let old = barcode.clone();
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(height))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let width = f32::from(bounds.size.width);
+                    if measure.borrow_mut().measure(width) {
+                        window.request_animation_frame();
+                    }
+                    if width <= 0.0 || bounds.size.height <= px(0.) || columns == 0 {
+                        return;
+                    }
+                    window.paint_quad(fill(bounds, theme.surface));
+                    let span = span.unwrap_or_else(|| span_for(columns, width, 5.0));
+                    paint_bars(window, bounds, &barcode.image, span, keep_color, theme);
+                },
+            )
+            .size_full(),
+        )
+        .when_some(fading, |d, (span, opacity)| {
+            d.child(
+                div().absolute().top_0().left_0().size_full().opacity(opacity).child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            if columns > 0 {
+                                paint_bars(window, bounds, &old.image, span, keep_color, theme);
+                            }
+                            window.request_animation_frame();
+                        },
+                    )
+                    .size_full(),
+                ),
+            )
+        })
+        .into_any_element()
 }
 
 impl PlayerView {
