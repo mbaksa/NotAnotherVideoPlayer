@@ -112,6 +112,13 @@ pub struct Controls {
     pub video_adjust: Mutex<(u64, VideoAdjust)>,
     /// Largest useful output size in physical pixels (w << 32 | h).
     pub target_size: AtomicU64,
+    /// A larger size the picture may soon be shown at (w << 32 | h; 0:
+    /// none): a camera of a sequence's grid, which the focus key makes as
+    /// large as the whole picture. Pictures are decoded and resized for it,
+    /// and only the presenter fits them to `target_size`, so the larger
+    /// picture is sharp from its first frame (no queue of small pictures
+    /// blown up, no paused picture decoded again).
+    pub room_size: AtomicU64,
     /// The UI has reported `target_size` (until then it is a 4K guess,
     /// which mustn't start GPU upscaling for a window that isn't open).
     pub target_known: AtomicBool,
@@ -124,6 +131,15 @@ impl Controls {
     pub fn target_size(&self) -> (u32, u32) {
         let v = self.target_size.load(Ordering::Relaxed);
         ((v >> 32) as u32, v as u32)
+    }
+
+    /// The size pictures are decoded and resized for: the target, or the
+    /// room it may grow to (`room_size`), whichever is larger.
+    pub fn decode_size(&self) -> (u32, u32) {
+        let (w, h) = self.target_size();
+        let room = self.room_size.load(Ordering::Relaxed);
+        let (rw, rh) = ((room >> 32) as u32, room as u32);
+        (w.max(rw), h.max(rh))
     }
     pub fn speed(&self) -> f64 {
         self.speed.get()
@@ -783,6 +799,7 @@ impl Player {
                 audio_fx: Mutex::new((0, AudioFx::default())),
                 video_adjust: Mutex::new((0, VideoAdjust::default())),
                 target_size: AtomicU64::new((3840u64 << 32) | 2160),
+                room_size: AtomicU64::new(0),
                 target_known: AtomicBool::new(false),
                 output: Mutex::new(Weak::new()),
             }),
@@ -1262,6 +1279,18 @@ impl Player {
         let c = self.controls.clone();
         move |w, h| {
             c.target_size.store(((w.max(16) as u64) << 32) | h.max(16) as u64, Ordering::Relaxed);
+            c.room_size.store(0, Ordering::Relaxed);
+            c.target_known.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Like `target_size_setter`, with the larger size the picture may
+    /// soon be shown at (`Controls::room_size`).
+    pub fn sizes_setter(&self) -> impl Fn((u32, u32), (u32, u32)) + 'static {
+        let c = self.controls.clone();
+        move |(w, h), (rw, rh)| {
+            c.target_size.store(((w.max(16) as u64) << 32) | h.max(16) as u64, Ordering::Relaxed);
+            c.room_size.store(((rw as u64) << 32) | rh as u64, Ordering::Relaxed);
             c.target_known.store(true, Ordering::Relaxed);
         }
     }

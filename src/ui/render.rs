@@ -751,7 +751,7 @@ impl PlayerView {
             .flatten()
             .map(|(camera, name, records, waiting, lut, _)| (*camera, name.clone(), *records, *waiting, lut.clone()))
             .collect();
-        let grid_setters: Vec<Box<dyn Fn(u32, u32)>> =
+        let grid_setters: Vec<super::sequence_view::SizeSetter> =
             grid_cells.into_iter().flatten().map(|(_, _, _, _, _, setter)| setter).collect();
         let chosen = self.sequence.as_ref().map(|s| s.active);
         let heard = self.sequence_heard_camera();
@@ -808,14 +808,18 @@ impl PlayerView {
                 // Tell the engine the size as soon as layout knows it, so a
                 // paused picture is redone for a resized window right away.
                 if grid_n > 0 {
-                    // Each camera of the grid is converted to its cell's size.
+                    // Each camera of the grid is shown at its cell's size, and
+                    // decoded for the whole picture, which the focus key may
+                    // make it: sharp from its first frame there.
                     let s = window.scale_factor();
+                    let device = |size: gpui::Size<Pixels>| {
+                        ((f32::from(size.width) * s).round() as u32, (f32::from(size.height) * s).round() as u32)
+                    };
+                    let room = device(b.size);
                     for (i, setter) in grid_setters.iter().enumerate() {
-                        let cell = super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i);
-                        let (w, h) =
-                            ((f32::from(cell.size.width) * s).round(), (f32::from(cell.size.height) * s).round());
-                        if w > 16.0 && h > 16.0 {
-                            setter(w as u32, h as u32);
+                        let cell = device(super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i).size);
+                        if cell.0 > 16 && cell.1 > 16 {
+                            setter(cell, room);
                         }
                     }
                     return b;

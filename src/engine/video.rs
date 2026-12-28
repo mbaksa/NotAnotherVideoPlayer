@@ -368,7 +368,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
     let mut color: Option<((super::color::ColorTransform, bool, u32), Option<super::color::Resolved>)> = None;
     // The window size the chain is built for, and a newer one waiting to
     // settle (see RESIZE_SETTLE).
-    let mut target = ctx.controls.target_size();
+    let mut target = ctx.controls.decode_size();
     let mut pending_target = (target, Instant::now());
     // GPU upscaling that failed to start; not retried until settings change.
     let mut broken_upscale: Option<upscale::ShaderSetKey> = None;
@@ -566,7 +566,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             cfg = config();
         }
         saw_interlaced |= frame.raw().flags & ff::AV_FRAME_FLAG_INTERLACED as c_int != 0;
-        let t = ctx.controls.target_size();
+        let t = ctx.controls.decode_size();
         if t != pending_target.0 {
             pending_target = (t, Instant::now());
         }

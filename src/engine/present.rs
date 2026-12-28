@@ -925,7 +925,7 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
                 && !look.2
                 && refreshed != Some(look)
                 && paused_look.1.elapsed() >= REFRESH_SETTLE
-                && ctx.last_frame.lock().as_ref().is_some_and(|l| l.stale_for(look.0))
+                && ctx.last_frame.lock().as_ref().is_some_and(|l| l.stale_for(ctx.controls.decode_size()))
             {
                 refreshed = Some(look);
                 log::debug!("video: redoing the paused picture for a {}x{} window", look.0.0, look.0.1);

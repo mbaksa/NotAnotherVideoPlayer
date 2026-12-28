@@ -1332,7 +1332,7 @@ impl PlayerView {
                         Some(tile) => &tile.player,
                         None => &self.player,
                     };
-                    let setter: Box<dyn Fn(u32, u32)> = Box::new(player.target_size_setter());
+                    let setter: SizeSetter = Box::new(player.sizes_setter());
                     let lut = player.color_transform().map(|r| r.label);
                     (camera, seq.cameras[camera].name.clone(), records, waiting, lut, setter)
                 })
@@ -3296,7 +3296,11 @@ fn paint_lanes(
 /// A grid cell for the chrome: camera, name, whether it records now,
 /// whether its picture is from before a jump still under way, the colour
 /// transform applied to it, and the size setter of the player drawing it.
-pub(super) type GridCell = (usize, String, bool, bool, Option<String>, Box<dyn Fn(u32, u32)>);
+pub(super) type GridCell = (usize, String, bool, bool, Option<String>, SizeSetter);
+
+/// Sets a grid camera's sizes: its cell's, and the whole picture's, which
+/// the focus key may make it (`Controls::room_size`).
+pub(super) type SizeSetter = Box<dyn Fn((u32, u32), (u32, u32))>;
 
 /// The scroll bar's thumb in a bar `w` wide: its width and left edge, for a
 /// view starting at `at` and `share` wide (both parts of the whole range).
