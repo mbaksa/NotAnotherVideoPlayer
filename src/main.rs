@@ -422,9 +422,9 @@ fn main() {
         log::debug!("startup: another NAVP is already running; nothing to do in the background");
         return;
     }
-    // A collection owner is not necessarily the global settings owner. Only
-    // the IPC primary may write global settings/resume data, and it must also
-    // hold the OS lock (including across tray handovers).
+    // The IPC primary holds the global state lock (also across tray
+    // handovers) and reads the settings again once it has it. Every NAVP
+    // saves only what it changed itself (`Settings::save`).
     let global_writes = primary.then(settings::claim_global_writes).flatten();
     let settings = if global_writes.is_some() { settings::Settings::load() } else { settings };
     // GPUI's font scan in Application::new() is slow on a cold cache: warm it in parallel first.

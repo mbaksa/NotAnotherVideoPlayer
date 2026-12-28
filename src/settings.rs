@@ -1606,9 +1606,9 @@ pub(crate) fn write_json<T: Serialize>(p: &Path, v: &T) -> std::io::Result<()> {
     Ok(())
 }
 
-// Secondary windows may modify their in-memory settings, but must never
-// replace the primary's newer settings or global resume store on disk.
-static GLOBAL_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Held by the primary NAVP (across tray handovers too). Every NAVP saves its
+// settings and resume positions, but only what it changed itself (see
+// `Settings::save`, `ResumeStore::save`), so none replaces another's.
 
 fn global_write_lock(config: &Path) -> std::io::Result<std::fs::File> {
     std::fs::create_dir_all(config)?;
@@ -1624,26 +1624,33 @@ fn global_write_lock(config: &Path) -> std::io::Result<std::fs::File> {
 
 pub(crate) fn claim_global_writes() -> Option<std::fs::File> {
     match global_write_lock(&config_dir()) {
-        Ok(lock) => {
-            GLOBAL_WRITES.store(true, std::sync::atomic::Ordering::Release);
-            Some(lock)
-        }
+        Ok(lock) => Some(lock),
         Err(err) => {
-            eprintln!("Global settings and resume positions are read-only: {err}");
+            log::debug!("another NAVP holds the global state: {err}");
             None
         }
     }
 }
 
 pub(crate) fn release_global_writes(lock: Option<std::fs::File>) {
-    GLOBAL_WRITES.store(false, std::sync::atomic::Ordering::Release);
     drop(lock);
 }
 
 impl Settings {
     pub fn load() -> Self {
-        let raw: Option<serde_json::Value> = read_json(&config_dir().join("settings.json"));
-        raw.and_then(|v| Self::from_value(v).ok()).unwrap_or_default()
+        let path = config_dir().join("settings.json");
+        let raw: Option<serde_json::Value> = read_json(&path);
+        let Some(mut raw) = raw else {
+            keep_damaged(&path);
+            return Self::default();
+        };
+        let dropped = drop_unreadable(&mut raw);
+        if !dropped.is_empty() {
+            log::warn!("settings.json: using the defaults for {}", dropped.join(", "));
+            keep_damaged(&path);
+        }
+        *SAVED.lock() = Some(raw.clone());
+        Self::from_value(raw).unwrap_or_default()
     }
 
     fn from_value(v: serde_json::Value) -> serde_json::Result<Self> {
@@ -1676,14 +1683,101 @@ impl Settings {
         s.config_version = CONFIG_VERSION;
         Ok(s)
     }
+    /// Writes what changed since this process last loaded or saved, leaving
+    /// the rest as it is on disk: other NAVPs save their changes there too.
+    /// (From MavPlayer.)
     pub fn save(&self) {
-        if !GLOBAL_WRITES.load(std::sync::atomic::Ordering::Acquire) {
-            return;
-        }
-        if let Err(e) = write_json(&config_dir().join("settings.json"), self) {
+        if let Err(e) = self.save_to(&config_dir().join("settings.json"), &mut SAVED.lock()) {
             log::warn!("could not save settings: {e}");
         }
     }
+
+    fn save_to(&self, path: &Path, saved: &mut Option<serde_json::Value>) -> std::io::Result<()> {
+        let mine = serde_json::to_value(self)?;
+        let _lock = lock_beside(path);
+        let on_disk = std::fs::read(path).ok().and_then(|d| serde_json::from_slice(&d).ok());
+        let merged = match (on_disk, saved.as_ref()) {
+            (Some(serde_json::Value::Object(disk)), Some(base)) => {
+                merge_changes(disk, base, &mine, &serde_json::to_value(Self::default())?)
+            }
+            _ => mine.clone(),
+        };
+        write_json(path, &merged)?;
+        *saved = Some(mine);
+        Ok(())
+    }
+}
+
+/// `settings.json` as this process last loaded or saved it.
+static SAVED: parking_lot::Mutex<Option<serde_json::Value>> = parking_lot::Mutex::new(None);
+
+/// `disk` with the fields that differ between `base` and `mine` set to `mine`.
+fn merge_changes(
+    mut disk: serde_json::Map<String, serde_json::Value>,
+    base: &serde_json::Value,
+    mine: &serde_json::Value,
+    default: &serde_json::Value,
+) -> serde_json::Value {
+    let empty = serde_json::Map::new();
+    let (base, mine) = (base.as_object().unwrap_or(&empty), mine.as_object().unwrap_or(&empty));
+    disk.retain(|k, _| mine.contains_key(k) || !base.contains_key(k));
+    for (k, v) in mine {
+        let unchanged = match base.get(k) {
+            Some(b) => b == v,
+            // Not in the file when it was loaded, so at its default.
+            None => default.get(k) == Some(v),
+        };
+        if !unchanged || !disk.contains_key(k) {
+            disk.insert(k.clone(), v.clone());
+        }
+    }
+    serde_json::Value::Object(disk)
+}
+
+/// Removes the settings this version can't read (values from a newer one, a
+/// slip in a hand edit), so that they don't reset all the others. Returns
+/// their names.
+fn drop_unreadable(v: &mut serde_json::Value) -> Vec<String> {
+    if serde_json::from_value::<Settings>(v.clone()).is_ok() {
+        return Vec::new();
+    }
+    let Some(all) = v.as_object_mut() else {
+        *v = serde_json::json!({});
+        return vec!["everything".into()];
+    };
+    let mut dropped = Vec::new();
+    let mut good = serde_json::Map::new();
+    for (k, value) in std::mem::take(all) {
+        good.insert(k.clone(), value);
+        if serde_json::from_value::<Settings>(serde_json::Value::Object(good.clone())).is_err() {
+            good.remove(&k);
+            dropped.push(k);
+        }
+    }
+    *all = good;
+    dropped
+}
+
+/// Copies a file that couldn't be (wholly) read to `NAME.bad` before the next
+/// save replaces it.
+fn keep_damaged(path: &Path) {
+    if path.exists() {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".bad");
+        let _ = std::fs::copy(path, path.with_file_name(name));
+    }
+}
+
+/// Held while a file several NAVPs share is read, changed and written
+/// (`NAME.lock` beside it). `None` where that can't be locked.
+fn lock_beside(path: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let mut name = path.file_name()?.to_os_string();
+    name.push(".lock");
+    let file =
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_file_name(name)).ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 /// Remembered playback positions, keyed by `MediaSource::key()`.
@@ -1694,6 +1788,12 @@ pub struct ResumeStore {
     /// the store is full. (Missing from files written before it existed.)
     #[serde(default)]
     order: Vec<String>,
+    /// Remembered (`Some`) or forgotten here since the last save, oldest first.
+    #[serde(skip)]
+    changes: Vec<(String, Option<f64>)>,
+    /// Everything was cleared since the last save.
+    #[serde(skip)]
+    cleared: bool,
 }
 
 const MAX_RESUME: usize = 500;
@@ -1702,13 +1802,35 @@ impl ResumeStore {
     pub fn load() -> Self {
         read_json(&config_dir().join("resume.json")).unwrap_or_default()
     }
-    pub fn save(&self) {
-        if !GLOBAL_WRITES.load(std::sync::atomic::Ordering::Acquire) {
-            return;
-        }
-        if let Err(e) = write_json(&config_dir().join("resume.json"), self) {
+    /// Adds what this process remembered and forgot to the file, which other
+    /// NAVPs save theirs to as well. (From MavPlayer.)
+    pub fn save(&mut self) {
+        if let Err(e) = self.save_to(&config_dir().join("resume.json")) {
             log::warn!("could not save resume positions: {e}");
         }
+    }
+
+    fn save_to(&mut self, path: &Path) -> std::io::Result<()> {
+        if self.changes.is_empty() && !self.cleared {
+            return Ok(());
+        }
+        let _lock = lock_beside(path);
+        let mut merged = if self.cleared { Self::default() } else { read_json(path).unwrap_or_default() };
+        for (key, pos) in &self.changes {
+            match pos {
+                Some(pos) => merged.insert(key.clone(), *pos),
+                None => merged.forget(key),
+            }
+        }
+        write_json(path, &merged)?;
+        merged.changes.clear();
+        *self = merged;
+        Ok(())
+    }
+
+    fn note(&mut self, key: &str, pos: Option<f64>) {
+        self.changes.retain(|(k, _)| k != key);
+        self.changes.push((key.to_string(), pos));
     }
     pub fn get(&self, key: &str) -> Option<f64> {
         self.positions.get(key).copied()
@@ -1719,6 +1841,15 @@ impl ResumeStore {
             self.forget(&key);
             return;
         }
+        self.insert(key, pos);
+    }
+
+    fn insert(&mut self, key: String, pos: f64) {
+        // Only a change is written (see `save`).
+        if self.positions.get(&key) == Some(&pos) {
+            return;
+        }
+        self.note(&key, Some(pos));
         self.order.retain(|k| *k != key);
         self.order.push(key.clone());
         self.positions.insert(key, pos);
@@ -1735,11 +1866,16 @@ impl ResumeStore {
     }
 
     pub fn forget(&mut self, key: &str) {
-        self.positions.remove(key);
+        if self.positions.remove(key).is_none() {
+            return;
+        }
+        self.note(key, None);
         self.order.retain(|k| k != key);
     }
 
     pub fn clear(&mut self) {
+        self.changes.clear();
+        self.cleared = true;
         self.positions.clear();
         self.order.clear();
     }
@@ -1748,6 +1884,63 @@ impl ResumeStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("navp-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn windows_merge_their_resume_positions() {
+        let dir = scratch("resume");
+        let path = dir.join("resume.json");
+        let mut first = ResumeStore::default();
+        first.remember("old".into(), 50.0, 1000.0);
+        first.save_to(&path).unwrap();
+        // Two NAVPs start from the same file; each watches its own film.
+        let (mut a, mut b): (ResumeStore, ResumeStore) = (read_json(&path).unwrap(), read_json(&path).unwrap());
+        a.remember("a".into(), 100.0, 1000.0);
+        a.forget("old");
+        a.save_to(&path).unwrap();
+        b.remember("b".into(), 200.0, 1000.0);
+        b.save_to(&path).unwrap();
+        let r: ResumeStore = read_json(&path).unwrap();
+        assert_eq!((r.get("a"), r.get("b"), r.get("old")), (Some(100.0), Some(200.0), None));
+        b.clear();
+        b.save_to(&path).unwrap();
+        assert!(read_json::<ResumeStore>(&path).unwrap().positions.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn windows_merge_their_settings() {
+        let dir = scratch("settings");
+        let path = dir.join("settings.json");
+        let start = Settings { seek_step: 7.0, ..Default::default() };
+        start.save_to(&path, &mut None).unwrap();
+        let base = serde_json::to_value(&start).unwrap();
+        let (mut base_a, mut base_b) = (Some(base.clone()), Some(base));
+        let a = Settings { seek_step: 9.0, ..start.clone() };
+        a.save_to(&path, &mut base_a).unwrap();
+        // The other one only changed its volume.
+        let b = Settings { volume: 0.5, ..start };
+        b.save_to(&path, &mut base_b).unwrap();
+        let now: Settings = read_json(&path).unwrap();
+        assert_eq!((now.seek_step, now.volume), (9.0, 0.5));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_unreadable_setting_does_not_reset_the_rest() {
+        let mut v =
+            serde_json::json!({"muted": true, "scale_quality": "Quantum", "seek_step": 9.0, "from_the_future": 1});
+        assert_eq!(drop_unreadable(&mut v), ["scale_quality"]);
+        let s = Settings::from_value(v).unwrap();
+        assert!(s.muted && s.seek_step == 9.0);
+        assert_eq!(s.scale_quality, Settings::default().scale_quality);
+    }
 
     #[test]
     fn source_barcode_profiles_dimensions_and_sampling() {

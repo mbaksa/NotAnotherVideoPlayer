@@ -24,7 +24,7 @@ use crate::settings::{
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, Corners, CursorStyle, Decorations, Div, DragMoveEvent,
     ElementId, ExternalPaths, Focusable, Hsla, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    RenderImage, ResizeEdge, Resource, ScrollDelta, ScrollWheelEvent, SharedString, Stateful, StyleRefinement, Window,
+    RenderImage, ResizeEdge, Resource, ScrollWheelEvent, SharedString, Stateful, StyleRefinement, Window,
     WindowControlArea, canvas, div, img, point, prelude::*, px, relative, rgba, size,
 };
 use std::cell::Cell;
@@ -986,16 +986,13 @@ impl PlayerView {
                 }),
             )
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
-                let dy = match ev.delta {
-                    ScrollDelta::Lines(p) => p.y,
-                    ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
-                };
-                if dy.abs() < 0.2 {
+                let steps = this.wheel.steps(ev) as f64;
+                if steps == 0.0 {
                     return;
                 }
                 match this.settings.scroll_action {
-                    ScrollAction::Volume => this.step_volume(dy.signum() as f64, cx),
-                    ScrollAction::Seek => this.seek_relative(dy.signum() as f64 * this.settings.seek_step, false, cx),
+                    ScrollAction::Volume => this.step_volume(steps, cx),
+                    ScrollAction::Seek => this.seek_relative(steps * this.settings.seek_step, false, cx),
                     ScrollAction::Nothing => {}
                 }
             }));
@@ -2244,12 +2241,9 @@ impl PlayerView {
                     .flex_none()
                     .items_center()
                     .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
-                        let dy = match ev.delta {
-                            ScrollDelta::Lines(p) => p.y,
-                            ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
-                        };
-                        if dy.abs() >= 0.2 {
-                            let s = this.shown_speed().abs() + 0.05 * dy.signum() as f64;
+                        let steps = this.wheel.steps(ev) as f64;
+                        if steps != 0.0 {
+                            let s = this.shown_speed().abs() + 0.05 * steps;
                             this.set_speed((s / 0.05).round() * 0.05, cx);
                         }
                         cx.stop_propagation();

@@ -273,6 +273,42 @@ const CACHE_TRANSFER_RETRY_MS: [u64; 7] = [100, 200, 400, 800, 1600, 3200, 3200]
 
 /// Minimum time between seeks while the progress bar is dragged.
 const SCRUB_INTERVAL: Duration = Duration::from_millis(60);
+/// How often the position is saved while playing, for a crash or power cut.
+const RESUME_SAVE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Turns wheel events into whole steps (of volume, seeking, speed). A notch
+/// of an ordinary wheel is one; touchpads and high-resolution wheels send
+/// many small events, which add up to one. (From MavPlayer.)
+#[derive(Default)]
+pub(super) struct Wheel {
+    rest: f32,
+    at: Option<Instant>,
+}
+
+impl Wheel {
+    pub(super) fn steps(&mut self, ev: &gpui::ScrollWheelEvent) -> i32 {
+        // GPUI reports three lines a notch on Linux and Windows.
+        const LINES: f32 = if cfg!(target_os = "macos") { 1.0 } else { 3.0 };
+        self.add(match ev.delta {
+            gpui::ScrollDelta::Lines(p) => p.y / LINES,
+            gpui::ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
+        })
+    }
+
+    fn add(&mut self, delta: f32) -> i32 {
+        // Another gesture, or the other way: what was left doesn't count.
+        let idle = self.at.is_none_or(|at| at.elapsed() > Duration::from_millis(500));
+        if idle || self.rest * delta < 0.0 {
+            self.rest = 0.0;
+        }
+        self.at = Some(Instant::now());
+        self.rest += delta;
+        // (Eighths of a notch may not add up to exactly one.)
+        let steps = (self.rest + 0.01 * self.rest.signum()).trunc();
+        self.rest -= steps;
+        steps as i32
+    }
+}
 /// How long the pointer must rest on the bar before an exact seek there.
 const SCRUB_SETTLE: Duration = Duration::from_millis(150);
 
@@ -907,6 +943,9 @@ pub struct PlayerView {
     pub(super) video_hidden: bool,
     /// The window is hidden in the tray ("Play in the background").
     pub hidden_to_tray: bool,
+    pub(super) wheel: Wheel,
+    /// When the resume positions were last saved while playing.
+    resume_save_at: Instant,
     /// When the window last lost the focus (see `in_front`).
     deactivated_at: Option<Instant>,
     _subs: Vec<Subscription>,
@@ -1467,6 +1506,8 @@ impl PlayerView {
             windows: super::playlist_window::Windows::new(window.window_handle()),
             playlist_fill: None,
             hidden_to_tray: false,
+            wheel: Wheel::default(),
+            resume_save_at: Instant::now(),
             deactivated_at: None,
             settings,
             _subs: subs,
@@ -2038,6 +2079,13 @@ impl PlayerView {
             changed = true;
         }
         self.save_volume_soon();
+        if self.resume_save_at.elapsed() >= RESUME_SAVE_INTERVAL {
+            self.resume_save_at = Instant::now();
+            if self.player.is_active() && !self.player.paused() {
+                self.save_current_position();
+                self.resume.save();
+            }
+        }
         if self.generation_checkpoint_at.elapsed() >= Duration::from_secs(2) {
             self.generation_checkpoint_at = Instant::now();
             self.save_generation_checkpoint();
@@ -10849,7 +10897,21 @@ fn screen_size(window: &Window, cx: &App) -> gpui::Size<Pixels> {
 
 #[cfg(test)]
 mod tests {
-    use super::{history_confirmation, history_waiting_notice, parse_volume, percentage_jump, volume_after_step};
+    use super::{
+        Wheel, history_confirmation, history_waiting_notice, parse_volume, percentage_jump, volume_after_step,
+    };
+
+    #[test]
+    fn a_notch_is_one_step_however_finely_it_is_reported() {
+        let mut w = Wheel::default();
+        assert_eq!([w.add(1.0), w.add(1.0), w.add(-1.0), w.add(2.0)], [1, 1, -1, 2]);
+        assert_eq!((0..8).map(|_| w.add(0.125)).sum::<i32>(), 1);
+        assert_eq!((0..30).map(|_| w.add(-0.1)).sum::<i32>(), -3);
+        // Turning back starts afresh.
+        w.add(0.9);
+        assert_eq!(w.add(-0.5), 0);
+        assert_eq!(w.add(-0.5), -1);
+    }
 
     #[test]
     fn shape_constraint_counts_a_filmstrip_that_follows_the_width() {
