@@ -1285,6 +1285,15 @@ impl PlayerView {
                 waves.insert(path, wave);
             }
         }
+        // Sound files of the lanes without a waveform: made in the background
+        // (the waveform queue; playing makes only the main player's).
+        let missing = std::mem::take(&mut seq.waves.missing);
+        for path in missing {
+            if seq.waves.asked.get(&path).is_none_or(|at| at.elapsed() > Duration::from_secs(30)) {
+                seq.waves.asked.insert(path.clone(), Instant::now());
+                self.thumbnails.waveform.enqueue(path, None, &self.settings, false);
+            }
+        }
         waves
     }
 
@@ -3214,7 +3223,11 @@ impl PlayerView {
             let clip = seq.model.tracks[track].clips.iter().find(|c| c.start <= at && at < c.end())?;
             Some(clip_lines(clip, seq.model.fps))
         });
-        let hover_thumb = hover_thumb.map(|(at, camera, _)| (at, camera));
+        // A sound-only row under the pointer: its sound there, not a picture.
+        let hover_sound = hover_thumb
+            .filter(|(_, row, on_row)| *on_row && seq.cameras.get(*row).is_some_and(|c| c.video.is_none()))
+            .map(|(at, row, _)| (at, row));
+        let hover_thumb = hover_thumb.filter(|_| hover_sound.is_none()).map(|(at, camera, _)| (at, camera));
         let thumb_settings = self.settings.timeline_thumbnails.then(|| {
             let policy = self.settings.thumbnail_policy();
             (policy, self.settings.thumbnail_cache_dir())
@@ -3232,6 +3245,12 @@ impl PlayerView {
         let tiles = self.sequence_lane_tiles(lanes_w, (a, b), lane, scroll, top, cx);
         let waves = self.sequence_lane_waves((a, b));
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
+        // The sound around the moment under the pointer, closer than the lane shows it.
+        let hover_wave = hover_sound.and_then(|(at, row)| {
+            let track = seq.cameras.get(row)?.audio?;
+            let clip = seq.model.tracks[track].clips.iter().find(|c| c.start <= at && at < c.end())?;
+            Some((waves.get(&clip.path)?.clone(), clip.file_time(at)))
+        });
         let model = seq.model.clone();
         let hover_time = seq.hover_x.filter(|_| lanes_w > 0.).map(|x| {
             let at = a + (x / lanes_w).clamp(0., 1.) as f64 * (b - a);
@@ -3243,7 +3262,7 @@ impl PlayerView {
                 .left_0()
                 .size_full()
                 .child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(t.text.opacity(0.55)))
-                .when(hover_thumb.is_some() || clip_info.is_some(), |d| {
+                .when(hover_thumb.is_some() || hover_wave.is_some() || clip_info.is_some(), |d| {
                     let w = 192f32;
                     d.child(
                         div()
@@ -3275,6 +3294,17 @@ impl PlayerView {
                                                 .child("The file's picture (no filmstrip yet)"),
                                         )
                                     })
+                            }))
+                            .children(hover_wave.clone().map(|((peaks, duration), now)| {
+                                let (bar, line) = (t.accent, t.text);
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, _| {
+                                        paint_wave_around(window, bounds, (&peaks, duration), now, (bar, line));
+                                    },
+                                )
+                                .w(px(w))
+                                .h(px(56.))
                             }))
                             .children(clip_info.iter().flatten().enumerate().map(|(i, (line, warn))| {
                                 div()
@@ -4381,6 +4411,10 @@ type ReadWave = (PathBuf, Option<Wave>);
 struct Waves {
     files: std::collections::HashMap<PathBuf, WaveFile>,
     inbox: Arc<parking_lot::Mutex<Vec<ReadWave>>>,
+    /// Files found without a waveform, for the UI to have it made.
+    missing: Vec<PathBuf>,
+    /// When each was last asked to be made.
+    asked: std::collections::HashMap<PathBuf, Instant>,
 }
 
 enum WaveFile {
@@ -4394,6 +4428,9 @@ enum WaveFile {
 impl Waves {
     fn get(&mut self, path: &Path, directory: &Path, wake: Option<Wake>) -> Option<Wave> {
         for (file, read) in self.inbox.lock().drain(..) {
+            if read.is_none() {
+                self.missing.push(file.clone());
+            }
             let entry = read.map_or(WaveFile::Missing(Instant::now()), WaveFile::Ready);
             self.files.insert(file, entry);
         }
@@ -4424,6 +4461,50 @@ impl Waves {
 /// lanes), centred in `y`..`y + h`: a line a pixel wide per column, as high
 /// as the loudest moment it covers.
 #[allow(clippy::too_many_arguments)]
+/// Seconds of sound the pointer's card shows, the moment in the middle.
+const WAVE_AROUND: f64 = 6.;
+
+/// The sound of a file around `now` (its own seconds), `WAVE_AROUND`
+/// across `bounds`, with a line at `now`.
+fn paint_wave_around(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    (peaks, duration): (&crate::engine::waveform::Peaks, f64),
+    now: f64,
+    (bar, line): (Hsla, Hsla),
+) {
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let bins = peaks.len();
+    if bins == 0 || duration <= 0. || w < 2. {
+        return;
+    }
+    let bin_of = |seconds: f64| ((seconds / duration) * bins as f64).clamp(0., bins as f64) as usize;
+    let per_px = WAVE_AROUND / w as f64;
+    let start = now - WAVE_AROUND / 2.;
+    for col in 0..w as i32 {
+        let from = start + col as f64 * per_px;
+        if from + per_px < 0. || from > duration {
+            continue;
+        }
+        let (b0, b1) = (bin_of(from), bin_of(from + per_px));
+        let peak = peaks[b0.min(bins - 1)..b1.max(b0 + 1).min(bins)]
+            .iter()
+            .map(|[lo, hi]| (*lo as i32).abs().max((*hi as i32).abs()))
+            .max()
+            .unwrap_or(0) as f32
+            / 32768.;
+        let tall = ((h - 4.) * peak.min(1.)).max(1.);
+        window.paint_quad(fill(
+            Bounds::new(bounds.origin + point(px(col as f32), px((h - tall) / 2.)), size(px(1.), px(tall))),
+            bar,
+        ));
+    }
+    window.paint_quad(fill(
+        Bounds::new(bounds.origin + point(px(w / 2. - 0.5), px(0.)), size(px(1.), px(h))),
+        line.opacity(0.8),
+    ));
+}
+
 fn paint_wave(
     rect: &mut impl FnMut(f32, f32, f32, f32, Hsla),
     clip: &Clip,
