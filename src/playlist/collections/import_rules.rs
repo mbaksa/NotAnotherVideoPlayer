@@ -43,6 +43,8 @@ pub(crate) struct ImportOverrides {
     pub orange_teal: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_cast: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_contrast: Option<bool>,
 }
 
 impl ImportOverrides {
@@ -71,6 +73,7 @@ impl ImportOverrides {
                 tone_colors: self.tone_colors.unwrap_or(parent.barcodes.tone_colors),
                 orange_teal: self.orange_teal.unwrap_or(parent.barcodes.orange_teal),
                 color_cast: self.color_cast.unwrap_or(parent.barcodes.color_cast),
+                color_contrast: self.color_contrast.unwrap_or(parent.barcodes.color_contrast),
             },
         }
     }

@@ -34,6 +34,7 @@ pub(super) fn cache_key(
         // 10: fixed bands; 12: the frame's own thirds only; 13: any colour.
         Mode::OrangeTeal => (14, 1),
         Mode::ColorCast => (11, 1),
+        Mode::ColorContrast => (15, 2),
         _ => return None,
     };
     Some(crate::engine::thumbnails::barcode_cache::Key::new(samples, duration, id, WIDTH, height))
@@ -74,6 +75,7 @@ fn percentile(hist: &[u32; 256], n: u32, percent: u32) -> u8 {
 pub(super) fn column(mode: Mode, image: &RgbaImage, previous: Option<&RgbaImage>) -> RgbaImage {
     let height = match mode {
         Mode::BarcodeCompressed | Mode::LumaRange | Mode::DominantColors | Mode::ToneColors => HEIGHT,
+        Mode::ColorContrast => 2,
         _ => 1,
     };
     let mut out = RgbaImage::new(1, height);
@@ -180,7 +182,7 @@ pub(super) fn column(mode: Mode, image: &RgbaImage, previous: Option<&RgbaImage>
             });
             out.put_pixel(0, 0, gray(value));
         }
-        Mode::ToneColors | Mode::OrangeTeal | Mode::ColorCast => {
+        Mode::ToneColors | Mode::OrangeTeal | Mode::ColorCast | Mode::ColorContrast => {
             // Samples are BGRA.
             let mut bands = ToneBands::default();
             for p in image.pixels() {
@@ -194,6 +196,11 @@ pub(super) fn column(mode: Mode, image: &RgbaImage, previous: Option<&RgbaImage>
                     }
                 }
                 Mode::OrangeTeal => out.put_pixel(0, 0, gray(bands.orange_teal())),
+                Mode::ColorContrast => {
+                    for (y, color) in bands.contrast().into_iter().enumerate() {
+                        out.put_pixel(0, y as u32, bgra(color));
+                    }
+                }
                 _ => out.put_pixel(0, 0, bgra(bands.cast())),
             }
         }
@@ -366,6 +373,18 @@ fn bar_sample_by(
         .max_by_key(|(level, _)| *level)
 }
 
+/// The rows of a barcode drawn as bars: its colour contrast's two colours,
+/// or the one value of the others.
+pub(super) fn bar_rows(mode: Mode) -> u32 {
+    if mode == Mode::ColorContrast { 2 } else { 1 }
+}
+
+/// How far apart a colour contrast's two colours are.
+fn contrast_level(image: &RgbaImage, column: usize) -> Option<(u8, [Rgba<u8>; 2])> {
+    let (warm, cool) = (*image.get_pixel(column as u32, 0), *image.get_pixel(column as u32, 1));
+    (warm[3] != 0).then(|| ((0..3).map(|c| warm[c].abs_diff(cool[c])).max().unwrap_or(0), [warm, cool]))
+}
+
 /// How far a colour is from grey.
 fn chroma(p: &Rgba<u8>) -> u8 {
     p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])
@@ -389,6 +408,9 @@ fn paint_bars(
     mode: Mode,
     theme: Theme,
 ) {
+    if mode == Mode::ColorContrast {
+        return paint_contrast_bars(window, bounds, image, span);
+    }
     let (keep_color, level) = bar_style(mode);
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
@@ -425,6 +447,46 @@ fn paint_bars(
                 theme.text_dim.opacity(0.55 * alpha),
             ));
         }
+    }
+}
+
+/// Colour contrast as bars: as high as its two colours are apart, the warmer
+/// one above the cooler one.
+fn paint_contrast_bars(window: &mut gpui::Window, bounds: Bounds<gpui::Pixels>, image: &RgbaImage, span: usize) {
+    if image.height() < 2 {
+        return;
+    }
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    let columns = image.width() as usize;
+    let per_column = width / columns as f32;
+    let samples: Vec<_> = bars_of(columns, span)
+        .map(|range| {
+            let strongest = range.clone().filter_map(|c| contrast_level(image, c)).max_by_key(|(level, _)| *level);
+            (range, strongest)
+        })
+        .collect();
+    let peak = samples.iter().filter_map(|(_, s)| s.as_ref()).map(|(level, _)| *level).max().unwrap_or(0).max(1);
+    let color = |p: Rgba<u8>| -> gpui::Hsla {
+        let alpha = f32::from(p[3]) / 255.0;
+        gpui::Hsla::from(rgb((u32::from(p[2]) << 16) | (u32::from(p[1]) << 8) | u32::from(p[0]))).opacity(alpha)
+    };
+    for (range, sample) in samples {
+        let Some((level, [warm, cool])) = sample else { continue };
+        if level == 0 {
+            continue;
+        }
+        let pitch = range.len() as f32 * per_column;
+        let bar_width = (pitch - 1.).max(pitch * 0.5);
+        let bar_height = (height * f32::from(level) / f32::from(peak)).max(1.0).min(height);
+        let left = bounds.left() + px(range.start as f32 * per_column + (pitch - bar_width) / 2.);
+        let top = bounds.bottom() - px(bar_height);
+        let half = bar_height / 2.;
+        window.paint_quad(fill(Bounds::new(point(left, top), size(px(bar_width), px(half))), color(warm)));
+        window.paint_quad(fill(
+            Bounds::new(point(left, top + px(half)), size(px(bar_width), px(bar_height - half))),
+            color(cool),
+        ));
     }
 }
 

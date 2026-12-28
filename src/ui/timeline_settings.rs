@@ -13,7 +13,7 @@ use gpui::{
 };
 
 pub(super) const MAIN: [V; 5] = [V::None, V::Filmstrip, V::Waveform, V::FilmstripWaveform, V::Bitrate];
-pub(super) const BARCODES: [V; 11] = crate::settings::BarcodeImportRules::MODES;
+pub(super) const BARCODES: [V; 12] = crate::settings::BarcodeImportRules::MODES;
 
 fn label(mode: V) -> &'static str {
     match mode {
@@ -49,6 +49,10 @@ fn description(mode: V) -> &'static str {
              orange next to teal, or lighter parts warmer than darker ones."
         }
         V::ColorCast => "Show the color the midtones lean to, strengthened. Gray means neutral.",
+        V::ColorContrast => {
+            "Show the two colors each sampled frame's colors differ most between, warmer on top,\n\
+             strengthened. The further apart they are, the stronger the color contrast."
+        }
     }
 }
 
@@ -104,6 +108,20 @@ fn swatch(mode: V, bitrate_style: TimelineBitrateStyle, barcode_bars: bool, t: T
                         } else {
                             rect(pitch * i as f32, 0., pitch, h, rgb(gray * 0x010101).into());
                         }
+                    }
+                }
+                V::ColorContrast if barcode_bars => {
+                    rect(0., 0., w, h, t.surface);
+                    let pitch = w / 20.;
+                    let pairs =
+                        [(0xc89060, 0x3c8c96), (0xb07870, 0x6c8c70), (0x9a8a80, 0x80888c), (0xb070a0, 0x8c9a50)];
+                    for i in 0..20 {
+                        let level = (i * 17 + i / 5 * 31) % 38 + 4;
+                        let bar = h * level as f32 / 42.;
+                        let (warm, cool) = pairs[i / 5];
+                        let bar_w = (pitch - 1.).max(pitch * 0.5);
+                        rect(pitch * i as f32, h - bar, bar_w, bar / 2., rgb(warm).into());
+                        rect(pitch * i as f32, h - bar / 2., bar_w, bar / 2., rgb(cool).into());
                     }
                 }
                 mode if barcode_bars && mode.is_single_row_barcode() => {
@@ -171,6 +189,17 @@ fn swatch(mode: V, bitrate_style: TimelineBitrateStyle, barcode_bars: bool, t: T
                             V::OrangeTeal => {
                                 let level = if (i / 6) % 2 == 0 { 40 + v / 2 } else { v / 8 };
                                 rect(x, 0., width, h, rgb(level * 0x010101).into())
+                            }
+                            V::ColorContrast => {
+                                let pairs = [
+                                    (0xc89060, 0x3c8c96),
+                                    (0x908880, 0x80848c),
+                                    (0xb07870, 0x6c8c70),
+                                    (0xb070a0, 0x8c9a50),
+                                ];
+                                let (warm, cool) = pairs[(i / 6) % pairs.len()];
+                                rect(x, 0., width, h / 2., rgb(warm).into());
+                                rect(x, h / 2., width, h / 2., rgb(cool).into());
                             }
                             V::ColorCast => {
                                 let cast = [0x9a8270, 0x808080, 0x707c94, 0x8c8478, 0x788c80, 0x848080];
@@ -319,7 +348,8 @@ impl PlayerView {
                 "Use bars for single-row barcodes",
                 self.settings.timeline_barcode_bars,
                 true,
-                "Scale bar heights to the highest value in the clip. Average color bars keep their color and use brightness for height.",
+                "Scale bar heights to the highest value in the clip. Average color bars keep their color and use brightness for height.\n\
+                 Color contrast shows as bars too: its two colors, as high as they are apart.",
                 |_, _, window, cx| window.dispatch_action(Box::new(super::actions::ToggleTimelineBarcodeBars), cx),
                 cx,
             ))

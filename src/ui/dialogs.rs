@@ -4451,6 +4451,7 @@ impl PlayerView {
                         .child(rule!(tone_colors, "Color by tone", parent.barcodes.tone_colors))
                         .child(rule!(orange_teal, "Orange and teal", parent.barcodes.orange_teal))
                         .child(rule!(color_cast, "Color cast", parent.barcodes.color_cast))
+                        .child(rule!(color_contrast, "Color contrast", parent.barcodes.color_contrast))
                         .child(
                             "Overrides are saved immediately. Collection-specific import behavior is not active yet.",
                         )
@@ -4553,6 +4554,7 @@ impl PlayerView {
                         .child(rule!(tone_colors, "Color by tone", parent.barcodes.tone_colors))
                         .child(rule!(orange_teal, "Orange and teal", parent.barcodes.orange_teal))
                         .child(rule!(color_cast, "Color cast", parent.barcodes.color_cast))
+                        .child(rule!(color_contrast, "Color contrast", parent.barcodes.color_contrast))
                         .child("Overrides are saved immediately. Playlist-specific import behavior is not active yet.")
                         .into_any_element()
                 }

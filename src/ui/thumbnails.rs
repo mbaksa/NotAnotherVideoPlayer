@@ -445,8 +445,9 @@ fn barcode_element(
     version: u64,
 ) -> AnyElement {
     if let Some(theme) = bars
-        && mode.is_single_row_barcode()
-        && let Some(barcode) = barcode.as_ref().filter(|barcode| barcode.image.height() == 1)
+        && mode.has_bars()
+        && let Some(barcode) =
+            barcode.as_ref().filter(|barcode| barcode.image.height() == super::barcode::bar_rows(mode))
     {
         return super::barcode::bar_graph(barcode.clone(), height, mode, theme, bar_span);
     }

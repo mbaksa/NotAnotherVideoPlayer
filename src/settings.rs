@@ -200,6 +200,8 @@ pub enum TimelineVisualization {
     OrangeTeal,
     /// The colour the midtones lean to.
     ColorCast,
+    /// The two colours a frame's colours differ most between, and how far.
+    ColorContrast,
 }
 
 impl TimelineVisualization {
@@ -222,6 +224,12 @@ impl TimelineVisualization {
                 | Self::OrangeTeal
                 | Self::ColorCast
         )
+    }
+
+    /// Whether it can show as bars: one value per frame (and colour
+    /// contrast, its two colours' distance).
+    pub fn has_bars(self) -> bool {
+        self.is_single_row_barcode() || self == Self::ColorContrast
     }
 
     pub fn available(self, video: bool, audio: bool) -> Self {
@@ -255,6 +263,7 @@ impl TimelineVisualization {
             Self::ToneColors => "Color by tone",
             Self::OrangeTeal => "Orange and teal",
             Self::ColorCast => "Color cast",
+            Self::ColorContrast => "Color contrast",
         }
     }
 }
@@ -282,10 +291,11 @@ pub struct BarcodeImportRules {
     pub tone_colors: bool,
     pub orange_teal: bool,
     pub color_cast: bool,
+    pub color_contrast: bool,
 }
 
 impl BarcodeImportRules {
-    pub const MODES: [TimelineVisualization; 11] = [
+    pub const MODES: [TimelineVisualization; 12] = [
         TimelineVisualization::BarcodeAverage,
         TimelineVisualization::BarcodeCompressed,
         TimelineVisualization::DominantColors,
@@ -297,6 +307,7 @@ impl BarcodeImportRules {
         TimelineVisualization::ToneColors,
         TimelineVisualization::OrangeTeal,
         TimelineVisualization::ColorCast,
+        TimelineVisualization::ColorContrast,
     ];
 
     pub fn enabled(self, mode: TimelineVisualization) -> bool {
@@ -313,6 +324,7 @@ impl BarcodeImportRules {
             V::ToneColors => self.tone_colors,
             V::OrangeTeal => self.orange_teal,
             V::ColorCast => self.color_cast,
+            V::ColorContrast => self.color_contrast,
             V::None | V::Filmstrip | V::Waveform | V::FilmstripWaveform | V::Bitrate => false,
         }
     }
@@ -331,6 +343,7 @@ impl BarcodeImportRules {
             V::ToneColors => self.tone_colors = enabled,
             V::OrangeTeal => self.orange_teal = enabled,
             V::ColorCast => self.color_cast = enabled,
+            V::ColorContrast => self.color_contrast = enabled,
             V::None | V::Filmstrip | V::Waveform | V::FilmstripWaveform | V::Bitrate => {}
         }
     }
@@ -422,6 +435,8 @@ impl SourceBarcodeRecipe {
         let height = match mode {
             V::BarcodeCompressed | V::DominantColors | V::LumaRange | V::ToneColors => self.height.pixels(),
             mode if mode.is_single_row_barcode() => 1,
+            // Its two colours.
+            V::ColorContrast => 2,
             _ => return None,
         };
         Some((self.width.pixels(), height))
@@ -445,6 +460,7 @@ pub struct SourceBarcodeProfiles {
     pub tone_colors: Option<SourceBarcodeRecipe>,
     pub orange_teal: Option<SourceBarcodeRecipe>,
     pub color_cast: Option<SourceBarcodeRecipe>,
+    pub color_contrast: Option<SourceBarcodeRecipe>,
     /// Shared frame-selection preference for filmstrips and source analysis.
     #[serde(rename = "include_non_keyframes", skip_serializing_if = "FrameSampling::is_fast")]
     pub frame_sampling: FrameSampling,
@@ -465,6 +481,7 @@ impl SourceBarcodeProfiles {
             V::ToneColors => self.tone_colors,
             V::OrangeTeal => self.orange_teal,
             V::ColorCast => self.color_cast,
+            V::ColorContrast => self.color_contrast,
             _ => return None,
         };
         Some(recipe)
@@ -488,6 +505,7 @@ impl SourceBarcodeProfiles {
             V::ToneColors => &mut self.tone_colors,
             V::OrangeTeal => &mut self.orange_teal,
             V::ColorCast => &mut self.color_cast,
+            V::ColorContrast => &mut self.color_contrast,
             _ => return,
         };
         *slot = recipe;
@@ -1741,10 +1759,13 @@ mod tests {
                         assert_eq!(w, width.pixels());
                         assert_eq!(
                             h,
-                            if matches!(mode, V::BarcodeCompressed | V::DominantColors | V::LumaRange | V::ToneColors) {
-                                height.pixels()
-                            } else {
-                                1
+                            match mode {
+                                V::BarcodeCompressed | V::DominantColors | V::LumaRange | V::ToneColors => {
+                                    height.pixels()
+                                }
+                                // Its two colours.
+                                V::ColorContrast => 2,
+                                _ => 1,
                             }
                         );
                     }

@@ -111,7 +111,9 @@ fn column(
                         }
                     }
                 }
-                Mode::ToneColors | Mode::OrangeTeal | Mode::ColorCast => tones.add([p[0], p[1], p[2]]),
+                Mode::ToneColors | Mode::OrangeTeal | Mode::ColorCast | Mode::ColorContrast => {
+                    tones.add([p[0], p[1], p[2]])
+                }
                 _ => anyhow::bail!("invalid source barcode mode"),
             }
         }
@@ -164,6 +166,11 @@ fn column(
         Mode::ColorCast => {
             let [r, g, b] = tones.cast();
             out[0] = Rgba([r, g, b, 255]);
+        }
+        Mode::ColorContrast => {
+            for (p, [r, g, b]) in out.iter_mut().zip(tones.contrast()) {
+                *p = Rgba([r, g, b, 255]);
+            }
         }
         _ => anyhow::bail!("invalid source barcode mode"),
     }

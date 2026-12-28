@@ -33,6 +33,9 @@ const GRADED_CHROMA: f32 = 40.0;
 /// cos^HUE_POWER of the angle between, nothing past `HUE_NEAR` (45°).
 const HUE_POWER: i32 = 6;
 const HUE_NEAR: f32 = 0.7;
+/// How much a colour contrast's two colours are strengthened to be seen
+/// (they lie a standard deviation either side of the frame's mean colour).
+const CONTRAST_GAIN: f32 = 2.0;
 
 /// A frame's colour away from grey, summed per level of luma, so its bands
 /// can be cut at fixed levels (what is shown) or at the frame's own thirds
@@ -50,6 +53,9 @@ pub(crate) struct ToneBands {
     /// Per level of luma, the pixels near grey and their B − Y, R − Y sums.
     graded_count: [u64; 256],
     graded: [[f64; 2]; 256],
+    /// Over the usable pixels: their count, sums of B − Y and R − Y, and of
+    /// their squares and product (the colours' spread, `contrast`).
+    spread: [f64; 6],
 }
 
 impl Default for ToneBands {
@@ -62,6 +68,7 @@ impl Default for ToneBands {
             teal: 0.0,
             graded_count: [0; 256],
             graded: [[0.0; 2]; 256],
+            spread: [0.0; 6],
         }
     }
 }
@@ -83,6 +90,10 @@ impl ToneBands {
         self.chroma[level][0] += f64::from(rgb[2] - y);
         self.chroma[level][1] += f64::from(rgb[0] - y);
         let (cb, cr) = (rgb[2] - y, rgb[0] - y);
+        let (b, r) = (f64::from(cb), f64::from(cr));
+        for (sum, v) in self.spread.iter_mut().zip([1.0, b, r, b * b, r * r, b * r]) {
+            *sum += v;
+        }
         let length = cb.hypot(cr);
         if length > GRADED_CHROMA {
             return;
@@ -186,6 +197,43 @@ impl ToneBands {
     pub(crate) fn cast(&self) -> [u8; 3] {
         tinted(128.0, self.mean(1).unwrap_or_default())
     }
+
+    /// The frame's colour contrast: the direction its colours differ most
+    /// in (the main axis of their spread, by area), and the colours a
+    /// standard deviation either side of their mean along it, warmer first,
+    /// strengthened on a mid grey. How far apart the two are is how strong
+    /// the contrast is: a frame of one colour gives that colour twice, of
+    /// red next to green a red and a green. Noise is taken off the spread.
+    pub(crate) fn contrast(&self) -> [[u8; 3]; 2] {
+        let [n, b, r, bb, rr, br] = self.spread;
+        if n < 1.0 || n < self.pixels as f64 * MIN_SHARE {
+            return [[128; 3]; 2];
+        }
+        let (mb, mr) = (b / n, r / n);
+        let (vbb, vrr, vbr) = (bb / n - mb * mb, rr / n - mr * mr, br / n - mb * mr);
+        let half = (vbb - vrr) / 2.0;
+        let largest = (vbb + vrr) / 2.0 + (half * half + vbr * vbr).sqrt();
+        let axis = if vbr.abs() > 1e-9 {
+            [largest - vrr, vbr]
+        } else if vbb >= vrr {
+            [1.0, 0.0]
+        } else {
+            [0.0, 1.0]
+        };
+        let length = axis[0].hypot(axis[1]).max(1e-9);
+        let noise = f64::from(PIXEL_NOISE * PIXEL_NOISE);
+        let deviation = (largest - noise).max(0.0).sqrt();
+        let end = |sign: f64| {
+            [(mb + sign * deviation * axis[0] / length) as f32, (mr + sign * deviation * axis[1] / length) as f32]
+        };
+        let (mut warm, mut cool) = (end(1.0), end(-1.0));
+        let warmth = |[cb, cr]: [f32; 2]| cr - cb;
+        if warmth(warm) < warmth(cool) {
+            std::mem::swap(&mut warm, &mut cool);
+        }
+        let shown = |[cb, cr]: [f32; 2]| tinted(128.0, [cb * CONTRAST_GAIN / GAIN, cr * CONTRAST_GAIN / GAIN]);
+        [shown(warm), shown(cool)]
+    }
 }
 
 /// A tint shortened by `DEAD_ZONE`.
@@ -227,6 +275,33 @@ mod tests {
             }
         }
         bands
+    }
+
+    fn apart([a, b]: [[u8; 3]; 2]) -> u8 {
+        (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap()
+    }
+
+    #[test]
+    fn colour_contrast_is_how_far_apart_the_colours_are() {
+        // Grey, and one colour all over: no contrast (that colour twice).
+        assert_eq!(frame(&[([128, 128, 128], 20)]).contrast(), [[128; 3]; 2]);
+        let orange = frame(&[([200, 130, 80], 20)]).contrast();
+        assert_eq!(apart(orange), 0);
+        assert!(orange[0][0] > orange[0][2], "{orange:?}");
+        // Red next to green: the warm one on top, far apart.
+        let red_green = frame(&[([180, 60, 60], 10), ([60, 150, 60], 10)]).contrast();
+        assert!(red_green[0][0] > red_green[0][1] && red_green[1][1] > red_green[1][0], "{red_green:?}");
+        // Orange next to teal, the same way round.
+        let orange_teal = frame(&[([200, 130, 80], 10), ([60, 120, 130], 10)]).contrast();
+        assert!(orange_teal[0][0] > orange_teal[1][0] && orange_teal[1][2] > orange_teal[0][2], "{orange_teal:?}");
+        // Faint colours apart are a weaker contrast; a small patch weaker too.
+        let faint = frame(&[([140, 120, 115], 10), ([115, 125, 135], 10)]).contrast();
+        let patch = frame(&[([180, 60, 60], 1), ([60, 150, 60], 1), ([128, 128, 128], 18)]).contrast();
+        assert!(apart(faint) < apart(red_green) && apart(patch) < apart(red_green));
+        assert!(apart(faint) > 0 && apart(patch) > 0);
+        // Noise on grey is no contrast.
+        let noise = frame(&[([129, 127, 128], 10), ([127, 129, 128], 10)]).contrast();
+        assert_eq!(apart(noise), 0);
     }
 
     #[test]
