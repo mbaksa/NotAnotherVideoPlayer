@@ -268,6 +268,19 @@ impl TimelineVisualization {
     }
 }
 
+/// Pictures in a sequence timeline's camera lanes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LaneThumbnails {
+    Off,
+    /// One at the clip's start and one at its end.
+    ClipEnds,
+    /// One at each end of the part of the clip in view.
+    VisibleEnds,
+    /// Pictures all along the clip.
+    #[default]
+    Along,
+}
+
 /// Whether a sequence grid's cameras are prepared at full resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MulticamFullResolution {
@@ -912,6 +925,8 @@ pub struct Settings {
     /// shows its picture there; off, the cameras that can start at once do,
     /// and slower ones join as they catch up.
     pub sequence_wait_on_jump: bool,
+    /// Pictures in a sequence timeline's camera lanes.
+    pub sequence_lane_thumbnails: LaneThumbnails,
     /// Pictures of a video played alone wait in the queue prepared for the
     /// whole screen (or as decoded, if smaller), not for the window, and are
     /// fitted to it only as they are shown: sharp at once when the window is
@@ -1175,6 +1190,7 @@ impl Default for Settings {
             sequence_small_grid: SmallGrid::default(),
             surveillance_as_sequence: true,
             sequence_wait_on_jump: false,
+            sequence_lane_thumbnails: LaneThumbnails::Along,
             full_resolution_single: true,
             full_resolution_multicam: MulticamFullResolution::Adaptive,
             stream_quality: StreamQuality::High,

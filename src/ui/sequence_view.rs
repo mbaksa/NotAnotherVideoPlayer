@@ -8,6 +8,7 @@ use super::widgets::tooltip;
 use crate::engine::{LoadOptions, MediaSource, Player, PlayerEvent};
 use crate::icons::Icon;
 use crate::sequence::{Camera, Clip, JOIN, Sequence};
+use crate::settings::LaneThumbnails;
 use crate::settings::StreamQuality;
 use futures::StreamExt;
 use gpui::{
@@ -1109,7 +1110,8 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Vec<LaneTile> {
         let mut tiles = Vec::new();
-        if lane < TILE_LANE || width <= 0. || !self.settings.timeline_thumbnails {
+        let mode = self.settings.sequence_lane_thumbnails;
+        if lane < TILE_LANE || width <= 0. || mode == LaneThumbnails::Off {
             return tiles;
         }
         let (policy, directory) = (self.settings.thumbnail_policy(), self.settings.thumbnail_cache_dir());
@@ -1128,6 +1130,7 @@ impl PlayerView {
         let height = (inner * 2.).round() as u32;
         let (mut budget, mut freed, mut wanting) = (TILES_PER_FRAME, Vec::new(), false);
         let wake = seq.wake.clone().or_else(|| Some(ui_wake.clone()));
+        seq.thumbs.frame += 1;
         let rows = (0, seq.cameras.len());
         for row in rows.0..rows.1 {
             let y = top + row as f32 * lane - scroll;
@@ -1149,25 +1152,50 @@ impl PlayerView {
                 if shown <= 0. {
                     continue;
                 }
-                // The pictures' shape: the first one says it.
-                let mut shape = 16. / 9.;
-                // Taken from a picture once: pictures made at other lane
-                // heights differ a little in shape (rounding), and taking it
-                // again and again went back and forth for ever (a hang while
-                // resizing).
-                let mut shaped = false;
-                let mut k = ((0. - x0) / (inner * shape)).floor().max(0.) as usize;
-                loop {
-                    let w = inner * shape;
-                    let x = x0 + k as f32 * w;
-                    if x >= x1.min(width) || tiles.len() >= 600 {
-                        break;
+                // The pictures' shape, as the file's say (16:9 until one is read).
+                let shape = seq.thumbs.shapes.get(&clip.path).copied().unwrap_or(16. / 9.);
+                let w = inner * shape;
+                let time_at = |x: f32| clip.file_time((a + (x / width) as f64 * span).clamp(clip.start, clip.end()));
+                // The places: (left edge, the moment wanted).
+                let mut places: Vec<(f32, f64)> = Vec::new();
+                match mode {
+                    LaneThumbnails::Off => {}
+                    LaneThumbnails::ClipEnds | LaneThumbnails::VisibleEnds => {
+                        let (from, to) =
+                            if mode == LaneThumbnails::VisibleEnds { (x0.max(0.), x1.min(width)) } else { (x0, x1) };
+                        // The very first and last pictures of the clip (or
+                        // of the part in view).
+                        let (first, last) = if mode == LaneThumbnails::VisibleEnds {
+                            (time_at(from), time_at(to))
+                        } else {
+                            (clip.file_time(clip.start), clip.file_time(clip.end()))
+                        };
+                        places.push((from, first));
+                        if to - from >= 2. * w {
+                            places.push((to - w, last));
+                        }
                     }
-                    let mid = a + ((x + w / 2.) / width) as f64 * span;
-                    let at = clip.file_time(mid.clamp(clip.start, clip.end()));
+                    LaneThumbnails::Along => {
+                        let mut k = ((0. - x0) / w).floor().max(0.) as usize;
+                        loop {
+                            let x = x0 + k as f32 * w;
+                            if x >= x1.min(width) {
+                                break;
+                            }
+                            places.push((x, time_at(x + w / 2.)));
+                            k += 1;
+                        }
+                    }
+                }
+                for (x, at) in places {
+                    if x + w <= 0. || x >= width || tiles.len() >= 600 {
+                        continue;
+                    }
+                    // Any picture within the place will do.
+                    let range = (time_at(x).min(at), time_at(x + w).max(at));
                     let got = seq.thumbs.tile(
                         &clip.path,
-                        at,
+                        (at, range),
                         height,
                         policy,
                         &directory,
@@ -1176,24 +1204,19 @@ impl PlayerView {
                         &mut freed,
                     );
                     match got {
-                        Some((image, own, exact)) => {
+                        Some((image, _, exact)) => {
                             // A stand-in: the right one is decoded in a next frame.
                             wanting |= !exact;
-                            if !shaped && (own - shape).abs() > 0.01 && k == ((0. - x0) / w).floor().max(0.) as usize {
-                                // The real shape, before any is placed.
-                                shaped = true;
-                                shape = own;
-                                k = ((0. - x0) / (inner * shape)).floor().max(0.) as usize;
-                                continue;
-                            }
                             let fade = seq.thumbs.shown(image.id);
                             wanting |= fade < 1.;
                             tiles.push(LaneTile { row, clip: (x0, x1), shown, x, w, image, fade });
                         }
-                        None => wanting = budget == 0,
+                        None => wanting |= budget == 0,
                     }
-                    k += 1;
                 }
+                // The shape came with this drawing's pictures: lay them out
+                // again by it.
+                wanting |= seq.thumbs.shapes.get(&clip.path).is_some_and(|own| (own - shape).abs() > 1e-3);
             }
         }
         // Files of clips with room and no pictures: made in the background
@@ -4031,9 +4054,13 @@ struct Thumbs {
     /// Pictures in the lanes, by file and sample (`usize::MAX`: the file's
     /// one picture), with when each was last drawn (for making room).
     tiles: std::collections::HashMap<(std::path::PathBuf, usize), (Arc<RenderImage>, u64)>,
-    drawn: u64,
     /// When each lane picture was first decoded (it fades in).
     born: std::collections::HashMap<gpui::ImageId, Instant>,
+    /// Each file's pictures' shape (from the first decoded, at its own size).
+    shapes: std::collections::HashMap<std::path::PathBuf, f32>,
+    /// The lanes' drawing count: pictures drawn in this one or the last are
+    /// never given up to make room.
+    frame: u64,
     /// Files found without pictures, for the UI to have them made.
     missing: Vec<std::path::PathBuf>,
 }
@@ -4143,7 +4170,7 @@ impl Thumbs {
     fn tile(
         &mut self,
         file: &Path,
-        at: f64,
+        (at, range): (f64, (f64, f64)),
         height: u32,
         policy: crate::engine::thumbnails::ThumbnailPolicy,
         directory: &Path,
@@ -4161,10 +4188,18 @@ impl Thumbs {
             Some(ThumbFile::Ready(cache)) => {
                 let times: Vec<f64> = cache.sample_times().collect();
                 let i = times.partition_point(|time| *time < at);
-                [i.saturating_sub(1), i.min(times.len().saturating_sub(1))]
+                let nearest = [i.saturating_sub(1), i.min(times.len().saturating_sub(1))]
                     .into_iter()
                     .filter(|_| !times.is_empty())
-                    .min_by(|x, y| (times[*x] - at).abs().total_cmp(&(times[*y] - at).abs()))?
+                    .min_by(|x, y| (times[*x] - at).abs().total_cmp(&(times[*y] - at).abs()))?;
+                // Any picture already made within the place's stretch will
+                // do (not the very moment): a place keeps what it shows
+                // while the lanes are resized or moved.
+                let (from, to) = (times.partition_point(|t| *t < range.0), times.partition_point(|t| *t <= range.1));
+                (from..to)
+                    .filter(|i| self.tiles.contains_key(&(file.to_path_buf(), *i)))
+                    .min_by(|x, y| (times[*x] - at).abs().total_cmp(&(times[*y] - at).abs()))
+                    .unwrap_or(nearest)
             }
             Some(ThumbFile::Single(_)) => usize::MAX,
             Some(ThumbFile::Reading) => return None,
@@ -4174,10 +4209,9 @@ impl Thumbs {
                 return None;
             }
         };
-        self.drawn += 1;
         let key = (file.to_path_buf(), index);
         if let Some((image, used)) = self.tiles.get_mut(&key) {
-            *used = self.drawn;
+            *used = self.frame;
             let size = image.size(0);
             let shape = size.width.0 as f32 / size.height.0.max(1) as f32;
             // Made for lanes much lower than now: made again, sharp, the
@@ -4193,12 +4227,13 @@ impl Thumbs {
         if *budget == 0 {
             // Not this frame: the nearest picture of the file already made
             // stands in (rather than a gap of the clip's colour).
-            let near = self
+            let (near, used) = self
                 .tiles
-                .iter()
+                .iter_mut()
                 .filter(|((path, _), _)| path == file)
                 .min_by_key(|((_, i), _)| i.abs_diff(index))
-                .map(|(_, (image, _))| image.clone())?;
+                .map(|(_, (image, used))| (image.clone(), used))?;
+            *used = self.frame;
             let size = near.size(0);
             return Some((near, size.width.0 as f32 / size.height.0.max(1) as f32, false));
         }
@@ -4216,6 +4251,7 @@ impl Thumbs {
         };
         // No larger than it is drawn: hundreds are kept.
         let (w, h) = picture.image.dimensions();
+        self.shapes.entry(file.to_path_buf()).or_insert(w as f32 / h.max(1) as f32);
         let height = height.min(MAX_TILE_H);
         if h > height.max(16) {
             let nw = ((w as f32 * height as f32 / h as f32).round() as u32).max(1);
@@ -4224,7 +4260,15 @@ impl Thumbs {
         let shape = picture.image.width() as f32 / picture.image.height().max(1) as f32;
         let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(picture.image)]));
         if self.tiles.len() >= TILES_KEPT {
-            let mut by_age: Vec<_> = self.tiles.iter().map(|(k, (_, used))| (*used, k.clone())).collect();
+            // The longest unseen give way; never one drawn in this drawing
+            // or the last (they blinked away while resizing).
+            let recent = self.frame.saturating_sub(1);
+            let mut by_age: Vec<_> = self
+                .tiles
+                .iter()
+                .filter(|(_, (_, used))| *used < recent)
+                .map(|(k, (_, used))| (*used, k.clone()))
+                .collect();
             by_age.sort_by_key(|(used, _)| *used);
             for (_, old) in by_age.into_iter().take(TILES_KEPT / 4) {
                 if let Some((image, _)) = self.tiles.remove(&old) {
@@ -4233,7 +4277,7 @@ impl Thumbs {
                 }
             }
         }
-        if let Some((old, _)) = self.tiles.insert(key, (image.clone(), self.drawn)) {
+        if let Some((old, _)) = self.tiles.insert(key, (image.clone(), self.frame)) {
             self.born.remove(&old.id);
             freed.push(old.id);
         }

@@ -6417,6 +6417,25 @@ impl PlayerView {
                             cx,
                         ),
                     ))
+                    .child(self.row(
+                        "Pictures in the timeline",
+                        Some("In a sequence's camera lanes (tall enough for them)"),
+                        self.choice(
+                            "lane-thumbnails",
+                            {
+                                use crate::settings::LaneThumbnails as L;
+                                vec![
+                                    ("None".into(), L::Off),
+                                    ("At the clip's start and end".into(), L::ClipEnds),
+                                    ("At the start and end in view".into(), L::VisibleEnds),
+                                    ("All along the clip".into(), L::Along),
+                                ]
+                            },
+                            s.sequence_lane_thumbnails,
+                            |t, v, _| t.settings.sequence_lane_thumbnails = v,
+                            cx,
+                        ),
+                    ))
                     .child(self.section("Camera grid"))
                     .child(self.toggle_row(
                         "sequence-wait-jump",
