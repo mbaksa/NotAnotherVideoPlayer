@@ -1,5 +1,6 @@
 # Builds every release package. Runs when a `v*` tag is pushed, which also
-# publishes a GitHub release with all artifacts attached, on pull requests,
+# publishes a GitHub release with all artifacts attached (the macOS ones are
+# added when they are done), on pull requests,
 # and by hand (Actions ▸ Build ▸ Run workflow). Pushes to main build nothing,
 # so a release (commit + tag pushed together) builds once, from the tag.
 name: Build
@@ -173,7 +174,15 @@ jobs:
         timeout-minutes: 15   # a stuck fetch otherwise waits for the job limit
         with: { submodules: true }
       - name: Install build tools
-        run: brew install nasm meson ninja pkg-config autoconf automake libtool
+        # meson from pip: Homebrew's pulls in (and may build) OpenSSL, CMake and
+        # Python, which ran into the job's time limit.
+        run: |
+          export HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          brew install nasm ninja pkg-config autoconf automake libtool
+          python3 -m venv "$RUNNER_TEMP/meson"
+          "$RUNNER_TEMP/meson/bin/pip" install meson
+          mkdir -p "$RUNNER_TEMP/bin" && ln -s "$RUNNER_TEMP/meson/bin/meson" "$RUNNER_TEMP/bin/meson"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Cache FFmpeg
@@ -197,7 +206,8 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [check, linux, arch, flatpak, windows, macos]
+    # Not macOS: GitHub's Macs are often busy for an hour or more (release-macos).
+    needs: [check, linux, arch, flatpak, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -209,3 +219,21 @@ jobs:
         with:
           files: artifacts/**/*
           generate_release_notes: true
+
+  # Adds the macOS downloads to the published release once they are built. If a
+  # Mac wasn't available, "Re-run failed jobs" builds and adds what is missing,
+  # or Actions ▸ Add macOS to a release does it for a release already out.
+  release-macos:
+    name: Add macOS to the release
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    needs: [release, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: artifacts, pattern: 'macos-*', merge-multiple: true }
+      - run: gh release upload "$GITHUB_REF_NAME" artifacts/*.dmg --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
