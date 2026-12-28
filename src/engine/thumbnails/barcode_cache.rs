@@ -41,8 +41,11 @@ impl Sample {
         has_previous: bool,
     ) -> Self {
         use crate::settings::TimelineVisualization as V;
-        let rgb = (mode == V::BarcodeAverage).then_some([r, g, b]);
-        let value = if let Some(rgb) = rgb {
+        let rgb = matches!(mode, V::BarcodeAverage | V::ColorCast).then_some([r, g, b]);
+        let value = if mode == V::ColorCast {
+            // How far from grey.
+            Some(r.max(g).max(b) - r.min(g).min(b))
+        } else if let Some(rgb) = rgb {
             Some(brightness(rgb))
         } else {
             (mode.is_single_row_barcode() && (mode != V::FrameDifference || has_previous)).then_some(r)

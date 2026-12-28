@@ -13,7 +13,7 @@ use gpui::{
 };
 
 pub(super) const MAIN: [V; 5] = [V::None, V::Filmstrip, V::Waveform, V::FilmstripWaveform, V::Bitrate];
-pub(super) const BARCODES: [V; 8] = crate::settings::BarcodeImportRules::MODES;
+pub(super) const BARCODES: [V; 11] = crate::settings::BarcodeImportRules::MODES;
 
 fn label(mode: V) -> &'static str {
     match mode {
@@ -40,6 +40,12 @@ fn description(mode: V) -> &'static str {
         V::Saturation => "Show the average HSV color saturation of each sampled frame.",
         V::VisualComplexity => "Highlight local brightness changes, detail and texture within sampled frames.",
         V::FrameDifference => "Show visual changes between sampled frames, not a measurement of motion.",
+        V::ToneColors => {
+            "Show the color of the highlights (top), midtones and shadows (bottom) of each sampled frame, \
+             strengthened so a grade shows: split toning, orange and teal, a tint in the shadows."
+        }
+        V::OrangeTeal => "Show how much warmer the highlights are than the shadows: the orange and teal look.",
+        V::ColorCast => "Show the color the midtones lean to, strengthened. Gray means neutral.",
     }
 }
 
@@ -103,7 +109,11 @@ fn swatch(mode: V, bitrate_style: TimelineBitrateStyle, barcode_bars: bool, t: T
                     for i in 0..20 {
                         let level = (i * 17 + i / 5 * 31) % 38 + 4;
                         let bar = h * level as f32 / 42.;
-                        let color = if mode == V::BarcodeAverage { rgb(colors[i / 4]).into() } else { t.accent };
+                        let color = match mode {
+                            V::BarcodeAverage => rgb(colors[i / 4]).into(),
+                            V::ColorCast => rgb([0x9a8270, 0x707c94, 0x788c80, 0x9a8270, 0x8c8478][i / 4]).into(),
+                            _ => t.accent,
+                        };
                         rect(pitch * i as f32, h - bar, (pitch - 1.).max(pitch * 0.5), bar, color);
                     }
                 }
@@ -146,6 +156,22 @@ fn swatch(mode: V, bitrate_style: TimelineBitrateStyle, barcode_bars: bool, t: T
                             V::VisualComplexity => rect(x, 0., width, h, rgb(v * 0x010101).into()),
                             V::FrameDifference => {
                                 rect(x, 0., width, h, rgb((if i % 7 == 0 { v } else { v / 5 }) * 0x010101).into())
+                            }
+                            V::ToneColors => {
+                                let warm = (i / 6) % 2 == 0;
+                                let (hi, mid, lo) =
+                                    if warm { (0xd8b080, 0x8a8478, 0x2c4a50) } else { (0xb8b8b0, 0x7c8080, 0x403c48) };
+                                rect(x, 0., width, h / 3., rgb(hi).into());
+                                rect(x, h / 3., width, h / 3., rgb(mid).into());
+                                rect(x, h * 2. / 3., width, h / 3., rgb(lo).into());
+                            }
+                            V::OrangeTeal => {
+                                let level = if (i / 6) % 2 == 0 { 40 + v / 2 } else { v / 8 };
+                                rect(x, 0., width, h, rgb(level * 0x010101).into())
+                            }
+                            V::ColorCast => {
+                                let cast = [0x9a8270, 0x808080, 0x707c94, 0x8c8478, 0x788c80, 0x848080];
+                                rect(x, 0., width, h, rgb(cast[(i / 6) % cast.len()]).into())
                             }
                             _ => rect(x, 0., width, h, rgb(base).into()),
                         }

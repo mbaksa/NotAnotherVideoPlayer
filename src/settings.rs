@@ -194,6 +194,12 @@ pub enum TimelineVisualization {
     Waveform,
     FilmstripWaveform,
     Bitrate,
+    /// The colour of the shadows, midtones and highlights (split toning).
+    ToneColors,
+    /// How much warmer the highlights are than the shadows.
+    OrangeTeal,
+    /// The colour the midtones lean to.
+    ColorCast,
 }
 
 impl TimelineVisualization {
@@ -208,7 +214,13 @@ impl TimelineVisualization {
     pub fn is_single_row_barcode(self) -> bool {
         matches!(
             self,
-            Self::BarcodeAverage | Self::Luma | Self::Saturation | Self::VisualComplexity | Self::FrameDifference
+            Self::BarcodeAverage
+                | Self::Luma
+                | Self::Saturation
+                | Self::VisualComplexity
+                | Self::FrameDifference
+                | Self::OrangeTeal
+                | Self::ColorCast
         )
     }
 
@@ -240,6 +252,9 @@ impl TimelineVisualization {
             Self::Waveform => "Audio waveform",
             Self::FilmstripWaveform => "Filmstrip + waveform",
             Self::Bitrate => "Bitrate",
+            Self::ToneColors => "Barcode – color by tone",
+            Self::OrangeTeal => "Orange and teal",
+            Self::ColorCast => "Color cast",
         }
     }
 }
@@ -264,10 +279,13 @@ pub struct BarcodeImportRules {
     pub saturation: bool,
     pub visual_complexity: bool,
     pub frame_difference: bool,
+    pub tone_colors: bool,
+    pub orange_teal: bool,
+    pub color_cast: bool,
 }
 
 impl BarcodeImportRules {
-    pub const MODES: [TimelineVisualization; 8] = [
+    pub const MODES: [TimelineVisualization; 11] = [
         TimelineVisualization::BarcodeAverage,
         TimelineVisualization::BarcodeCompressed,
         TimelineVisualization::DominantColors,
@@ -276,6 +294,9 @@ impl BarcodeImportRules {
         TimelineVisualization::Saturation,
         TimelineVisualization::VisualComplexity,
         TimelineVisualization::FrameDifference,
+        TimelineVisualization::ToneColors,
+        TimelineVisualization::OrangeTeal,
+        TimelineVisualization::ColorCast,
     ];
 
     pub fn enabled(self, mode: TimelineVisualization) -> bool {
@@ -289,6 +310,9 @@ impl BarcodeImportRules {
             V::Saturation => self.saturation,
             V::VisualComplexity => self.visual_complexity,
             V::FrameDifference => self.frame_difference,
+            V::ToneColors => self.tone_colors,
+            V::OrangeTeal => self.orange_teal,
+            V::ColorCast => self.color_cast,
             V::None | V::Filmstrip | V::Waveform | V::FilmstripWaveform | V::Bitrate => false,
         }
     }
@@ -304,6 +328,9 @@ impl BarcodeImportRules {
             V::Saturation => self.saturation = enabled,
             V::VisualComplexity => self.visual_complexity = enabled,
             V::FrameDifference => self.frame_difference = enabled,
+            V::ToneColors => self.tone_colors = enabled,
+            V::OrangeTeal => self.orange_teal = enabled,
+            V::ColorCast => self.color_cast = enabled,
             V::None | V::Filmstrip | V::Waveform | V::FilmstripWaveform | V::Bitrate => {}
         }
     }
@@ -393,7 +420,7 @@ impl SourceBarcodeRecipe {
     pub fn dimensions(self, mode: TimelineVisualization) -> Option<(u32, u32)> {
         use TimelineVisualization as V;
         let height = match mode {
-            V::BarcodeCompressed | V::DominantColors | V::LumaRange => self.height.pixels(),
+            V::BarcodeCompressed | V::DominantColors | V::LumaRange | V::ToneColors => self.height.pixels(),
             mode if mode.is_single_row_barcode() => 1,
             _ => return None,
         };
@@ -415,6 +442,9 @@ pub struct SourceBarcodeProfiles {
     pub saturation: Option<SourceBarcodeRecipe>,
     pub visual_complexity: Option<SourceBarcodeRecipe>,
     pub frame_difference: Option<SourceBarcodeRecipe>,
+    pub tone_colors: Option<SourceBarcodeRecipe>,
+    pub orange_teal: Option<SourceBarcodeRecipe>,
+    pub color_cast: Option<SourceBarcodeRecipe>,
     /// Shared frame-selection preference for filmstrips and source analysis.
     #[serde(rename = "include_non_keyframes", skip_serializing_if = "FrameSampling::is_fast")]
     pub frame_sampling: FrameSampling,
@@ -432,6 +462,9 @@ impl SourceBarcodeProfiles {
             V::Saturation => self.saturation,
             V::VisualComplexity => self.visual_complexity,
             V::FrameDifference => self.frame_difference,
+            V::ToneColors => self.tone_colors,
+            V::OrangeTeal => self.orange_teal,
+            V::ColorCast => self.color_cast,
             _ => return None,
         };
         Some(recipe)
@@ -452,6 +485,9 @@ impl SourceBarcodeProfiles {
             V::Saturation => &mut self.saturation,
             V::VisualComplexity => &mut self.visual_complexity,
             V::FrameDifference => &mut self.frame_difference,
+            V::ToneColors => &mut self.tone_colors,
+            V::OrangeTeal => &mut self.orange_teal,
+            V::ColorCast => &mut self.color_cast,
             _ => return,
         };
         *slot = recipe;
@@ -1705,7 +1741,7 @@ mod tests {
                         assert_eq!(w, width.pixels());
                         assert_eq!(
                             h,
-                            if matches!(mode, V::BarcodeCompressed | V::DominantColors | V::LumaRange) {
+                            if matches!(mode, V::BarcodeCompressed | V::DominantColors | V::LumaRange | V::ToneColors) {
                                 height.pixels()
                             } else {
                                 1

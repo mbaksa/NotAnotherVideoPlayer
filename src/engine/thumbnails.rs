@@ -920,6 +920,7 @@ pub mod cache;
 
 pub(crate) mod sequence;
 pub(crate) mod source_barcode;
+pub(crate) mod tone;
 #[test]
 fn auto_sampling_retries_only_below_half_of_the_requested_samples() {
     assert!(FrameSampling::Auto.should_retry(240, 119));

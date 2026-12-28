@@ -37,6 +37,12 @@ pub(crate) struct ImportOverrides {
     pub visual_complexity: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame_difference: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tone_colors: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orange_teal: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_cast: Option<bool>,
 }
 
 impl ImportOverrides {
@@ -62,6 +68,9 @@ impl ImportOverrides {
                 saturation: self.saturation.unwrap_or(parent.barcodes.saturation),
                 visual_complexity: self.visual_complexity.unwrap_or(parent.barcodes.visual_complexity),
                 frame_difference: self.frame_difference.unwrap_or(parent.barcodes.frame_difference),
+                tone_colors: self.tone_colors.unwrap_or(parent.barcodes.tone_colors),
+                orange_teal: self.orange_teal.unwrap_or(parent.barcodes.orange_teal),
+                color_cast: self.color_cast.unwrap_or(parent.barcodes.color_cast),
             },
         }
     }

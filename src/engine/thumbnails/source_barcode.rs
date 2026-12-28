@@ -50,6 +50,7 @@ fn column(
     let mut hist = [0u64; 256];
     let mut buckets = [(0u64, [0u64; 3]); 512];
     let mut bands = vec![(0u64, [0u64; 3]); height as usize];
+    let mut tones = super::tone::ToneBands::default();
     let previous = previous.filter(|p| p.dimensions() == (w, h));
     for y in 0..h {
         cancelled(stop)?;
@@ -110,6 +111,7 @@ fn column(
                         }
                     }
                 }
+                Mode::ToneColors | Mode::OrangeTeal | Mode::ColorCast => tones.add([p[0], p[1], p[2]]),
                 _ => anyhow::bail!("invalid source barcode mode"),
             }
         }
@@ -153,6 +155,16 @@ fn column(
         }
         Mode::VisualComplexity => out[0] = gray((scalar * 4 / edges.max(1)).min(255) as u8),
         Mode::FrameDifference => out[0] = gray((scalar / (n * 3)) as u8),
+        Mode::ToneColors => {
+            for (p, row) in out.iter_mut().zip(tones.rows(height as usize)) {
+                *p = row.map_or(Rgba([0, 0, 0, 0]), |[r, g, b]| Rgba([r, g, b, 255]));
+            }
+        }
+        Mode::OrangeTeal => out[0] = gray(tones.orange_teal()),
+        Mode::ColorCast => {
+            let [r, g, b] = tones.cast();
+            out[0] = Rgba([r, g, b, 255]);
+        }
         _ => anyhow::bail!("invalid source barcode mode"),
     }
     Ok(out)
@@ -442,7 +454,8 @@ mod tests {
             assert!(analysis.push(&a, &stop).is_err());
             let result = analysis.finish(1.0, &stop).unwrap();
             assert_eq!(result.image.dimensions(), recipe.dimensions(mode).unwrap());
-            assert!(result.image.pixels().all(|p| p[3] == 255));
+            // Colour by tone leaves black and white frames empty: no colour in them.
+            assert!(mode == Mode::ToneColors || result.image.pixels().all(|p| p[3] == 255));
             assert_eq!(result.analysis.unwrap().samples.len(), 2);
         }
         let mut analysis = SourceAnalysis::new(Mode::Luma, recipe).unwrap();

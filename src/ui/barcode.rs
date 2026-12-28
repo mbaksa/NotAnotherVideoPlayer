@@ -3,6 +3,7 @@ use super::player::PlayerView;
 use super::theme::Theme;
 use crate::engine::thumbnails::Thumbnail;
 use crate::engine::thumbnails::barcode_cache::{Analysis, Barcode, Sample, brightness};
+use crate::engine::thumbnails::tone::ToneBands;
 use crate::settings::TimelineVisualization as Mode;
 use gpui::{AnyElement, Bounds, canvas, div, fill, point, prelude::*, px, rgb, size};
 use image::{Rgba, RgbaImage};
@@ -29,6 +30,9 @@ pub(super) fn cache_key(
         Mode::DominantColors => (6, HEIGHT),
         Mode::VisualComplexity => (7, 1),
         Mode::FrameDifference => (8, 1),
+        Mode::ToneColors => (9, HEIGHT),
+        Mode::OrangeTeal => (10, 1),
+        Mode::ColorCast => (11, 1),
         _ => return None,
     };
     Some(crate::engine::thumbnails::barcode_cache::Key::new(samples, duration, id, WIDTH, height))
@@ -68,7 +72,7 @@ fn percentile(hist: &[u32; 256], n: u32, percent: u32) -> u8 {
 
 fn column(mode: Mode, image: &RgbaImage, previous: Option<&RgbaImage>) -> RgbaImage {
     let height = match mode {
-        Mode::BarcodeCompressed | Mode::LumaRange | Mode::DominantColors => HEIGHT,
+        Mode::BarcodeCompressed | Mode::LumaRange | Mode::DominantColors | Mode::ToneColors => HEIGHT,
         _ => 1,
     };
     let mut out = RgbaImage::new(1, height);
@@ -174,6 +178,23 @@ fn column(mode: Mode, image: &RgbaImage, previous: Option<&RgbaImage>) -> RgbaIm
                 (sum / (32 * 18 * 3)) as u8
             });
             out.put_pixel(0, 0, gray(value));
+        }
+        Mode::ToneColors | Mode::OrangeTeal | Mode::ColorCast => {
+            // Samples are BGRA.
+            let mut bands = ToneBands::default();
+            for p in image.pixels() {
+                bands.add([p[2], p[1], p[0]]);
+            }
+            let bgra = |[r, g, b]: [u8; 3]| Rgba([b, g, r, 255]);
+            match mode {
+                Mode::ToneColors => {
+                    for (y, row) in bands.rows(HEIGHT as usize).into_iter().enumerate() {
+                        out.put_pixel(0, y as u32, row.map_or(Rgba([0, 0, 0, 0]), bgra));
+                    }
+                }
+                Mode::OrangeTeal => out.put_pixel(0, 0, gray(bands.orange_teal())),
+                _ => out.put_pixel(0, 0, bgra(bands.cast())),
+            }
         }
         Mode::None | Mode::Filmstrip | Mode::Waveform | Mode::FilmstripWaveform | Mode::Bitrate => {}
     }
@@ -325,13 +346,38 @@ impl BarSpan {
     }
 }
 
+#[cfg(test)]
 /// The brightest sample of `columns`, if any is set.
 fn bar_sample(image: &RgbaImage, columns: std::ops::Range<usize>) -> Option<(u8, Rgba<u8>)> {
+    bar_sample_by(image, columns, luma)
+}
+
+/// The sample of `columns` with the highest `level`, if any is set.
+fn bar_sample_by(
+    image: &RgbaImage,
+    columns: std::ops::Range<usize>,
+    level: fn(&Rgba<u8>) -> u8,
+) -> Option<(u8, Rgba<u8>)> {
     columns
         .map(|column| *image.get_pixel(column as u32, 0))
         .filter(|pixel| pixel[3] != 0)
-        .map(|pixel| (luma(&pixel), pixel))
+        .map(|pixel| (level(&pixel), pixel))
         .max_by_key(|(level, _)| *level)
+}
+
+/// How far a colour is from grey.
+fn chroma(p: &Rgba<u8>) -> u8 {
+    p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])
+}
+
+/// Bars in the sample's colour, and how high (a colour cast: how far from
+/// grey; others: how bright).
+fn bar_style(mode: Mode) -> (bool, fn(&Rgba<u8>) -> u8) {
+    match mode {
+        Mode::ColorCast => (true, chroma),
+        Mode::BarcodeAverage => (true, luma),
+        _ => (false, luma),
+    }
 }
 
 fn paint_bars(
@@ -339,14 +385,16 @@ fn paint_bars(
     bounds: Bounds<gpui::Pixels>,
     image: &RgbaImage,
     span: usize,
-    keep_color: bool,
+    mode: Mode,
     theme: Theme,
 ) {
+    let (keep_color, level) = bar_style(mode);
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
     let columns = image.width() as usize;
     let per_column = width / columns as f32;
-    let samples: Vec<_> = bars_of(columns, span).map(|range| (range.clone(), bar_sample(image, range))).collect();
+    let samples: Vec<_> =
+        bars_of(columns, span).map(|range| (range.clone(), bar_sample_by(image, range, level))).collect();
     let peak = samples.iter().filter_map(|(_, s)| s.as_ref()).map(|(level, _)| *level).max().unwrap_or(0).max(1);
     for (range, sample) in samples {
         let Some((level, Rgba([blue, green, red, _]))) = sample else { continue };
@@ -380,7 +428,7 @@ fn paint_bars(
 pub(super) fn bar_graph(
     barcode: Arc<Barcode>,
     height: f32,
-    keep_color: bool,
+    mode: Mode,
     theme: Theme,
     grouping: &SharedBarSpan,
 ) -> AnyElement {
@@ -413,7 +461,7 @@ pub(super) fn bar_graph(
                             return;
                         }
                         let span = span.unwrap_or_else(|| span_for(columns, width, 5.0));
-                        paint_bars(window, bounds, &barcode.image, span, keep_color, theme);
+                        paint_bars(window, bounds, &barcode.image, span, mode, theme);
                     },
                 )
                 .size_full(),
@@ -426,7 +474,7 @@ pub(super) fn bar_graph(
                         |_, _, _| (),
                         move |bounds, _, window, _| {
                             if columns > 0 {
-                                paint_bars(window, bounds, &old.image, span, keep_color, theme);
+                                paint_bars(window, bounds, &old.image, span, mode, theme);
                             }
                             window.request_animation_frame();
                         },

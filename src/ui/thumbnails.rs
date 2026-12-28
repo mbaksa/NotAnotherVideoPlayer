@@ -1209,6 +1209,12 @@ impl TimelineThumbnails {
         let request = player.with_state(|st| Request::from_state(st, settings));
         let request_changed = self.request != request;
         changed |= request_changed;
+        if request_changed {
+            log::debug!(
+                "timeline visualization: samples asked for {:?}",
+                request.as_ref().map(|r| (&r.path, r.spec.count, r.spec.width, r.spec.height))
+            );
+        }
         let mut retired = if request_changed {
             // Selecting a video visualization can start a new thumbnail request
             // while the current audio waveform is already visible and valid.
@@ -1244,6 +1250,10 @@ impl TimelineThumbnails {
             })
         });
         if self.source_barcode.update(source_request) {
+            log::debug!(
+                "timeline visualization: source-resolution barcode {}",
+                if self.source_barcode.image.is_some() { "ready" } else { "looked for" }
+            );
             self.barcode_display.borrow_mut().invalidate();
             retired.extend(self.take_retired_barcode_images());
             changed = true;
@@ -1403,6 +1413,7 @@ impl TimelineThumbnails {
         if let Some((mode, _, receiver)) = &self.barcode_worker {
             match receiver.try_recv() {
                 Ok(image) => {
+                    log::debug!("timeline visualization: {mode:?} ready from the samples");
                     self.barcodes.push((*mode, Arc::new(image)));
                     self.barcode_worker = None;
                     self.maintenance_pending = true;
@@ -1734,6 +1745,12 @@ impl TimelineThumbnails {
         let previous =
             displayed.get().map_or(TimelineVisualization::None, |old| old.available(video_ready(old), audio));
         let visible = display_during_transition(available, previous, video_pending || audio_pending);
+        if displayed.get() != (visible != TimelineVisualization::None).then_some(visible) {
+            log::debug!(
+                "timeline visualization: showing {visible:?}, was {:?} (data ready {video}, coming {video_pending})",
+                displayed.get()
+            );
+        }
         displayed.set((visible != TimelineVisualization::None).then_some(visible));
         self.pending[usize::from(fullscreen)]
             .set(visible == TimelineVisualization::None && (video_pending || audio_pending));
@@ -1800,13 +1817,7 @@ impl TimelineThumbnails {
                     && mode.is_single_row_barcode()
                     && let Some(barcode) = barcode.as_ref().filter(|barcode| barcode.image.height() == 1)
                 {
-                    return super::barcode::bar_graph(
-                        barcode.clone(),
-                        height,
-                        mode == TimelineVisualization::BarcodeAverage,
-                        theme,
-                        &self.bar_span,
-                    );
+                    return super::barcode::bar_graph(barcode.clone(), height, mode, theme, &self.bar_span);
                 }
                 let display = self.barcode_display.clone();
                 canvas(
