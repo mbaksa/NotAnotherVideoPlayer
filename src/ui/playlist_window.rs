@@ -33,6 +33,9 @@ pub struct Windows {
     /// When it opened: its size is kept only once it has settled (see
     /// `SETTLED`).
     opened_at: Option<std::time::Instant>,
+    /// It is being closed (by NAVP, or NAVP is quitting): its size is no
+    /// longer its own (the compositor may squash it on the way out).
+    pub closing: bool,
     /// Where the last click or key went.
     pub input: Option<AnyWindowHandle>,
     menu: Option<AnyWindowHandle>,
@@ -41,7 +44,16 @@ pub struct Windows {
 
 impl Windows {
     pub fn new(main: AnyWindowHandle) -> Self {
-        Self { main, playlist: None, opening: false, opened_at: None, input: None, menu: None, dialog: None }
+        Self {
+            main,
+            playlist: None,
+            opening: false,
+            opened_at: None,
+            closing: false,
+            input: None,
+            menu: None,
+            dialog: None,
+        }
     }
 
     fn playlist_handle(&self) -> Option<AnyWindowHandle> {
@@ -203,6 +215,7 @@ impl PlayerView {
                     Ok(handle) => {
                         v.windows.playlist = Some(handle);
                         v.windows.opened_at = Some(std::time::Instant::now());
+                        v.windows.closing = false;
                     }
                     Err(e) => {
                         log::warn!("could not open the playlist's window: {e:#}");
@@ -217,7 +230,7 @@ impl PlayerView {
     /// Whether the playlist's window has been open long enough for its size to
     /// be its own (see `SETTLED`).
     fn playlist_window_settled(&self) -> bool {
-        self.windows.opened_at.is_some_and(|at| at.elapsed() >= SETTLED)
+        !self.windows.closing && self.windows.opened_at.is_some_and(|at| at.elapsed() >= SETTLED)
     }
 
     /// Keeps the playlist window's size for next time (saved with the
@@ -234,6 +247,7 @@ impl PlayerView {
     /// it is busy handling the click, and can't be closed now.
     pub(super) fn close_playlist_window(&mut self, cx: &mut App) {
         let Some(handle) = self.windows.playlist.take() else { return };
+        self.windows.closing = true;
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         });

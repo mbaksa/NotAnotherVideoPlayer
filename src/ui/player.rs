@@ -7308,6 +7308,8 @@ impl PlayerView {
     }
 
     pub fn close_state(&mut self) {
+        // NAVP is closing: the playlist's window keeps the size it had.
+        self.windows.closing = true;
         self.display_idle.release();
         self.save_generation_checkpoint();
         self.save_state();
