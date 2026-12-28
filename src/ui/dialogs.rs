@@ -5941,10 +5941,18 @@ impl PlayerView {
                                 )),
                             )
                             .child(
-                                div().flex().items_center().gap_2().child("Multicam").child(self.toggle(
-                                    "tg-full-multicam",
+                                div().flex().items_center().gap_2().child("Multicam").child(self.choice(
+                                    "full-multicam",
+                                    {
+                                        use crate::settings::MulticamFullResolution as M;
+                                        vec![
+                                            ("Off".into(), M::Off),
+                                            ("Adaptive (the camera shown large)".into(), M::Adaptive),
+                                            ("On (every camera)".into(), M::On),
+                                        ]
+                                    },
                                     s.full_resolution_multicam,
-                                    |t, _| t.settings.full_resolution_multicam = !t.settings.full_resolution_multicam,
+                                    |t, v, _| t.settings.full_resolution_multicam = v,
                                     cx,
                                 )),
                             )

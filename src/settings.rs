@@ -268,6 +268,34 @@ impl TimelineVisualization {
     }
 }
 
+/// Whether a sequence grid's cameras are prepared at full resolution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MulticamFullResolution {
+    /// Every camera at its cell's size.
+    Off,
+    /// Only the camera that may be shown large (the chosen one, and the
+    /// one under the pointer) at full resolution; the rest at their cells'.
+    #[default]
+    Adaptive,
+    /// Every camera at full resolution.
+    On,
+}
+
+/// Reads the multicam choice, also as the switch it was (true = On).
+fn multicam_full_resolution<'de, D: serde::Deserializer<'de>>(d: D) -> Result<MulticamFullResolution, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Switch(bool),
+        Mode(MulticamFullResolution),
+    }
+    Ok(match Either::deserialize(d)? {
+        Either::Switch(true) => MulticamFullResolution::On,
+        Either::Switch(false) => MulticamFullResolution::Off,
+        Either::Mode(mode) => mode,
+    })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TimelineBitrateStyle {
     #[default]
@@ -889,11 +917,11 @@ pub struct Settings {
     /// fitted to it only as they are shown: sharp at once when the window is
     /// maximized or made fullscreen, for a little more work.
     pub full_resolution_single: bool,
-    /// The same for every camera of a sequence's grid (not its cell's size):
-    /// one made large or fullscreen is sharp at once, at the cost of
-    /// preparing every camera large (off for slower graphics cards).
-    #[serde(alias = "sequence_full_size", alias = "decode_full_size")]
-    pub full_resolution_multicam: bool,
+    /// The same for a sequence grid's cameras (not their cells' size): one
+    /// made large or fullscreen is sharp at once. Adaptive prepares only the
+    /// one that may be made large so; On every camera (much more work).
+    #[serde(alias = "sequence_full_size", alias = "decode_full_size", deserialize_with = "multicam_full_resolution")]
+    pub full_resolution_multicam: MulticamFullResolution,
     /// Which stream of a surveillance camera plays, where it has two.
     pub stream_quality: StreamQuality,
     /// The audience track's fades, and the shortest applause on it (seconds).
@@ -1148,7 +1176,7 @@ impl Default for Settings {
             surveillance_as_sequence: true,
             sequence_wait_on_jump: false,
             full_resolution_single: true,
-            full_resolution_multicam: false,
+            full_resolution_multicam: MulticamFullResolution::Adaptive,
             stream_quality: StreamQuality::High,
             applause_fade: 1.5,
             color_transform: Default::default(),
@@ -1965,10 +1993,14 @@ mod tests {
     fn full_resolution_keeps_the_earlier_choice_for_multicam() {
         for old in ["sequence_full_size", "decode_full_size"] {
             let s = Settings::from_value(serde_json::json!({ old: true })).unwrap();
-            assert!(s.full_resolution_multicam && s.full_resolution_single);
+            assert!(s.full_resolution_multicam == MulticamFullResolution::On && s.full_resolution_single);
         }
+        let s = Settings::from_value(serde_json::json!({ "full_resolution_multicam": false })).unwrap();
+        assert_eq!(s.full_resolution_multicam, MulticamFullResolution::Off);
+        let s = Settings::from_value(serde_json::json!({ "full_resolution_multicam": "On" })).unwrap();
+        assert_eq!(s.full_resolution_multicam, MulticamFullResolution::On);
         let s = Settings::default();
-        assert!(s.full_resolution_single && !s.full_resolution_multicam);
+        assert!(s.full_resolution_single && s.full_resolution_multicam == MulticamFullResolution::Adaptive);
     }
 
     #[test]

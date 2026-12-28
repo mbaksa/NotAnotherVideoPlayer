@@ -755,13 +755,26 @@ impl PlayerView {
             .flatten()
             .map(|(camera, name, records, waiting, lut, _)| (*camera, name.clone(), *records, *waiting, lut.clone()))
             .collect();
+        let grid_ids: Vec<usize> = grid_cells.iter().flatten().map(|(camera, ..)| *camera).collect();
         let grid_setters: Vec<super::sequence_view::SizeSetter> =
             grid_cells.into_iter().flatten().map(|(_, _, _, _, _, setter)| setter).collect();
         let chosen = self.sequence.as_ref().map(|s| s.active);
         let heard = self.sequence_heard_camera();
         let grid_focus = self.sequence_grid_focus();
-        let (full_single, full_multicam) =
-            (self.settings.full_resolution_single, self.settings.full_resolution_multicam);
+        let full_single = self.settings.full_resolution_single;
+        // Adaptive: only the cameras that may be shown large (the chosen one,
+        // the one the pointer is on) are prepared at full resolution.
+        let full_cameras: Vec<usize> = {
+            use crate::settings::MulticamFullResolution as M;
+            match self.settings.full_resolution_multicam {
+                M::Off => Vec::new(),
+                M::On => grid_ids.clone(),
+                M::Adaptive => {
+                    chosen.into_iter().chain(self.sequence_camera_under(window.mouse_position(), fullscreen)).collect()
+                }
+            }
+        };
+        let full_multicam = !full_cameras.is_empty();
         let grid_inset = self.sequence_grid_inset(fullscreen);
 
         // Subtitles at the current position.
@@ -835,7 +848,8 @@ impl PlayerView {
                     for (i, setter) in grid_setters.iter().enumerate() {
                         let cell = device(super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i).size);
                         if cell.0 > 16 && cell.1 > 16 {
-                            setter(cell, room);
+                            let large = grid_ids.get(i).is_some_and(|camera| full_cameras.contains(camera));
+                            setter(cell, if large { room } else { (0, 0) });
                         }
                     }
                     return b;
@@ -887,6 +901,9 @@ impl PlayerView {
                 this.note_activity(cx);
                 this.playlist_previews.pointer = Some(ev.position);
                 this.update_playlist_autohide(window, cx);
+                if this.sequence_pointer_moved(ev.position, window.is_fullscreen()) {
+                    cx.notify();
+                }
                 if this.settings.drag_video_to_move_window
                     && let Some(start) = this.window_move_origin
                 {

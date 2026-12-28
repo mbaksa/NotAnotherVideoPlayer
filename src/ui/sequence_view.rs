@@ -452,6 +452,9 @@ pub(super) struct SequencePlayback {
     thumbs: Thumbs,
     /// The files' sound envelopes, for the audio lanes.
     waves: Waves,
+    /// The grid camera the pointer was last on (Adaptive full resolution
+    /// prepares it large).
+    pointer_camera: Option<usize>,
     /// Files whose filmstrips were asked to be made (once each).
     asked_made: std::collections::HashMap<PathBuf, Instant>,
     /// Every camera at once.
@@ -530,6 +533,7 @@ impl SequencePlayback {
             thumbs: Thumbs::default(),
             waves: Waves::default(),
             asked_made: Default::default(),
+            pointer_camera: None,
             grid: false,
             focus: false,
             tiles: Vec::new(),
@@ -1742,6 +1746,17 @@ impl PlayerView {
             .into_iter()
             .find(|&i| super::picture::grid_cell(area, cameras.len(), focus, inset, i).contains(&at))
             .map(|i| cameras[i])
+    }
+
+    /// Notes the grid camera under the pointer; true when it changed while
+    /// Adaptive full resolution prepares that one large (sizes to redo).
+    pub(super) fn sequence_pointer_moved(&mut self, at: gpui::Point<Pixels>, fullscreen: bool) -> bool {
+        if self.settings.full_resolution_multicam != crate::settings::MulticamFullResolution::Adaptive {
+            return false;
+        }
+        let under = self.sequence_camera_under(at, fullscreen);
+        let Some(seq) = self.sequence.as_mut() else { return false };
+        std::mem::replace(&mut seq.pointer_camera, under) != under
     }
 
     /// The key for one camera large: the camera under the pointer, or the
