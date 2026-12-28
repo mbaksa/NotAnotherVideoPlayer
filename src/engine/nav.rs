@@ -1279,6 +1279,7 @@ fn flush_all(ctx: &SessionCtx) {
     ctx.sq.flush();
     ctx.abuf.flush(ctx.aq.serial());
     *ctx.seek_target.lock() = None;
+    ctx.frames.kick();
 }
 
 fn stop_component(ctx: &SessionCtx, kind: TrackKind, c: Component) {
@@ -1539,8 +1540,7 @@ fn play_segment(
             if info.seekable && nav.seek(target) {
                 reset_inner(&seg.inner, true);
                 flush_all(ctx);
-                let serial = ctx.vq.serial().max(ctx.aq.serial());
-                *ctx.seek_target.lock() = if req.precise { Some((target, serial)) } else { None };
+                ctx.set_seek_target(req.precise.then_some(target));
                 ctx.vclk.set(target, ctx.vq.serial());
                 ctx.eof.store(false, Ordering::Release);
                 queued_to = [f64::NAN; 2];

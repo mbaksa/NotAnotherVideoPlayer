@@ -183,7 +183,7 @@ pub fn prefill(ctx: Arc<SessionCtx>, key: PathBuf, seq: crate::image_sequence::I
 fn decode_picture(path: &Path) -> Option<Frame> {
     unsafe {
         let mut ic: *mut ff::AVFormatContext = ptr::null_mut();
-        let url = av::cstr(&format!("file:{}", path.to_string_lossy()));
+        let url = super::demux::file_url(path);
         if ff::avformat_open_input(&mut ic, url.as_ptr(), ptr::null(), ptr::null_mut()) < 0 {
             return None;
         }

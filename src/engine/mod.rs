@@ -188,6 +188,18 @@ pub(super) struct BackstepTarget {
     pub generation: u64,
 }
 
+/// Where an exact seek goes (stream time), and the serial it gave each queue.
+/// They differ once a track was switched, which flushes only that one's queue.
+/// (From MavPlayer: with one serial for both, the higher, the other queue's
+/// frames were never dropped, and the seek after an audio track switch landed
+/// before its target.)
+#[derive(Clone, Copy, Debug)]
+pub struct SeekTarget {
+    pub pts: f64,
+    pub video: i32,
+    pub audio: i32,
+}
+
 /// Everything shared by the threads of one opened file.
 pub struct SessionCtx {
     pub id: u64,
@@ -223,8 +235,8 @@ pub struct SessionCtx {
     pub(super) seek_generation: AtomicU64,
     pub demux_cv: Condvar,
     pub demux_lock: Mutex<()>,
-    /// Exact-seek target: decoders drop frames before it (pts, serial).
-    pub seek_target: Mutex<Option<(f64, i32)>>,
+    /// Exact-seek target: decoders drop frames before it.
+    pub seek_target: Mutex<Option<SeekTarget>>,
     /// `LoadOptions::end_at`, or NaN.
     pub end_at: AtomicF64,
     /// The file's camera metadata (log curve, gamut), once the demuxer has read it.
@@ -282,6 +294,11 @@ pub struct SessionCtx {
 }
 
 impl SessionCtx {
+    /// Sets the target of the exact seek that just flushed the queues.
+    pub fn set_seek_target(&self, pts: Option<f64>) {
+        *self.seek_target.lock() = pts.map(|pts| SeekTarget { pts, video: self.vq.serial(), audio: self.aq.serial() });
+    }
+
     /// Lets go of what an ended session holds (its demuxer has exited and
     /// stopped the decoders). Something may keep the context itself alive
     /// past that, such as an audio device open that never returns: it
@@ -341,6 +358,17 @@ impl SessionCtx {
     /// Makes this preloaded session the one playing: publishes the state and
     /// events it collected and tells the UI it advanced. Returns false if it
     /// already took over or was shut down.
+    /// Ends a preloaded session unless it already took over. Returns whether
+    /// it was still waiting; if so it never will. (From MavPlayer.)
+    fn cancel_standby(&self) -> bool {
+        let sb = self.standby.lock();
+        let waiting = sb.is_some();
+        if waiting {
+            self.abort.store(true, Ordering::Release);
+        }
+        waiting
+    }
+
     pub fn promote(&self) -> bool {
         let mut sb = self.standby.lock();
         if !self.alive() {
@@ -376,6 +404,13 @@ impl SessionCtx {
     pub fn wake_demuxer(&self) {
         let _g = self.demux_lock.lock();
         self.demux_cv.notify_all();
+    }
+
+    /// Wakes every thread that waits because playback is paused or its queue
+    /// is full: something it goes by changed. (From MavPlayer.)
+    pub fn wake_threads(&self) {
+        self.frames.kick();
+        self.wake_demuxer();
     }
 
     /// Cover art is decoded and filtered once, for the window size and
@@ -517,7 +552,13 @@ impl SessionCtx {
             return false;
         }
         let base = if self.seeking.load(Ordering::Acquire) { self.seek_display.get() } else { self.position() };
-        let target = if req.relative { (base + req.target).max(0.0) } else { req.target.max(0.0) };
+        let mut target = if req.relative { (base + req.target).max(0.0) } else { req.target.max(0.0) };
+        // Jumps past the end would add up otherwise, and the first one back
+        // wouldn't leave it. (From MavPlayer.)
+        let duration = self.duration.get();
+        if duration > 0.0 {
+            target = target.min(duration);
+        }
         self.seek_display.set(target);
         self.seek_requested_at.set(sync::now());
         // Preserve both the direction and the starting position when
@@ -781,9 +822,13 @@ impl Player {
         if same {
             return;
         }
-        slot.want = next;
-        if let Some(s) = slot.session.take() {
+        // It may take over at any moment, even after `adopt` looked. Then it
+        // is what plays now: leave it for the next `adopt`.
+        if let Some(s) = slot.session.take_if(|s| s.ctx.cancel_standby()) {
             s.shutdown();
+        }
+        if slot.session.is_none() {
+            slot.want = next;
         }
     }
 
@@ -896,6 +941,9 @@ impl Player {
             ctx.vclk.set_paused(paused);
             if was && !paused {
                 ctx.running_since.set(sync::now());
+            }
+            if was != paused {
+                ctx.wake_threads();
             }
             if was && !paused && ctx.stepped.swap(false, Ordering::AcqRel) {
                 // Frame stepping desynchronised audio; realign precisely.
@@ -1014,6 +1062,7 @@ impl Player {
             });
             s.ctx.stepped.store(true, Ordering::Release);
         }
+        s.ctx.wake_threads();
     }
 
     pub fn volume(&self) -> f64 {
@@ -1070,6 +1119,9 @@ impl Player {
                 s.ctx.stepped.store(true, Ordering::Release);
             }
             self.controls.reverse.set(rate);
+            if let Some(s) = &self.session {
+                s.ctx.wake_threads();
+            }
             return;
         }
         if self.controls.reverse.get() == 0.0 {

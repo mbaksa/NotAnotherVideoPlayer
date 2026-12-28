@@ -839,6 +839,8 @@ fn cuda_algo(q: ScaleQuality) -> &'static str {
 /// the smaller size.
 fn tag_matrix(frame: &mut Frame) {
     use ff::AVColorSpace::*;
+    // HDR (PQ, HLG) is BT.2020 whatever its size.
+    super::video::tag_hdr(frame);
     let r = frame.raw();
     if r.colorspace == AVCOL_SPC_UNSPECIFIED || r.colorspace == AVCOL_SPC_RESERVED {
         let cs = if r.height > 576 { AVCOL_SPC_BT709 } else { AVCOL_SPC_SMPTE170M };

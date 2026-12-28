@@ -78,6 +78,22 @@ fn is_hdr(f: &Frame) -> bool {
         || trc == ff::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67 as c_int
 }
 
+/// Gives an HDR picture without a colour matrix or primaries the ones HDR
+/// video uses. Tone mapping (zscale) refuses untagged pictures, and guessing
+/// by size as for other video would take BT.709. (From MavPlayer.)
+pub(super) fn tag_hdr(f: &mut Frame) {
+    if !is_hdr(f) {
+        return;
+    }
+    let raw = unsafe { &mut *f.0 };
+    if raw.colorspace == ff::AVColorSpace::AVCOL_SPC_UNSPECIFIED {
+        raw.colorspace = ff::AVColorSpace::AVCOL_SPC_BT2020_NCL;
+    }
+    if raw.color_primaries == ff::AVColorPrimaries::AVCOL_PRI_UNSPECIFIED {
+        raw.color_primaries = ff::AVColorPrimaries::AVCOL_PRI_BT2020;
+    }
+}
+
 /// A video filter chain: the libavfilter description ("" = none needed) and
 /// the GPU upscaling at its end, if any.
 #[derive(PartialEq, Clone)]
@@ -356,6 +372,12 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
     let mut pending_target = (target, Instant::now());
     // GPU upscaling that failed to start; not retried until settings change.
     let mut broken_upscale: Option<upscale::ShaderSetKey> = None;
+    // Filters that failed on this video, not tried again until the settings
+    // (or the video's format) ask for something else; it plays without them.
+    // (From MavPlayer: a graph that failed was built again for every picture.)
+    let mut broken_chain: Option<Chain> = None;
+    // Whether the current graph has given a picture yet.
+    let mut graph_works = false;
     // The colour transform failed on the GPU: lut3d from then on.
     let mut broken_gpu_lut = false;
     // Hardware frames come out of the decoder still on the GPU, to be
@@ -424,6 +446,11 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                 // of a while after the end (`Decoder::park`).
                 to_gpu.up = GpuUpload::new();
                 ctx.video_finished.store(dec.finished, Ordering::Release);
+                // A seek past the last picture (the sound goes on longer):
+                // none will come to end it. (From MavPlayer.)
+                if ctx.vq.serial() == dec.finished && ctx.frames.len() == 0 && ctx.seek_req.lock().is_none() {
+                    ctx.seeking.store(false, Ordering::Release);
+                }
                 ctx.wake_demuxer();
                 continue;
             }
@@ -467,15 +494,16 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         // Exact seek: skip frames before the target (not cover art, which is
         // the picture for the whole file).
         if !info.attached_pic
-            && let Some((target, s)) = *ctx.seek_target.lock()
-            && s == serial
+            && let Some(t) = *ctx.seek_target.lock()
+            && t.video == serial
             && !ctx.backstep_target.lock().is_some_and(|step| step.serial == serial)
             && pts.is_finite()
-            && pts + frame_dur.max(0.001) * 0.5 < target
+            && pts + frame_dur.max(0.001) * 0.5 < t.pts
         {
             frame.unref();
             continue;
         }
+        tag_hdr(&mut frame);
         // Past the end set for it (a subclip's Out, exclusive).
         if !info.attached_pic
             && let Some(end) = ctx.end_time()
@@ -633,7 +661,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             }
         }
 
-        if chain.desc.is_empty() {
+        if chain.desc.is_empty() || broken_chain.as_ref() == Some(&chain) {
             graph = None;
             let sar = frame_sar(&frame, &info);
             let dur = frame_duration(&frame, tb, frame_dur);
@@ -654,6 +682,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         };
         if graph.as_ref().map(|(k, _)| k != &key).unwrap_or(true) {
             let t0 = Instant::now();
+            graph_works = false;
             graph = match make_graph(&frame, &info, &key.chain) {
                 Ok(g) => {
                     if key.chain.upscale.is_some() {
@@ -679,6 +708,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                 Err(e) => {
                     log::warn!("video filters disabled: {e}");
                     ctx.emit(PlayerEvent::Warning(format!("Video filter error: {e}")));
+                    broken_chain = Some(key.chain.clone());
                     None
                 }
             };
@@ -698,6 +728,13 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         }
         if let Err(e) = g.push(&mut frame) {
             log::debug!("{e}");
+            // Some filters only find out what they can't do from the first
+            // picture: without this none would ever be shown.
+            if !graph_works && k.chain.upscale.is_none() && !k.chain.gpu_lut {
+                log::warn!("video filters disabled: {e}");
+                ctx.emit(PlayerEvent::Warning(format!("Video filter error: {e}")));
+                broken_chain = Some(k.chain.clone());
+            }
             graph = None;
             frame.unref();
             continue;
@@ -705,6 +742,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         frame.unref();
         let otb = g.out_time_base();
         while g.pull(&mut filtered) {
+            graph_works = true;
             let p = av::ts_to_secs(filtered.raw().pts, otb);
             let sar = frame_sar(&filtered, &info);
             let dur = frame_duration(&filtered, otb, frame_dur);

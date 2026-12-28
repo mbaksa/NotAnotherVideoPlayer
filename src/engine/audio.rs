@@ -913,10 +913,10 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, tb: ff::AVRational, o
         let dur = n as f64 / rate as f64;
         next_pts = if pts.is_finite() { pts + dur } else { f64::NAN };
 
-        if let Some((target, s)) = *ctx.seek_target.lock()
-            && s == serial
+        if let Some(t) = *ctx.seek_target.lock()
+            && t.audio == serial
             && pts.is_finite()
-            && pts + dur < target
+            && pts + dur < t.pts
         {
             frame.unref();
             continue;

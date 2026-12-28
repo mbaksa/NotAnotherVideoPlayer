@@ -6,6 +6,7 @@ use super::decoder::{Decoder, open_codec};
 use super::packet_analysis::{KeyframeSeekHints, cache::KeyframeHintSource};
 use super::types::*;
 use super::{LoadOptions, SessionCtx, audio, present, subs, video};
+use std::ffi::CString;
 use std::os::raw::{c_int, c_void};
 use std::ptr;
 use std::sync::Arc;
@@ -102,7 +103,7 @@ fn open_input_impl(
                     opts.set("reconnect_delay_max", "5");
                 }
                 opts.set("rw_timeout", "20000000");
-                u.clone()
+                av::cstr(u)
             }
             MediaSource::Dvd { path, title, angle } => {
                 let name = av::cstr("dvdvideo");
@@ -119,18 +120,18 @@ fn open_input_impl(
                 if cfg.dvd_region > 0 {
                     opts.set("region", &cfg.dvd_region.to_string());
                 }
-                path.clone()
+                av::cstr(path)
             }
             MediaSource::Cd { .. } => {
                 // Raw CD audio: 44.1 kHz 16-bit stereo, little-endian.
                 fmt = ff::av_find_input_format(av::cstr("s16le").as_ptr());
                 opts.set("sample_rate", "44100");
                 opts.set("ch_layout", "stereo");
-                String::new()
+                CString::default()
             }
         };
         opts.set("scan_all_pmts", "1");
-        let curl = av::cstr(&url);
+        let curl = url;
         // Custom I/O belongs to us until the context is opened.
         let io = (*ic).opaque;
         let r = ff::avformat_open_input(&mut ic, curl.as_ptr(), fmt, &mut opts.0);
@@ -214,11 +215,24 @@ unsafe fn set_cd_metadata(ic: *mut ff::AVFormatContext, toc: &super::cdda::CdToc
     set("track", &format!("{n}/{}", toc.tracks.len()));
 }
 
+/// How long reads may keep failing (other than "try again") before the
+/// input counts as ended.
+const READ_ERROR_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// A local path as an FFmpeg URL. The explicit `file:` protocol keeps names
 /// such as `concat:a|b`, `subfile:…` or `pipe:0` (from a playlist or the
 /// command line) from being interpreted as other FFmpeg protocols.
-fn file_url(p: &std::path::Path) -> String {
-    format!("file:{}", p.to_string_lossy())
+///
+/// On Unix the name's own bytes: one that isn't UTF-8 (files from old
+/// Latin-1 systems) isn't found under a lossy version of it. (From MavPlayer.)
+pub(super) fn file_url(p: &std::path::Path) -> CString {
+    let mut url = b"file:".to_vec();
+    #[cfg(unix)]
+    url.extend_from_slice(std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()));
+    #[cfg(not(unix))]
+    url.extend_from_slice(p.to_string_lossy().as_bytes());
+    url.retain(|&b| b != 0);
+    CString::new(url).unwrap_or_default()
 }
 
 fn friendly_open_error(code: c_int, source: &MediaSource) -> String {
@@ -451,8 +465,14 @@ pub(super) fn start_component(
                         log::warn!("audio output failed: {e:#}");
                         c.emit(PlayerEvent::Warning(format!("No audio output: {e}")));
                         drop(pending);
-                        // Keep the demuxer from stalling on a full audio queue.
-                        while c.aq.get(&s).is_some() {}
+                        // Keep the demuxer from stalling on a full audio queue,
+                        // and tell it when the track ends. (From MavPlayer.)
+                        while let Some(p) = c.aq.get(&s) {
+                            if p.pkt.is_empty() {
+                                c.audio_finished.store(p.serial, Ordering::Release);
+                                c.wake_demuxer();
+                            }
+                        }
                     }
                 }
             }));
@@ -624,7 +644,7 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
     let mut pkt = Packet::new();
     let mut was_paused = false;
     let mut eof_reported = false;
-    let mut last_read_error_logged = false;
+    let mut read_failing: Option<std::time::Instant> = None;
     // An image sequence's last picture held: (pictures, frames held). Its
     // packets' timestamps are picture numbers from 0, so at the end the
     // last packet is sent again with the next numbers.
@@ -655,6 +675,10 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
         let switches: Vec<_> = std::mem::take(&mut *ctx.switch_req.lock());
         if !switches.is_empty() {
             let pos = ctx.position();
+            // Seek to where playback is, so a new track starts there rather
+            // than where reading has got to; a track only turned off needs
+            // none, which would only interrupt. (From MavPlayer.)
+            let mut started = false;
             // Subtitles alone change without a seek (which would stall the
             // picture and the sound while they refill): the cues already on
             // screen are read from a second handle on the file.
@@ -704,7 +728,10 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
                 }
                 if let Some(i) = target {
                     match start_component(&ctx, &ic, kind, i, &cfg) {
-                        Ok(c) => *slot = Some(c),
+                        Ok(c) => {
+                            *slot = Some(c);
+                            started = true;
+                        }
                         Err(e) => ctx.emit(PlayerEvent::Warning(format!("Could not switch track: {e}"))),
                     }
                 }
@@ -723,7 +750,7 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
                 for packet in packets {
                     ctx.sq.put(packet);
                 }
-            } else if info.seekable {
+            } else if started && info.seekable {
                 ctx.request_seek(super::SeekRequest {
                     target: pos,
                     relative: false,
@@ -844,6 +871,10 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
                     ctx.show_one.store(false, Ordering::Release);
                 }
                 ctx.seeking.store(false, Ordering::Release);
+                if eof_reported {
+                    // `Player::seek` took it for playing again. (From MavPlayer.)
+                    ctx.update_state(|st| st.status = Status::Ended);
+                }
             } else {
                 ctx.vq.flush();
                 ctx.aq.flush();
@@ -853,8 +884,9 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
                     ctx.sq.put(packet);
                 }
                 ctx.abuf.flush(ctx.aq.serial());
-                let serial = ctx.vq.serial().max(ctx.aq.serial());
-                *ctx.seek_target.lock() = if req.precise { Some((start + target, serial)) } else { None };
+                ctx.set_seek_target(req.precise.then_some(start + target));
+                // A decoder waiting for room, and a paused presenter, look again.
+                ctx.frames.kick();
                 *ctx.backstep_target.lock() = req.backstep.map(|step| super::BackstepTarget {
                     serial: ctx.vq.serial(),
                     boundary: step.boundary,
@@ -938,7 +970,20 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
             // poll 100 times a second. (A seek asked for just before the lock
             // was taken would not wake it, hence the check.)
             let ended = eof_reported && ctx.seek_req.lock().is_none() && ctx.switch_req.lock().is_empty();
-            ctx.demux_cv.wait_for(&mut g, Duration::from_millis(if ended { 100 } else { 10 }));
+            // With enough queued there is at least a second to spare, and
+            // nothing at all to do while paused (pausing, seeking and track
+            // switches wake it). From MavPlayer.
+            let wait = if ended || (full && ctx.paused()) {
+                100
+            } else if full && !ctx.eof.load(Ordering::Acquire) {
+                40
+            } else {
+                10
+            };
+            let asked = ctx.seek_req.lock().is_some() || !ctx.switch_req.lock().is_empty();
+            if !asked && ctx.alive() {
+                ctx.demux_cv.wait_for(&mut g, Duration::from_millis(wait));
+            }
             continue;
         }
 
@@ -966,27 +1011,31 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
                 ctx.vq.put(again);
                 continue;
             }
-            if at_eof || r == ff::AVERROR_EXIT {
-                if !ctx.eof.swap(true, Ordering::AcqRel) {
-                    if video_c.is_some() {
-                        ctx.vq.put_drain();
-                    }
-                    if audio_c.is_some() {
-                        ctx.aq.put_drain();
-                    }
-                    if sub_c.is_some() {
-                        ctx.sq.put_drain();
-                    }
+            let since = *read_failing.get_or_insert_with(|| {
+                if !at_eof {
+                    log::warn!("read error: {}", av::err_str(r));
                 }
-            } else if !last_read_error_logged {
-                log::warn!("read error: {}", av::err_str(r));
-                last_read_error_logged = true;
+                std::time::Instant::now()
+            });
+            // Demuxers with their own connections (RTSP) have no I/O context
+            // to tell a lost one by: don't wait for it forever. (From MavPlayer.)
+            let gave_up = r != av::EAGAIN && since.elapsed() > READ_ERROR_TIMEOUT;
+            if (at_eof || gave_up || r == ff::AVERROR_EXIT) && !ctx.eof.swap(true, Ordering::AcqRel) {
+                if video_c.is_some() {
+                    ctx.vq.put_drain();
+                }
+                if audio_c.is_some() {
+                    ctx.aq.put_drain();
+                }
+                if sub_c.is_some() {
+                    ctx.sq.put_drain();
+                }
             }
             let mut g = ctx.demux_lock.lock();
             ctx.demux_cv.wait_for(&mut g, Duration::from_millis(10));
             continue;
         }
-        last_read_error_logged = false;
+        read_failing = None;
         let si = pkt.stream_index() as usize;
         // Past the end set for it (with a second for reordered pictures and
         // interleaving): the end of the input, as far as playback goes.

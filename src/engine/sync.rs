@@ -177,7 +177,9 @@ impl FrameQueue {
             if self.abort.load(Ordering::Acquire) || stale(f.serial) {
                 return false;
             }
-            self.cv.wait_for(&mut g, Duration::from_millis(20));
+            // `kick` ends the wait after a seek; the timeout is for what
+            // nothing announces.
+            self.cv.wait_for(&mut g, Duration::from_millis(50));
         }
         if self.abort.load(Ordering::Acquire) {
             return false;
@@ -223,6 +225,22 @@ impl FrameQueue {
 
     pub fn abort(&self) {
         self.abort.store(true, Ordering::Release);
+        let _g = self.inner.lock();
+        self.cv.notify_all();
+    }
+
+    /// Waits up to `timeout` for anything to happen to the queue, or `kick`,
+    /// unless `ready` already holds. (From MavPlayer.)
+    pub fn idle(&self, timeout: Duration, ready: impl Fn() -> bool) {
+        let mut g = self.inner.lock();
+        if !ready() && !self.abort.load(Ordering::Acquire) {
+            self.cv.wait_for(&mut g, timeout);
+        }
+    }
+
+    /// Wakes whoever waits on the queue, to look at everything again.
+    pub fn kick(&self) {
+        // Holding the lock, so nobody is between looking and waiting.
         let _g = self.inner.lock();
         self.cv.notify_all();
     }

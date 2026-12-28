@@ -860,7 +860,10 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
                     ctx.redo_cover();
                 }
             }
-            ctx.frames.wait(Duration::from_millis(10));
+            // A new picture ends the wait, stepping and seeking kick it; the
+            // rest can take a moment. (Music with cover art spends the whole
+            // track here.) From MavPlayer.
+            ctx.frames.wait(Duration::from_millis(50));
             continue;
         };
         // Preloaded next item: have the first picture ready for the switch.
@@ -931,7 +934,20 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
             }
             // Keep the next picture converted so un-pausing is instant.
             ensure_prepared(&ctx, &mut conv, &mut prepared, serial, &mut stats);
-            std::thread::sleep(Duration::from_millis(10));
+            if paused {
+                // Unpausing, stepping, backward play and seeking all kick the
+                // queue; a resize is looked at within the wait. (From MavPlayer.)
+                ctx.frames.idle(Duration::from_millis(50), || {
+                    !ctx.paused()
+                        || ctx.step.load(Ordering::Acquire)
+                        || ctx.show_one.load(Ordering::Acquire)
+                        || ctx.vq.serial() != serial
+                        || ctx.controls.reverse.get() > 0.0
+                        || ctx.seek_req.lock().is_some()
+                });
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             frame_timer = now();
             continue;
         }
