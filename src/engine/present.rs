@@ -729,6 +729,8 @@ struct Stats {
     dropped: u32,
     converted: u32,
     convert_time: Duration,
+    /// The last picture converted: from what size, to what size.
+    from: (i32, i32),
     size: (u32, u32),
 }
 
@@ -740,6 +742,7 @@ impl Stats {
             dropped: 0,
             converted: 0,
             convert_time: Duration::ZERO,
+            from: (0, 0),
             size: (0, 0),
         }
     }
@@ -750,10 +753,12 @@ impl Stats {
         }
         if self.shown + self.dropped + self.converted > 0 || !ctx.paused() {
             log::debug!(
-                "video: {} shown, {} dropped, {} converted at {}x{} (avg {:.1} ms); {} queued{}{}",
+                "video: {} shown, {} dropped, {} converted from {}x{} to {}x{} (avg {:.1} ms); {} queued{}{}",
                 self.shown,
                 self.dropped,
                 self.converted,
+                self.from.0,
+                self.from.1,
                 self.size.0,
                 self.size.1,
                 self.convert_time.as_secs_f64() * 1000.0 / self.converted.max(1) as f64,
@@ -1293,6 +1298,7 @@ fn prepare(ctx: &SessionCtx, conv: &mut Converter, vf: &VideoFrame, stats: &mut 
     let bgra = conv.convert(&vf.frame, dw, dh, PRESENT_PAD, quality);
     stats.converted += 1;
     stats.convert_time += t0.elapsed();
+    stats.from = (w, h);
     stats.size = (dw, dh);
     let Some(bgra) = bgra else {
         log::debug!("video: converting a {w}x{h} frame to {dw}x{dh} failed");

@@ -1273,19 +1273,10 @@ impl Player {
     }
 
     /// Tells the engine how large the video is drawn, in physical pixels, so
-    /// it can avoid converting more pixels than will be shown. A function the
-    /// UI's layout code calls with each size it lays the video out at.
-    pub fn target_size_setter(&self) -> impl Fn(u32, u32) + 'static {
-        let c = self.controls.clone();
-        move |w, h| {
-            c.target_size.store(((w.max(16) as u64) << 32) | h.max(16) as u64, Ordering::Relaxed);
-            c.room_size.store(0, Ordering::Relaxed);
-            c.target_known.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Like `target_size_setter`, with the larger size the picture may
-    /// soon be shown at (`Controls::room_size`).
+    /// it can avoid converting more pixels than will be shown, and the larger
+    /// size it may soon be shown at (`Controls::room_size`; (0, 0) for none).
+    /// A function the UI's layout code calls with each size it lays the video
+    /// out at.
     pub fn sizes_setter(&self) -> impl Fn((u32, u32), (u32, u32)) + 'static {
         let c = self.controls.clone();
         move |(w, h), (rw, rh)| {

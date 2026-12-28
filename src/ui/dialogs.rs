@@ -5821,6 +5821,14 @@ impl PlayerView {
                     .child(self.toggle_row("resolve-last-node", "Resolve: color transform on the last node", Some("NAVP's Resolve script puts the log-to-Rec.709 LUT on the clip's last node, after the grade (keep a free node before it: a node template, see the script). Off: on the first node"), s.resolve_transform_last_node, |t, _| t.settings.resolve_transform_last_node = !t.settings.resolve_transform_last_node, cx))
                     .child(self.toggle_row("tonemap", "HDR tone mapping", Some("Converts HDR10/HLG to standard range so it doesn't look washed out"), s.tone_map_hdr, |t, _| t.settings.tone_map_hdr = !t.settings.tone_map_hdr, cx))
                     .child(self.section("Scaling"))
+                    .child(self.toggle_row(
+                        "decode-full-size",
+                        "Make pictures for the whole screen",
+                        Some("Pictures are made as large as the screen and fitted to the window as they are shown, so maximizing, fullscreen or a sequence's camera made large (`) is sharp at once. It takes a faster graphics card; off, a picture that grows is blurred for a moment"),
+                        s.decode_full_size,
+                        |t, _| t.settings.decode_full_size = !t.settings.decode_full_size,
+                        cx,
+                    ))
                     .child(self.row("Downscaling", Some("For pictures larger than the window"), self.choice("scale", vec![("Nearest neighbor".into(), ScaleQuality::Nearest), ("Linear".into(), ScaleQuality::Linear), ("Good (bicubic)".into(), ScaleQuality::Good), ("Best (Lanczos)".into(), ScaleQuality::Best)], s.scale_quality, |t, v, _| t.settings.scale_quality = v, cx)))
                     .children(self.upscaling_rows(cx));
             }
@@ -6287,14 +6295,6 @@ impl PlayerView {
                         Some("Playback starts once every camera shows its picture there; off, slower cameras (4K decoded in software) join as they catch up"),
                         s.sequence_wait_on_jump,
                         |t, _| t.settings.sequence_wait_on_jump = !t.settings.sequence_wait_on_jump,
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        "sequence-full-size",
-                        "Always decode cameras at full size",
-                        Some("Every camera is decoded as large as the screen, so one made large (`) or fullscreen is sharp at once; it takes a faster graphics card. Off, each is decoded at its cell's size and sharpens a moment after it grows"),
-                        s.sequence_full_size,
-                        |t, _| t.settings.sequence_full_size = !t.settings.sequence_full_size,
                         cx,
                     ))
                     .child(self.row(

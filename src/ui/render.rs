@@ -745,7 +745,7 @@ impl PlayerView {
         let aspect = self.aspect;
         let zoom = self.zoom;
         let bcell = self.video_bounds.clone();
-        let set_target = self.player.target_size_setter();
+        let set_sizes = self.player.sizes_setter();
         let grid_cells = self.sequence_grid_cells();
         let grid_n = grid_cells.as_ref().map_or(0, Vec::len);
         #[allow(clippy::type_complexity)]
@@ -759,7 +759,7 @@ impl PlayerView {
         let chosen = self.sequence.as_ref().map(|s| s.active);
         let heard = self.sequence_heard_camera();
         let grid_focus = self.sequence_grid_focus();
-        let full_size = self.settings.sequence_full_size;
+        let full_size = self.settings.decode_full_size;
         let grid_inset = self.sequence_grid_inset(fullscreen);
 
         // Subtitles at the current position.
@@ -810,23 +810,24 @@ impl PlayerView {
                 bcell.set(b);
                 // Tell the engine the size as soon as layout knows it, so a
                 // paused picture is redone for a resized window right away.
+                // With "Make pictures for the whole screen" they are made for
+                // the screen (the whole picture area if larger), which a
+                // maximized or fullscreen window, or the focus key, may make
+                // them: sharp from the first frame there, and not decoded
+                // again. Off, for the size they are shown at now.
+                let s = window.scale_factor();
+                let device = |size: gpui::Size<Pixels>| {
+                    ((f32::from(size.width) * s).round() as u32, (f32::from(size.height) * s).round() as u32)
+                };
+                let room = if full_size {
+                    let area = device(b.size);
+                    let screen = window.display(cx).map_or(area, |d| device(d.bounds().size));
+                    (area.0.max(screen.0), area.1.max(screen.1))
+                } else {
+                    (0, 0)
+                };
                 if grid_n > 0 {
-                    // Each camera of the grid is shown at its cell's size. With
-                    // "Always decode cameras at full size" it is decoded for the
-                    // screen (the whole picture if larger), which the focus key
-                    // or fullscreen may make it: sharp from its first frame
-                    // there, and not decoded again; off, for its cell.
-                    let s = window.scale_factor();
-                    let device = |size: gpui::Size<Pixels>| {
-                        ((f32::from(size.width) * s).round() as u32, (f32::from(size.height) * s).round() as u32)
-                    };
-                    let room = if full_size {
-                        let area = device(b.size);
-                        let screen = window.display(cx).map_or(area, |d| device(d.bounds().size));
-                        (area.0.max(screen.0), area.1.max(screen.1))
-                    } else {
-                        (0, 0)
-                    };
+                    // Each camera of the grid is shown at its cell's size.
                     for (i, setter) in grid_setters.iter().enumerate() {
                         let cell = device(super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i).size);
                         if cell.0 > 16 && cell.1 > 16 {
@@ -835,10 +836,10 @@ impl PlayerView {
                     }
                     return b;
                 }
-                let s = window.scale_factor() * zoom;
+                let s = s * zoom;
                 let (w, h) = ((f32::from(b.size.width) * s).round(), (f32::from(b.size.height) * s).round());
                 if w > 16.0 && h > 16.0 {
-                    set_target(w as u32, h as u32);
+                    set_sizes((w as u32, h as u32), room);
                 }
                 b
             },
