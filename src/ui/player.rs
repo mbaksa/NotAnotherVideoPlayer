@@ -866,6 +866,8 @@ pub struct PlayerView {
     /// Scroll positions of the dialog areas that draw a scrollbar.
     pub modal_scroll: gpui::ScrollHandle,
     pub options_scroll: gpui::ScrollHandle,
+    /// The control bar button being dragged in Preferences, while it is.
+    pub bar_drag: gpui::WeakEntity<super::dialogs::BarDrag>,
     pub dvd_titles: Option<(String, Vec<DvdTitle>)>,
     /// What the Open Disc dialog found in the selected drive or image
     /// (`None` while it is being read).
@@ -1460,6 +1462,7 @@ impl PlayerView {
             shortcut_note: None,
             modal_scroll: gpui::ScrollHandle::new(),
             options_scroll: gpui::ScrollHandle::new(),
+            bar_drag: gpui::WeakEntity::new_invalid(),
             dvd_titles: None,
             disc_scan: None,
             reading_disc: false,
