@@ -1792,6 +1792,27 @@ impl PlayerView {
             .map(|i| cameras[i])
     }
 
+    /// Fullscreen controls beside the picture or over it (a button and a key).
+    pub(super) fn toggle_controls_beside(&mut self, cx: &mut Context<Self>) {
+        self.settings.fullscreen_controls_beside = !self.settings.fullscreen_controls_beside;
+        self.settings.save();
+        let on = self.settings.fullscreen_controls_beside;
+        self.osd(
+            if on { "Fullscreen controls beside the picture" } else { "Fullscreen controls over the picture" },
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Whether the controls hide by themselves (a button and a key).
+    pub(super) fn toggle_controls_autohide(&mut self, cx: &mut Context<Self>) {
+        self.settings.controls_autohide = !self.settings.controls_autohide;
+        self.settings.save();
+        let on = self.settings.controls_autohide;
+        self.osd(if on { "Controls hide by themselves" } else { "Controls stay shown" }, cx);
+        cx.notify();
+    }
+
     /// Notes the grid camera under the pointer; true when it changed while
     /// Adaptive full resolution prepares that one large (sizes to redo).
     pub(super) fn sequence_pointer_moved(&mut self, at: gpui::Point<Pixels>, fullscreen: bool) -> bool {
@@ -2966,29 +2987,7 @@ impl PlayerView {
                     cx.notify();
                 },
             ))
-            // Things done once to a sequence (an applause track, …), in a
-            // menu rather than always on screen.
-            .child({
-                let t = self.theme;
-                div()
-                    .id("seq-processes")
-                    .size(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .child(super::widgets::icon(Icon::More, px(14.), t.text_dim))
-                    .tooltip(tooltip("Sequence tools".to_owned(), t))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.open_sequence_processes(ev.position, cx);
-                        }),
-                    )
-            });
+            ;
         // What the event colours mean.
         let mut legend: Vec<(String, String)> = Vec::new();
         for marker in &model.markers {
@@ -3008,40 +3007,79 @@ impl PlayerView {
                     .child(name)
             })))
         });
-        // Fullscreen: the controls over the picture or beside it, at hand at
-        // the bar's top right.
-        let header = header.child(div().flex_1()).children(self.in_fullscreen.then(|| {
-            let on = self.settings.fullscreen_controls_beside;
+        // Things done once to a sequence (an applause track, …), in a menu
+        // rather than always on screen: the header's last button.
+        let tools = {
+            let t = self.theme;
             div()
-                .id("seq-beside")
-                .flex_none()
+                .id("seq-processes")
                 .size(px(22.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(5.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(t.accent.opacity(0.25)))
                 .hover(|s| s.bg(t.hover))
-                .child(super::widgets::icon(Icon::ControlsBeside, px(14.), if on { t.text } else { t.text_dim }))
-                .tooltip(tooltip(
-                    if on {
-                        "Fullscreen controls don't cover the picture (on)".to_owned()
-                    } else {
-                        "Fullscreen controls don't cover the picture (off)".to_owned()
-                    },
-                    t,
-                ))
+                .child(super::widgets::icon(Icon::More, px(14.), t.text_dim))
+                .tooltip(tooltip("Sequence tools".to_owned(), t))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                    cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.settings.fullscreen_controls_beside = !this.settings.fullscreen_controls_beside;
-                        this.settings.save();
-                        cx.notify();
+                        this.open_sequence_processes(ev.position, cx);
                     }),
                 )
-        }));
+        };
+        // Fullscreen: whether the controls hide by themselves, and whether
+        // they cover the picture, at hand before the tools.
+        let toggle =
+            |id: &'static str, icon: Icon, on: bool, what: &str, key: &str, act: fn(&mut Self, &mut Context<Self>)| {
+                let tip = format!("{what} ({}){}", if on { "on" } else { "off" }, key);
+                div()
+                    .id(id)
+                    .flex_none()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(t.accent.opacity(0.25)))
+                    .hover(|s| s.bg(t.hover))
+                    .child(super::widgets::icon(icon, px(14.), if on { t.text } else { t.text_dim }))
+                    .tooltip(tooltip(tip, t))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            act(this, cx);
+                        }),
+                    )
+            };
+        let key = |action: &dyn gpui::Action| {
+            super::keymap::shortcut_for(action).map(|k| format!(" · {k}")).unwrap_or_default()
+        };
+        let fullscreen_toggles = self.in_fullscreen.then(|| {
+            [
+                toggle(
+                    "seq-autohide",
+                    Icon::ControlsAutohide,
+                    self.settings.controls_autohide,
+                    "Hide the controls by themselves",
+                    &key(&super::actions::ToggleControlsAutohide),
+                    Self::toggle_controls_autohide,
+                ),
+                toggle(
+                    "seq-beside",
+                    Icon::ControlsBeside,
+                    self.settings.fullscreen_controls_beside,
+                    "Fullscreen controls don't cover the picture",
+                    &key(&super::actions::ToggleControlsBeside),
+                    Self::toggle_controls_beside,
+                ),
+            ]
+        });
+        let header = header.children(fullscreen_toggles.into_iter().flatten()).child(tools);
 
         let has_program = seq.source.is_some() && (seq.program.recording || !seq.program.cuts.is_empty());
         // Camera names: click to switch, the shown one highlighted.

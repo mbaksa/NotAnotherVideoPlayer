@@ -10831,6 +10831,8 @@ impl PlayerView {
                 if !this.settings.show_menubar { let k = super::keymap::shortcut_for(&ToggleMenubar).map(|k| format!(" or press {k}")).unwrap_or_default();
                     this.osd(format!("Menu bar hidden - right-click{k} to bring it back"), cx)  }
             },
+            ToggleControlsBeside => |this, _w, cx| this.toggle_controls_beside(cx),
+            ToggleControlsAutohide => |this, _w, cx| this.toggle_controls_autohide(cx),
             JumpToTime => |this, w, cx| this.show_dialog(Dialog::JumpTo, w, cx),
             TogglePreciseTime => |this, _w, cx| {
                 this.settings.precise_time = !this.settings.precise_time;

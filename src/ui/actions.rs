@@ -148,6 +148,8 @@ actions!(
         PlaylistRedoReorder,
         PlaylistFilter,
         ToggleMenubar,
+        ToggleControlsBeside,
+        ToggleControlsAutohide,
         JumpToTime,
         TogglePreciseTime,
         CycleAspect,

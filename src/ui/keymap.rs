@@ -182,6 +182,8 @@ commands! {
         TogglePlaylistScrubBitrate, "Show bitrate while scrubbing playlist items", ["secondary-alt-b"];
         PlaylistFilter, "Filter playlist", ["f3"];
         ToggleMenubar, "Show / hide menu bar", ["secondary-alt-m"];
+        ToggleControlsBeside, "Fullscreen controls beside the picture (not over it)", ["secondary-alt-c"];
+        ToggleControlsAutohide, "Hide the controls by themselves", ["secondary-alt-h"];
         ShowPreferences, "Preferences", ["secondary-,", "secondary-p"];
         ShowShortcuts, "Keyboard shortcuts", ["f1", "?"];
         HideToTray, "Hide to the tray (keeps playing)", ["secondary-w"];

@@ -83,6 +83,8 @@ pub enum Icon {
     LinkedFolder,
     /// The fullscreen controls beside the picture, not over it.
     ControlsBeside,
+    /// The controls hide by themselves.
+    ControlsAutohide,
 }
 
 impl Icon {
@@ -155,6 +157,7 @@ impl Icon {
             Barcode => "navp-barcode",
             LinkedFolder => "navp-linked-folder",
             ControlsBeside => "view-bottom-pane",
+            ControlsAutohide => "view-conceal",
             Copy => "edit-copy",
         }
     }
@@ -286,6 +289,7 @@ const ALL: &[Icon] = &[
     Icon::Copy,
     Icon::LinkedFolder,
     Icon::ControlsBeside,
+    Icon::ControlsAutohide,
     Icon::Detach,
 ];
 
