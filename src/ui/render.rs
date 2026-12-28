@@ -3916,7 +3916,17 @@ impl PlayerView {
     }
 
     pub(super) fn collection_panel_menu(&self, cx: &App) -> Vec<M> {
-        let mut items = self.collection_management_menu(cx, true);
+        let writable = self.playlist_library.writable;
+        let mut items = vec![
+            M::action("New playlist…", |this, w, cx| {
+                this.show_dialog(super::dialogs::Dialog::NamePlaylist(false), w, cx)
+            })
+            .icon(Icon::Add)
+            .enabled(writable && self.playlist_library.collection_id().is_some()),
+        ];
+        items.extend(self.new_live_menu(writable));
+        items.push(M::Separator);
+        items.extend(self.collection_management_menu(cx, true));
         items.extend([M::Separator, self.transfers_menu_item(), self.recycle_bin_menu_item(), M::Separator]);
         items.extend(self.history_menu_items(cx));
         items

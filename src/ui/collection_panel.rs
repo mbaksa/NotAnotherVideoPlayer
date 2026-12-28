@@ -2046,7 +2046,20 @@ impl PlayerView {
         .pl_1()
         .pr(px(super::widgets::SCROLLBAR_W));
         let body = if count == 0 {
-            div().p_2().text_color(t.text_dim).child("No matching playlists").into_any_element()
+            div()
+                .id("collection-no-playlists")
+                .flex_1()
+                .p_2()
+                .text_color(t.text_dim)
+                .child("No matching playlists")
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.open_collection_actions(window.mouse_position(), cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .into_any_element()
         } else {
             div()
                 .relative()
@@ -2056,6 +2069,14 @@ impl PlayerView {
                 .flex_col()
                 .child(list.py_1())
                 .child(scrollbar("collection-playlists-scroll", &bar, t))
+                // Right-click beside the playlists (their rows have their own).
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.open_collection_actions(window.mouse_position(), cx);
+                        cx.stop_propagation();
+                    }),
+                )
                 .into_any_element()
         };
         let filter_input =
@@ -2081,6 +2102,19 @@ impl PlayerView {
                     cx.stop_propagation();
                 }
             }));
+        // A new playlist in this collection, at hand beside the filter.
+        let new_playlist = self.icon_button(
+            "collection-panel-new",
+            Icon::Add,
+            "New playlist…",
+            t,
+            |this, _, w, cx| {
+                if this.playlist_library.writable {
+                    this.show_dialog(super::dialogs::Dialog::NamePlaylist(false), w, cx);
+                }
+            },
+            cx,
+        );
         let search = self.icon_button(
             "collection-panel-filter",
             Icon::Search,
@@ -2173,6 +2207,7 @@ impl PlayerView {
                 .gap_1()
                 .px_2()
                 .child(title)
+                .child(new_playlist)
                 .child(search)
                 .child(lock)
                 .child(refresh)
@@ -2203,6 +2238,7 @@ impl PlayerView {
                         .flex()
                         .items_center()
                         .gap_1()
+                        .child(new_playlist)
                         .child(search)
                         .child(lock)
                         .child(refresh)
@@ -2215,7 +2251,17 @@ impl PlayerView {
                 .flex_col()
                 .px_1()
                 .child(div().h(px(24.)).flex().items_center().child(title).children(window_button))
-                .child(div().h(px(32.)).flex().items_center().gap_1().child(search).child(lock).child(refresh))
+                .child(
+                    div()
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(new_playlist)
+                        .child(search)
+                        .child(lock)
+                        .child(refresh),
+                )
                 .child(div().h(px(32.)).flex().items_center().gap_1().child(layout).child(settings).child(close))
         }
         .border_b_1()
