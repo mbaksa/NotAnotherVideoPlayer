@@ -803,19 +803,22 @@ impl PlayerView {
         let canvas_size = self.player.subtitle_canvas();
 
         let picture = canvas(
-            move |b, window, _| {
+            move |b, window, cx| {
                 bcell.set(b);
                 // Tell the engine the size as soon as layout knows it, so a
                 // paused picture is redone for a resized window right away.
                 if grid_n > 0 {
                     // Each camera of the grid is shown at its cell's size, and
-                    // decoded for the whole picture, which the focus key may
-                    // make it: sharp from its first frame there.
+                    // decoded for the screen (the whole picture if larger),
+                    // which the focus key or fullscreen may make it: sharp
+                    // from its first frame there, and not decoded again.
                     let s = window.scale_factor();
                     let device = |size: gpui::Size<Pixels>| {
                         ((f32::from(size.width) * s).round() as u32, (f32::from(size.height) * s).round() as u32)
                     };
-                    let room = device(b.size);
+                    let area = device(b.size);
+                    let screen = window.display(cx).map_or(area, |d| device(d.bounds().size));
+                    let room = (area.0.max(screen.0), area.1.max(screen.1));
                     for (i, setter) in grid_setters.iter().enumerate() {
                         let cell = device(super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i).size);
                         if cell.0 > 16 && cell.1 > 16 {

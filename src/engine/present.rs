@@ -681,6 +681,26 @@ pub fn output_size(w: i32, h: i32, sar: f64, target: (u32, u32), enlarge: bool) 
     (dw, dh as u32)
 }
 
+/// The size a `w`×`h` picture is shown at for `target`: [`output_size`],
+/// with the shape of the picture as decoded when it was resized on the GPU
+/// (`VideoFrame::source`). That one's size was rounded to even numbers, so
+/// its own shape is a little off, and differently at each size: a picture
+/// resized for one size and shown at another (a grid's camera, decoded for
+/// the screen) shifted and changed width a little as its size changed.
+fn presented_size(w: i32, h: i32, vf: &VideoFrame, target: (u32, u32), enlarge: bool) -> (u32, u32) {
+    let Some((sw, sh, sar)) = vf.source else { return output_size(w, h, vf.sar, target, enlarge) };
+    let (dw, dh) = output_size(w, h, vf.sar, target, enlarge);
+    // Shown as it is (resized on the GPU for this size): left alone, a
+    // pixel's difference isn't worth a scaling pass.
+    if (dw as i32, dh as i32) == (w, h) {
+        return (dw, dh);
+    }
+    // The decoded shape, no larger than that (it would enlarge).
+    let (exact_w, exact_h) = output_size(sw, sh, sar, (dw.max(2), dh.max(2)), true);
+    let dw = if exact_w as i32 != w && exact_w % 2 == 1 { exact_w - 1 } else { exact_w };
+    (dw.max(2), exact_h.max(2))
+}
+
 /// The size a hardware-decoded `w`×`h` picture is resized to on the GPU for
 /// `target` (see `decoder::GpuScaler`): [`output_size`] without enlarging,
 /// with an even height too when resized (NV12 halves it for chroma).
@@ -1252,7 +1272,7 @@ fn prepare(ctx: &SessionCtx, conv: &mut Converter, vf: &VideoFrame, stats: &mut 
     // than bicubic: those enlarge here instead. (Shader upscalers already
     // made the picture display-sized.)
     let up = upscaler.presenter_filter();
-    let (dw, dh) = output_size(w, h, vf.sar, target, up.is_some());
+    let (dw, dh) = presented_size(w, h, vf, target, up.is_some());
     let enlarging = dw > w as u32 || dh > h as u32;
     let quality = match up {
         Some(q) if enlarging => q,
@@ -1630,6 +1650,29 @@ mod tests {
         // Resized pictures get an even width; unresized ones keep theirs.
         assert_eq!(output_size(1920, 1080, 1.0, (1447, 900), false), (1446, 814));
         assert_eq!(output_size(1279, 720, 1.0, (1920, 1080), false), (1279, 720));
+    }
+
+    #[test]
+    fn pictures_resized_on_the_gpu_keep_the_decoded_shape() {
+        // A 4:3 camera decoded for the screen, its height rounded: shown in
+        // cells of several sizes, always 4:3 to the pixel.
+        let (w, h) = gpu_size(2560, 1920, 1.0, (1707, 1000));
+        assert_eq!((w, h), (1332, 1000));
+        let vf = VideoFrame {
+            frame: test_frame(ff::AVPixelFormat::AV_PIX_FMT_NV12, w, h),
+            pts: 0.0,
+            duration: 0.0,
+            serial: 0,
+            sar: 1.0,
+            source: Some((2560, 1920, 1.0)),
+        };
+        for target in [(500, 400), (640, 480), (999, 700), (1200, 900)] {
+            let (dw, dh) = presented_size(w, h, &vf, target, false);
+            let exact = f64::from(dh) * 4.0 / 3.0;
+            assert!((f64::from(dw) - exact).abs() <= 1.5, "{target:?}: {dw}x{dh}");
+        }
+        // At its own size it is shown as it is.
+        assert_eq!(presented_size(w, h, &vf, (1332, 1000), false), (1332, 1000));
     }
 
     fn test_frame(fmt: ff::AVPixelFormat, w: i32, h: i32) -> Frame {
