@@ -926,6 +926,12 @@ impl Player {
         std::mem::swap(&mut *a, &mut *b);
     }
 
+    /// The UI's wake callback (as the engine calls it), for work of the UI's
+    /// own on other threads that has something to show.
+    pub fn ui_waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.shared.wake.lock().clone()
+    }
+
     pub fn duration(&self) -> f64 {
         self.session.as_ref().map(|s| s.ctx.duration.get()).unwrap_or(0.0)
     }

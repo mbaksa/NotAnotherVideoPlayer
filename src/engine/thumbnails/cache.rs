@@ -857,6 +857,15 @@ impl HoverCache {
         (self.spec.width, self.spec.height)
     }
 
+    /// Each sample's time and JPEG, as stored.
+    pub(crate) fn jpegs(&self) -> impl Iterator<Item = (f64, &[u8])> + '_ {
+        self.index.iter().zip(&self.jpegs).map(|(entry, jpeg)| (entry.time, jpeg.as_slice()))
+    }
+
+    pub(crate) fn spec(&self) -> ThumbnailSpec {
+        self.spec
+    }
+
     pub(crate) fn sample_times(&self) -> impl ExactSizeIterator<Item = f64> + '_ {
         self.index.iter().map(|entry| entry.time)
     }

@@ -1791,7 +1791,9 @@ impl PlayerView {
         let waiting = seekable
             && !filmstrip
             && if fullscreen {
+                // The barcode made so far stays until the finished one is there.
                 self.thumbnails.generating_now()
+                    || self.thumbnails.holds_partial_barcode(self.settings.timeline_visualization(true))
             } else {
                 self.thumbnails.visualization_expected(&st, &self.settings, false)
             };

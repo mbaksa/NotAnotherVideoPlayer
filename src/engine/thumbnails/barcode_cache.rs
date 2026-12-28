@@ -111,6 +111,38 @@ fn hash_sample(mut h: u64, time: f64, width: u32, height: u32, bytes: &[u8]) -> 
     hash(h, bytes)
 }
 
+/// A fingerprint of a sample set read from its JPEGs, before (or without)
+/// decoding them: their times and bytes, their size, whether the barcode is
+/// made of the decoded set (`decoded`: drawn through the file's LUT, named by
+/// `lut`) or of the JPEGs. Hashed 8 bytes at a time: a few MB take a
+/// millisecond or two, where the decoded pixels (hundreds of MB) took a
+/// fifth of a second after a decode of almost half a second.
+pub(crate) fn fingerprint_jpegs(cache: &super::cache::HoverCache, decoded: bool, lut: Option<&std::path::Path>) -> u64 {
+    fn words(mut h: u64, bytes: &[u8]) -> u64 {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            h = (h ^ u64::from_le_bytes(*chunk)).wrapping_mul(0x100000001b3).rotate_left(29);
+        }
+        hash(h, rest)
+    }
+    let spec = cache.spec();
+    let mut h = hash(OFFSET, b"jpeg samples v1");
+    h = hash(h, &[u8::from(decoded)]);
+    h = hash(h, &spec.width.to_le_bytes());
+    h = hash(h, &spec.height.to_le_bytes());
+    if let Some(lut) = lut {
+        h = hash(h, lut.as_os_str().as_encoded_bytes());
+    }
+    let mut count = 0u64;
+    for (time, jpeg) in cache.jpegs() {
+        h = hash(h, &time.to_bits().to_le_bytes());
+        h = hash(h, &(jpeg.len() as u64).to_le_bytes());
+        h = words(h, jpeg);
+        count += 1;
+    }
+    hash(h, &count.to_le_bytes())
+}
+
 /// Identical fingerprint to the borrowed BGRA path, without retaining decoded frames.
 pub(crate) fn fingerprint_decoded_samples(
     count: usize,

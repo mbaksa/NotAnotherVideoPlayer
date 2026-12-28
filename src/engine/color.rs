@@ -592,12 +592,12 @@ impl CpuLut {
 
 /// The LUT the player would apply to `path` (its own settings, then the
 /// player's), for its thumbnails; looked up once per file and setting.
-pub fn thumbnail_lut(path: &Path) -> Option<std::sync::Arc<CpuLut>> {
+/// The .cube file a file's thumbnails go through, if any (its name tells
+/// the transform and exposure apart, so it names how they look).
+pub fn thumbnail_lut_file(path: &Path) -> Option<PathBuf> {
     use std::collections::HashMap;
-    use std::sync::Arc;
     type Key = (PathBuf, String);
     static FILES: parking_lot::Mutex<Option<HashMap<Key, Option<PathBuf>>>> = parking_lot::Mutex::new(None);
-    static TABLES: parking_lot::Mutex<Option<HashMap<PathBuf, Option<Arc<CpuLut>>>>> = parking_lot::Mutex::new(None);
     let (mut choice, mut exposure, dir) = DEFAULTS.lock().clone()?;
     let own = super::media_settings::resolve(path);
     if let Some(c) = own.color {
@@ -612,14 +612,21 @@ pub fn thumbnail_lut(path: &Path) -> Option<std::sync::Arc<CpuLut>> {
     let key =
         (path.to_path_buf(), format!("{} {}", serde_json::to_string(&choice).unwrap_or_default(), stops(exposure)));
     let cached = FILES.lock().get_or_insert_with(HashMap::new).get(&key).cloned();
-    let lut = match cached {
+    match cached {
         Some(lut) => lut,
         None => {
             let lut = for_file(path, &choice, exposure, &dir).map(|r| r.lut);
             FILES.lock().get_or_insert_with(HashMap::new).insert(key, lut.clone());
             lut
         }
-    }?;
+    }
+}
+
+pub fn thumbnail_lut(path: &Path) -> Option<std::sync::Arc<CpuLut>> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    static TABLES: parking_lot::Mutex<Option<HashMap<PathBuf, Option<Arc<CpuLut>>>>> = parking_lot::Mutex::new(None);
+    let lut = thumbnail_lut_file(path)?;
     if let Some(t) = TABLES.lock().get_or_insert_with(HashMap::new).get(&lut) {
         return t.clone();
     }

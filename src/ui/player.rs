@@ -791,6 +791,10 @@ pub struct PlayerView {
     /// The playlist beside the video in a window (saved in settings).
     pub show_playlist: bool,
     pub(super) playlist_autohide_open: bool,
+    /// Where the collection panel was when it closed over a hidden-away
+    /// playlist (a playlist activated): the playlist stays out while the
+    /// pointer is still there, not only over the playlist itself.
+    pub(super) playlist_autohide_keep: Option<Bounds<Pixels>>,
     /// Runtime fullscreen visibility, reset to the fullscreen preference on entry.
     pub fs_playlist: bool,
     /// Fullscreen as of the last render.
@@ -1298,6 +1302,7 @@ impl PlayerView {
             last_transfer_notice: None,
             show_playlist: settings.show_playlist,
             playlist_autohide_open: false,
+            playlist_autohide_keep: None,
             fs_playlist: settings.fullscreen_playlist_initially_visible(),
             in_fullscreen: window.is_fullscreen(),
             player,
@@ -1606,6 +1611,7 @@ impl PlayerView {
         if self.sequence.is_some() {
             self.sequence_tick(cx);
         }
+        chrome |= self.thumbnails.take_woken();
         if chrome {
             self.update_thumbnails(self.in_fullscreen);
             cx.notify();
@@ -9424,9 +9430,13 @@ impl PlayerView {
             self.playlist_bounds.get()
         };
         let pos = window.mouse_position();
+        let keep = self.playlist_autohide_keep.filter(|keep| {
+            self.playlist_autohide_open && !self.collection_panel.open && hovered && keep.contains(&pos)
+        });
+        self.playlist_autohide_keep = keep;
         let open = hovered
             && if self.playlist_autohide_open && bounds.size.width > px(0.) {
-                bounds.contains(&pos)
+                bounds.contains(&pos) || keep.is_some()
             } else {
                 // Not from over the fullscreen controls (and a sequence's
                 // timeline): the playlist shows above them anyway.

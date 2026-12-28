@@ -1081,6 +1081,8 @@ impl PlayerView {
         self.collection_panel.browse.hide();
         self.collection_panel.clear_order_drag();
         self.collection_panel.open = !self.collection_panel.open;
+        self.playlist_autohide_keep = (!self.collection_panel.open && self.playlist_autohide_open)
+            .then(|| self.collection_panel.region_bounds.get());
         if self.playlist_detached() {
             self.settings.collection_open_detached = self.collection_panel.open;
             self.settings.save();

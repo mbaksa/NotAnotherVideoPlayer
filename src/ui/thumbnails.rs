@@ -1211,8 +1211,21 @@ pub(super) struct TimelineThumbnails {
     fading_bar_span: super::barcode::SharedBarSpan,
     partial_barcode: PartialBarcode,
     source_barcode: SourceBarcodeDisplay,
-    barcode_worker: Option<(TimelineVisualization, Arc<AtomicBool>, Receiver<Barcode>)>,
+    /// The barcode being made or read, its stop, its result, and whether it
+    /// was only looked for by the samples' fingerprint (none found is no failure).
+    barcode_worker: Option<(TimelineVisualization, Arc<AtomicBool>, Receiver<Barcode>, bool)>,
     barcode_fingerprint: Arc<OnceLock<u64>>,
+    /// Modes whose barcode was looked for by the fingerprint alone, before
+    /// the samples were there (`update_barcodes`).
+    barcode_early: Vec<TimelineVisualization>,
+    /// The samples' older fingerprint (of their decoded pixels), worked out
+    /// at most once per sample set to find barcodes cached under it; None
+    /// when the samples were just made (nothing can be cached under it).
+    barcode_legacy: Arc<OnceLock<Option<u64>>>,
+    /// Wakes the UI when a barcode read off the UI thread is there.
+    ui_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Set with that wake: the UI is to call `update` (`take_woken`).
+    woken: Arc<AtomicBool>,
     barcode_failed: Vec<TimelineVisualization>,
     barcode_requested: Option<TimelineVisualization>,
     displayed: [Cell<Option<TimelineVisualization>>; 2],
@@ -1285,6 +1298,23 @@ impl TimelineThumbnails {
     }
 
     fn take_images(&mut self) -> Vec<ImageId> {
+        let mut retired = self.take_sample_images();
+        if let Some((_, stop, ..)) = self.barcode_worker.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.barcode_fingerprint = Arc::default();
+        self.barcode_legacy = Arc::default();
+        self.barcode_early.clear();
+        self.barcodes.clear();
+        self.barcode_failed.clear();
+        self.barcode_requested = None;
+        self.barcode_display.borrow_mut().invalidate();
+        retired.extend(self.take_retired_barcode_images());
+        retired
+    }
+
+    /// The samples' pictures, not the barcodes made of them.
+    fn take_sample_images(&mut self) -> Vec<ImageId> {
         let mut retired: Vec<_> = self.previews.iter().map(|p| p.image.id).collect();
         self.previews = Arc::default();
         self.compressed = None;
@@ -1297,15 +1327,6 @@ impl TimelineThumbnails {
         self.filmstrip_selection = Rc::default();
         retired.extend(self.partial.clear());
         self.generation_finished.set(None);
-        if let Some((_, stop, _)) = self.barcode_worker.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
-        self.barcode_fingerprint = Arc::default();
-        self.barcodes.clear();
-        self.barcode_failed.clear();
-        self.barcode_requested = None;
-        self.barcode_display.borrow_mut().invalidate();
-        retired.extend(self.take_retired_barcode_images());
         retired
     }
 
@@ -1433,6 +1454,11 @@ impl TimelineThumbnails {
     }
 
     /// Called from the existing UI tick and engine events. Never blocks on extraction.
+    /// Whether work off the UI thread asked for an `update`.
+    pub(super) fn take_woken(&self) -> bool {
+        self.woken.swap(false, Ordering::AcqRel)
+    }
+
     pub(super) fn update(
         &mut self,
         player: &Player,
@@ -1441,6 +1467,14 @@ impl TimelineThumbnails {
         playlist_busy: bool,
         registry: &mut TaskRegistry,
     ) -> (bool, Vec<ImageId>) {
+        if self.ui_wake.is_none() {
+            let wake = player.ui_waker();
+            let woken = self.woken.clone();
+            self.ui_wake = Some(Arc::new(move || {
+                woken.store(true, Ordering::Release);
+                wake();
+            }));
+        }
         let mut changed = self.update_cache(settings);
         let request = player.with_state(|st| Request::from_state(st, settings));
         let request_changed = self.request != request;
@@ -1524,7 +1558,14 @@ impl TimelineThumbnails {
             }
             let result = match worker.result.try_recv() {
                 Ok(result) => result,
-                Err(TryRecvError::Empty) => return (changed || self.generating(), retired),
+                Err(TryRecvError::Empty) => {
+                    // A barcode cached for these samples shows before they come.
+                    if self.barcode_fingerprint.get().is_some() {
+                        let duration = player.with_state(|st| st.media.as_ref().map_or(0.0, |m| m.duration));
+                        changed |= self.update_barcodes(settings, duration, fullscreen);
+                    }
+                    return (changed || self.generating(), retired);
+                }
                 Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("thumbnail worker disconnected")),
             };
             worker.finish_task(registry, &result);
@@ -1532,7 +1573,9 @@ impl TimelineThumbnails {
                 let generated = worker.generating.load(Ordering::Relaxed);
                 match result {
                     Ok(images) => {
-                        retired.extend(self.take_images());
+                        // The barcodes stay: one read early, by the samples'
+                        // fingerprint, is of these samples.
+                        retired.extend(self.take_sample_images());
                         if generated {
                             self.generation_finished.set(Some(std::time::Instant::now()));
                         }
@@ -1549,6 +1592,9 @@ impl TimelineThumbnails {
                         }
                         self.maintenance_pending = true;
                         self.completed_path = self.request.as_ref().map(|r| (r.path.clone(), images.generated));
+                        if images.generated {
+                            let _ = self.barcode_legacy.set(None);
+                        }
                     }
                     Err(err) => log::debug!("timeline thumbnails: {err}"),
                 }
@@ -1582,6 +1628,8 @@ impl TimelineThumbnails {
             progress.keep_partial();
             let generation_progress = progress.clone();
             let (tx, result) = std::sync::mpsc::channel();
+            let jpeg_fingerprint = self.barcode_fingerprint.clone();
+            let wake = self.ui_wake.clone();
             // A cache-only miss can be retried once the active mode requests
             // generation or a matching playlist job or pause releases it.
             self.deferred_generation = !auto_generate;
@@ -1591,7 +1639,20 @@ impl TimelineThumbnails {
                 // Choose using the actual indexed count and dimensions, not
                 // the requested recipe: a compatible cache may be much richer.
                 let prepare = |cache: HoverCache| {
-                    if cache.fits_decoded_budget(request.decoded_budget) {
+                    // The barcode's key, known before the samples are decoded,
+                    // so a cached barcode can show at once.
+                    let decoded = cache.fits_decoded_budget(request.decoded_budget);
+                    let lut = if decoded { crate::engine::color::thumbnail_lut_file(&request.path) } else { None };
+                    let _ = jpeg_fingerprint.set(crate::engine::thumbnails::barcode_cache::fingerprint_jpegs(
+                        &cache,
+                        decoded,
+                        lut.as_deref(),
+                    ));
+                    // Its cached barcode can be read now, not at the next tick.
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
+                    if decoded {
                         cache.into_decoded(&stop, request.decoded_budget).map(WorkerSamples::Decoded)
                     } else {
                         Ok(WorkerSamples::Compressed(cache))
@@ -1664,11 +1725,20 @@ impl TimelineThumbnails {
             self.barcode_requested = Some(mode);
             self.barcode_failed.retain(|m| *m != mode);
         }
-        if let Some((mode, _, receiver)) = &self.barcode_worker {
+        if let Some((mode, _, receiver, early)) = &self.barcode_worker {
             match receiver.try_recv() {
                 Ok(image) => {
                     log::debug!("timeline visualization: {mode:?} ready from the samples");
                     if self.partial_barcode.mode == Some(*mode) {
+                        // It takes over from the barcode made so far: brought
+                        // up from that one's opacity from now on.
+                        if self.partial_barcode.columns.iter().any(|c| !c.is_empty()) {
+                            self.generation_finished.set(
+                                std::time::Instant::now()
+                                    .checked_sub(FINISHED_PAUSE)
+                                    .or(Some(std::time::Instant::now())),
+                            );
+                        }
                         let retired = self.partial_barcode.clear();
                         self.barcode_display.borrow_mut().retired.extend(retired);
                     }
@@ -1679,10 +1749,47 @@ impl TimelineThumbnails {
                 }
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => {
-                    self.barcode_failed.push(*mode);
+                    if !*early {
+                        self.barcode_failed.push(*mode);
+                    }
                     self.barcode_worker = None;
                     changed = true;
                 }
+            }
+        }
+        // The samples' fingerprint is known before they are decoded: a barcode
+        // made of them before shows at once, read from its cache.
+        if self.previews.is_empty()
+            && self.compressed.is_none()
+            && self.barcode_worker.is_none()
+            && crate::settings::BarcodeImportRules::MODES.contains(&mode)
+            && !self.barcode_early.contains(&mode)
+            && !self.barcodes.iter().any(|(existing, _)| *existing == mode)
+            && self.source_barcode.receiver.is_none()
+            && self.source_barcode.image_for(mode).is_none()
+            && let Some(id) = self.barcode_fingerprint.get().copied()
+            && let Some(key) = super::barcode::cache_key(mode, id, duration)
+        {
+            self.barcode_early.push(mode);
+            let directory = settings.thumbnail_cache_dir();
+            let stop = Arc::new(AtomicBool::new(false));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = self.ui_wake.clone();
+            if std::thread::Builder::new()
+                .name("timeline-barcode".into())
+                .spawn(move || {
+                    if let Ok(barcode) = crate::engine::thumbnails::barcode_cache::load(&directory, &key)
+                        && barcode.analysis.is_some()
+                    {
+                        let _ = tx.send(barcode);
+                    }
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                })
+                .is_ok()
+            {
+                self.barcode_worker = Some((mode, stop, rx, true));
             }
         }
         // Analyze only the currently selected visualization, not the hidden
@@ -1704,6 +1811,7 @@ impl TimelineThumbnails {
             let previews = self.previews.clone();
             let compressed = self.compressed.clone();
             let fingerprint = self.barcode_fingerprint.clone();
+            let legacy = self.barcode_legacy.clone();
             let directory = settings.thumbnail_cache_dir();
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = stop.clone();
@@ -1720,10 +1828,10 @@ impl TimelineThumbnails {
                                 .then_some((p.time, p.width, p.height, bytes))
                         })
                     };
-                    let id = if let Some(id) = fingerprint.get() {
-                        *id
-                    } else {
-                        let id = if let Some(cache) = &compressed {
+                    // The fingerprint of the decoded pixels: what barcodes were
+                    // keyed by before the JPEGs' (and still, if those are missing).
+                    let pixels = || {
+                        if let Some(cache) = &compressed {
                             barcode_cache::fingerprint_decoded_samples(
                                 cache.sample_times().len(),
                                 cache.barcode_samples(&worker_stop),
@@ -1731,15 +1839,44 @@ impl TimelineThumbnails {
                             )
                         } else {
                             barcode_cache::fingerprint_bytes(bytes().count(), bytes(), &worker_stop)
-                        };
-                        let Some(id) = id else { return };
+                        }
+                    };
+                    let (id, by_jpegs) = if let Some(id) = fingerprint.get() {
+                        (*id, true)
+                    } else {
+                        let Some(id) = pixels() else { return };
                         let _ = fingerprint.set(id);
-                        id
+                        (id, false)
                     };
                     let Some(key) = super::barcode::cache_key(mode, id, duration) else {
                         return;
                     };
-                    let cached = barcode_cache::load(&directory, &key).ok();
+                    let mut cached = barcode_cache::load(&directory, &key).ok();
+                    if by_jpegs && cached.as_ref().is_none_or(|b| b.analysis.is_none()) {
+                        // Made before the JPEGs' fingerprint: found by the
+                        // pixels' once, and kept under the new key.
+                        // Not kept when stopped part way (a mode change).
+                        let old = match legacy.get() {
+                            Some(old) => *old,
+                            None => {
+                                let old = pixels();
+                                if old.is_some() {
+                                    let _ = legacy.set(old);
+                                }
+                                old
+                            }
+                        };
+                        if let Some(old) = old
+                            .and_then(|old| super::barcode::cache_key(mode, old, duration))
+                            .and_then(|old| barcode_cache::load(&directory, &old).ok())
+                            .filter(|b| b.analysis.is_some())
+                        {
+                            if let Err(err) = barcode_cache::save(&directory, &key, &old, &worker_stop) {
+                                log::debug!("barcode cache: {err}");
+                            }
+                            cached = Some(old);
+                        }
+                    }
                     let image = match cached {
                         Some(image) if image.analysis.is_some() => image,
                         legacy => {
@@ -1779,7 +1916,7 @@ impl TimelineThumbnails {
                 })
                 .is_ok()
             {
-                self.barcode_worker = Some((mode, stop, rx));
+                self.barcode_worker = Some((mode, stop, rx, false));
             } else {
                 self.barcode_failed.push(mode);
                 changed = true;
@@ -1913,7 +2050,7 @@ impl TimelineThumbnails {
 
     pub(super) fn clear_cache(&mut self, settings: &Settings) {
         self.waveform.clear_pending();
-        if let Some((_, stop, _)) = &self.barcode_worker {
+        if let Some((_, stop, ..)) = &self.barcode_worker {
             stop.store(true, Ordering::Relaxed);
         }
         self.clear_pending = Some(Policy {
@@ -1963,11 +2100,14 @@ impl TimelineThumbnails {
         let request = Request::from_state(st, settings);
         let samples_ready =
             request.is_some() && self.request == request && (!self.previews.is_empty() || self.compressed.is_some());
+        // A barcode is of this request's samples (a new request drops them),
+        // and one read by their fingerprint shows before they are decoded.
         let video_ready = |mode| {
-            (request.is_some() && self.request == request && self.source_barcode.image_for(mode).is_some())
+            (request.is_some()
+                && self.request == request
+                && (self.source_barcode.image_for(mode).is_some() || self.barcodes.iter().any(|(m, _)| *m == mode)))
                 || (samples_ready
-                    && (matches!(mode, TimelineVisualization::Filmstrip | TimelineVisualization::FilmstripWaveform)
-                        || self.barcodes.iter().any(|(m, _)| *m == mode)))
+                    && matches!(mode, TimelineVisualization::Filmstrip | TimelineVisualization::FilmstripWaveform))
         };
         let audio = self.waveform.ready(st, settings);
         let video = video_ready(mode);
@@ -2270,6 +2410,14 @@ impl TimelineThumbnails {
             _ => return None,
         };
         Some(self.partial.element(duration, height, opacity, &self.strip_count, window))
+    }
+
+    /// Whether a barcode made so far of `mode` is shown while the finished
+    /// one is still to come (after its samples are done).
+    pub(super) fn holds_partial_barcode(&self, mode: TimelineVisualization) -> bool {
+        self.partial_barcode.mode == Some(mode)
+            && self.partial_barcode.columns.iter().any(|c| !c.is_empty())
+            && self.barcode_for(mode).is_none()
     }
 
     /// Whether the filmstrip's pictures are being made now (not read from
@@ -2757,7 +2905,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         drop(tx);
         let mut timeline = TimelineThumbnails {
-            barcode_worker: Some((mode, Arc::new(AtomicBool::new(false)), rx)),
+            barcode_worker: Some((mode, Arc::new(AtomicBool::new(false)), rx, false)),
             barcode_requested: Some(mode),
             ..Default::default()
         };
