@@ -42,6 +42,9 @@ pub struct Picture {
     /// Frosted glass: the picture blurred (`glass.rs`), drawn over it within
     /// `glass_area` (the fullscreen controls, as the chrome laid them out).
     pub glass: Option<Arc<RenderImage>>,
+    /// While only sound plays: the music visualizer and the cover blurred
+    /// (the cover itself, `frame`, smaller above the spectrum).
+    pub music: Option<super::music::MusicPaint>,
     /// Its streaks of light (`glass::streaks`), over the controls' area.
     pub glass_streaks: Option<Arc<RenderImage>>,
     pub glass_area: Rc<Cell<Bounds<Pixels>>>,
@@ -100,6 +103,7 @@ impl Picture {
             dimmed: false,
             backdrop: None,
             glass: None,
+            music: None,
             glass_streaks: None,
             glass_area: Rc::new(Cell::new(Bounds::default())),
             checker: None,
@@ -281,6 +285,43 @@ fn even_cell(area: Bounds<Pixels>, n: usize, i: usize) -> Bounds<Pixels> {
     )
 }
 
+/// A picture to draw (the cover art): its image, size and shape, and border.
+type Cover = (Arc<RenderImage>, ((u32, u32), f64), f32);
+
+/// While only sound plays: the cover blurred and darkened over the whole
+/// area, the cover itself in the upper half, the spectrum under it (or,
+/// without a cover, in the lower part, under the title the chrome shows).
+fn paint_music(window: &mut Window, b: Bounds<Pixels>, music: &super::music::MusicPaint, cover: Option<Cover>) {
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    if let Some(backdrop) = &music.backdrop {
+        // Filling the area, cut to it (as a background does).
+        let dims = backdrop.size(0);
+        let pad = super::glass::PAD as f32;
+        let (iw, ih) = ((dims.width.0 as f32 - 2. * pad).max(1.), (dims.height.0 as f32 - 2. * pad).max(1.));
+        let fill = (w / iw).max(h / ih);
+        let (dw, dh) = ((iw + 2. * pad) * fill, (ih + 2. * pad) * fill);
+        let at =
+            Bounds::new(point(b.origin.x + px((w - dw) / 2.), b.origin.y + px((h - dh) / 2.)), size(px(dw), px(dh)));
+        window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+            let _ = window.paint_image(at, Corners::default(), backdrop.clone(), 0, false);
+        });
+        window.paint_quad(gpui::fill(b, gpui::black().opacity(0.55)));
+    }
+    let mut bars_top = b.origin.y + px(h * 0.6);
+    if let Some((img, (fsize, shape), pad)) = cover {
+        let room =
+            Bounds::new(point(b.origin.x + px(w * 0.1), b.origin.y + px(h * 0.07)), size(px(w * 0.8), px(h * 0.5)));
+        let r = picture_rect(room, fsize, shape, Aspect::Auto, 1.0, window.scale_factor());
+        paint_frame(window, room, img, (fsize, shape), pad, Aspect::Auto, 1.0, None);
+        bars_top = r.bottom() + px(h * 0.04);
+    }
+    let bars = Bounds::new(
+        point(b.origin.x + px(w * 0.1), bars_top),
+        size(px(w * 0.8), (b.bottom() - px(h * 0.04) - bars_top).max(px(1.))),
+    );
+    let _ = window.paint_image(bars, Corners::default(), music.bars.clone(), 0, false);
+}
+
 /// Draws frosted glass (`glass.rs`) over the picture at `r` (in `b`), where
 /// the fullscreen controls are (`controls`, from [`glass::TOP`] below their
 /// top): the blurred copy stretched over the picture (its border beyond it),
@@ -368,6 +409,7 @@ impl Render for Picture {
         let (frame, fsize, shape, pad, aspect, zoom) =
             (self.frame.clone(), self.size, self.shape, self.pad as f32, self.aspect, self.zoom);
         let (glass, glass_area) = (self.glass.clone(), self.glass_area.clone());
+        let music = self.music.clone();
         let streaks = self.glass_streaks.clone();
         let (backdrop, checker) = (self.backdrop, self.checker.clone());
         let area = self.area.clone();
@@ -414,6 +456,10 @@ impl Render for Picture {
                         frame.border_widths = (2.).into();
                         window.paint_quad(frame);
                     }
+                    return;
+                }
+                if let Some(music) = &music {
+                    paint_music(window, b, music, frame.map(|img| (img, (fsize, shape), pad)));
                     return;
                 }
                 let Some(img) = frame else { return };

@@ -5005,6 +5005,7 @@ impl Render for PlayerView {
         let backdrop = self.frame.as_ref().and(self.frame_backdrop);
         // Frosted glass while the fullscreen controls float over the picture.
         let glass = self.glass_now(window);
+        let music = self.music_frame(window, cx);
         let glass_streaks = self.glass_streaks(window);
         let glass_area = self.overlay_bounds.clone();
         let dimmed = self.sequence_picture_waiting();
@@ -5024,6 +5025,7 @@ impl Render for PlayerView {
             p.aspect = aspect;
             p.zoom = zoom;
             p.glass = glass;
+            p.music = music;
             p.glass_streaks = glass_streaks;
             p.glass_area = glass_area;
         });

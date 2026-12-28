@@ -514,6 +514,9 @@ impl CallbackState {
                 ctx.audio_dry_since.set(t);
             }
         }
+        // What is heard, for the music visualizer: before the volume, so a
+        // muted song still moves it.
+        ctx.controls.scope.push(out, self.channels, self.rate, latency, t);
         // Volume: cubic curve like most players, ramped per buffer to avoid
         // clicks. Silent while the progress bar is being dragged.
         let v = ctx.controls.volume.get() as f32;

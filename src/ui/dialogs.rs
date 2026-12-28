@@ -5010,6 +5010,14 @@ impl PlayerView {
                         cx,
                     ))
                     .child(self.toggle_row(
+                        "music-visualizer",
+                        "Music visualizer",
+                        Some("While only sound plays: its spectrum, under the cover art over the cover blurred, rather than an empty screen"),
+                        s.music_visualizer,
+                        |t, _| t.settings.music_visualizer = !t.settings.music_visualizer,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
                         "hideseek",
                         "Hide the seek bar while a timeline shows",
                         Some("A sequence's timeline has a playhead of its own: without the seek bar the picture gets more room"),

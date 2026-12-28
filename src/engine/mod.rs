@@ -36,6 +36,8 @@ mod nav;
 pub(crate) mod packet_analysis;
 pub mod picture_cache;
 mod present;
+pub mod scope;
+pub mod visualizer;
 pub use present::reverse_every;
 pub mod probe;
 #[cfg(has_dvdnav)]
@@ -125,6 +127,8 @@ pub struct Controls {
     /// The audio output currently open, so a preloaded next item can carry
     /// on through it without a gap.
     pub(crate) output: Mutex<Weak<audio::OutputLink>>,
+    /// What is heard, for the music visualizer (`scope.rs`).
+    pub scope: scope::Scope,
 }
 
 impl Controls {
@@ -803,6 +807,7 @@ impl Player {
                 video_adjust: Mutex::new((0, VideoAdjust::default())),
                 target_size: AtomicU64::new((3840u64 << 32) | 2160),
                 room_size: AtomicU64::new(0),
+                scope: Default::default(),
                 target_known: AtomicBool::new(false),
                 output: Mutex::new(Weak::new()),
             }),
@@ -1116,6 +1121,14 @@ impl Player {
         if v.is_finite() {
             self.controls.volume.set(v.clamp(0.0, 1.5));
         }
+    }
+    /// Keeps what is heard for the music visualizer (`scope.rs`) or stops.
+    pub fn listen(&self, on: bool) {
+        self.controls.scope.enabled.store(on, Ordering::Relaxed);
+    }
+    /// The `n` samples heard last (mono), and their rate.
+    pub fn heard(&self, n: usize) -> Option<(Vec<f32>, f64)> {
+        self.controls.scope.heard(n, sync::now())
     }
     /// Silences output (with a fade) without changing the mute setting.
     pub fn set_hushed(&self, h: bool) {

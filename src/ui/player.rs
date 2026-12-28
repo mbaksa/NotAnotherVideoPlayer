@@ -763,6 +763,8 @@ pub struct PlayerView {
     /// The picture blurred, for frosted glass under the fullscreen controls
     /// (`Settings::fullscreen_glass`, `glass.rs`), and the picture it is of.
     pub glass: Option<super::glass::Made>,
+    /// The music visualizer, while it shows (`music.rs`).
+    pub(super) music: Option<super::music::Music>,
     /// The glass's streaks of light, and the size they were made at.
     pub glass_streaks: Option<(Arc<RenderImage>, (u32, u32))>,
     /// The same for each cell of a sequence's grid.
@@ -1399,6 +1401,7 @@ impl PlayerView {
             last_activity: Instant::now(),
             overlay_bounds: Rc::new(Cell::new(Bounds::default())),
             glass: None,
+            music: None,
             glass_streaks: None,
             grid_glass: HashMap::new(),
             pointer_over_controls: false,
