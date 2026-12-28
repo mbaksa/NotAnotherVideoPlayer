@@ -17,6 +17,8 @@ use gpui::{
 
 /// Its default size.
 const SIZE: (f32, f32) = (380., 640.);
+/// The smallest it can be made.
+const MIN: (f32, f32) = (240., 200.);
 /// A newly opened window's size is not kept for this long: until the
 /// compositor has settled it, it may be one it passes through.
 const SETTLED: std::time::Duration = std::time::Duration::from_secs(2);
@@ -136,7 +138,9 @@ impl PlayerView {
         }
         self.windows.opening = true;
         let me = cx.entity().downgrade();
-        let (w, h) = self.settings.playlist_window_size.unwrap_or(SIZE);
+        // A size at the very least is the system's, not the user's (see
+        // `restore_size`): one kept before that was known gives way.
+        let (w, h) = self.settings.playlist_window_size.filter(|size| !at_least(*size)).unwrap_or(SIZE);
         log::debug!("playlist window: opening at {w}×{h} (kept {:?})", self.settings.playlist_window_size);
         let playlist_focus = self.playlist_focus.clone();
         let collection_focus = self.collection_panel.focus.clone();
@@ -147,7 +151,7 @@ impl PlayerView {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(w.max(240.)), px(h.max(200.))),
+                    size(px(w.max(MIN.0)), px(h.max(MIN.1))),
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
@@ -156,7 +160,7 @@ impl PlayerView {
                     traffic_light_position: None,
                 }),
                 app_id: Some(crate::app_name::APP_ID.to_string()),
-                window_min_size: Some(size(px(240.), px(200.))),
+                window_min_size: Some(size(px(MIN.0), px(MIN.1))),
                 window_decorations: Some(WindowDecorations::Server),
                 focus: true,
                 show: true,
@@ -526,12 +530,21 @@ impl PlayerView {
 }
 
 /// The size the playlist's window has when neither maximized nor full
-/// screen: what it opens at next time. Not a maximized window's size, and
-/// none before the window has one (it opens at the size asked for anyway).
+/// screen: what it opens at next time. Not a maximized window's size, none
+/// before the window has one (it opens at the size asked for anyway), and
+/// not its very least (`at_least`).
 fn restore_size(window: &Window) -> Option<(f32, f32)> {
     let size = match window.window_bounds() {
         WindowBounds::Windowed(b) | WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => b.size,
     };
     let (w, h) = (f32::from(size.width), f32::from(size.height));
-    (w >= 240. && h >= 200.).then_some((w, h))
+    (w >= MIN.0 && h >= MIN.1 && !at_least((w, h))).then_some((w, h))
+}
+
+/// Whether `size` is the window's very least: not one the user chooses
+/// (dragged that small exactly), but one the window is held at when the
+/// compositor asks for less (an empty or tiny configure). Kept, every later
+/// opening was that small.
+fn at_least((w, h): (f32, f32)) -> bool {
+    w <= MIN.0 + 1. && h <= MIN.1 + 1.
 }
