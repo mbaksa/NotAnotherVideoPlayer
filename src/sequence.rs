@@ -58,6 +58,12 @@ pub struct Clip {
     pub color: Option<String>,
     /// How NAVP placed it: "audio", "recording_timestamp", "file_name_time", "unmatched".
     pub timing: Option<String>,
+    /// How sure NAVP was of its sound's match, 0 to 1.
+    pub confidence: Option<f64>,
+    /// How fast its clock runs against the reference's, in parts per
+    /// million, and how far off that puts its ends (seconds; it is placed so
+    /// that its middle is right).
+    pub drift: Option<(f64, f64)>,
 }
 
 impl Clip {
@@ -151,6 +157,10 @@ impl Sequence {
                         source_start,
                         color: navp["color"].as_str().map(str::to_owned),
                         timing: navp["timing"].as_str().map(str::to_owned),
+                        confidence: navp["audio_match"].as_f64(),
+                        drift: navp["drift_ppm"]
+                            .as_f64()
+                            .map(|ppm| (ppm, navp["drift_error_seconds"].as_f64().unwrap_or(0.0))),
                     });
                 }
                 head += duration;

@@ -711,6 +711,35 @@ struct Slide {
     begin: Instant,
 }
 
+/// A clip's drift moves its ends by half a frame or more: worth a mark.
+fn drift_shows(clip: &Clip, fps: f64) -> bool {
+    clip.drift.is_some_and(|(_, error)| error.abs() >= 0.5 / fps.max(1.0))
+}
+
+/// What the hover card says about a clip: its file, how it was placed, its
+/// clock's drift. `true`: worth a warning colour.
+fn clip_lines(clip: &Clip, fps: f64) -> Vec<(String, bool)> {
+    let mut lines = vec![(clip.name.clone(), false)];
+    let placed = match clip.timing.as_deref() {
+        Some("audio") => match clip.confidence {
+            Some(c) => format!("Placed by its sound · match {:.0}%", c * 100.0),
+            None => "Placed by its sound".to_owned(),
+        },
+        Some("recording_timestamp") => "Placed by its recording time (approximately)".to_owned(),
+        Some("file_name_time") => "Placed by the time in its name".to_owned(),
+        Some("unmatched") => "Not synchronized".to_owned(),
+        _ => return lines,
+    };
+    lines.push((placed, clip.timing.as_deref() == Some("unmatched")));
+    if let Some((ppm, error)) = clip.drift {
+        let shows = drift_shows(clip, fps);
+        lines.push((format!("Clock drift {ppm:+.1} ppm"), shows));
+        let frames = error.abs() * fps;
+        lines.push((format!("Its ends {:.0} ms off ({frames:.1} frames)", error.abs() * 1000.0), shows));
+    }
+    lines
+}
+
 /// The row (camera) each clip of `model` is drawn in.
 fn clip_rows(model: &Sequence, cameras: &[Camera]) -> std::collections::HashMap<PathBuf, usize> {
     cameras
@@ -2870,8 +2899,15 @@ impl PlayerView {
             let at = a + (x / lanes_w).clamp(0., 1.) as f64 * (b - a);
             let row = ((seq.hover_y - top + scroll) / lane).floor();
             let camera = if row >= 0. && (row as usize) < seq.cameras.len() { row as usize } else { seq.active };
-            (at, camera)
+            (at, camera, row >= 0. && (row as usize) < seq.cameras.len())
         });
+        // The clip under the pointer: how it was placed, and its clock's drift.
+        let clip_info = hover_thumb.filter(|(_, _, on_row)| *on_row).and_then(|(at, row, _)| {
+            let track = SequencePlayback::camera_track(seq.cameras.get(row)?)?;
+            let clip = seq.model.tracks[track].clips.iter().find(|c| c.start <= at && at < c.end())?;
+            Some(clip_lines(clip, seq.model.fps))
+        });
+        let hover_thumb = hover_thumb.map(|(at, camera, _)| (at, camera));
         let thumb_settings = self.settings.timeline_thumbnails.then(|| {
             let policy = self.settings.thumbnail_policy();
             (policy, self.settings.thumbnail_cache_dir())
@@ -2897,33 +2933,55 @@ impl PlayerView {
                 .left_0()
                 .size_full()
                 .child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(t.text.opacity(0.55)))
-                .children(hover_thumb.as_ref().map(|(preview, exact)| {
+                .when(hover_thumb.is_some() || clip_info.is_some(), |d| {
                     let w = 192f32;
-                    let h = w * preview.height as f32 / preview.width.max(1) as f32;
-                    div()
-                        .absolute()
-                        // Above the timeline's header.
-                        .bottom(px(lanes_h + 30.))
-                        .left(px((x - w / 2. - 2.).clamp(0., (lanes_w - w - 4.).max(0.))))
-                        .p(px(2.))
-                        .rounded(px(4.))
-                        .bg(t.popup)
-                        .border_1()
-                        .border_color(t.border)
-                        .flex()
-                        .flex_col()
-                        .child(preview.element(w, h))
-                        // Not the picture of this moment: say so.
-                        .when(!*exact, |d| {
-                            d.child(
+                    d.child(
+                        div()
+                            .absolute()
+                            // Above the timeline's header.
+                            .bottom(px(lanes_h + 30.))
+                            .left(px((x - w / 2. - 2.).clamp(0., (lanes_w - w - 4.).max(0.))))
+                            .w(px(w + 4.))
+                            .p(px(2.))
+                            .rounded(px(4.))
+                            .bg(t.popup)
+                            .border_1()
+                            .border_color(t.border)
+                            .flex()
+                            .flex_col()
+                            .children(hover_thumb.as_ref().map(|(preview, exact)| {
+                                let h = w * preview.height as f32 / preview.width.max(1) as f32;
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(preview.element(w, h))
+                                    // Not the picture of this moment: say so.
+                                    .when(!*exact, |d| {
+                                        d.child(
+                                            div()
+                                                .px_1()
+                                                .text_size(px(10.))
+                                                .text_color(t.text_dim)
+                                                .child("The file's picture (no filmstrip yet)"),
+                                        )
+                                    })
+                            }))
+                            .children(clip_info.iter().flatten().enumerate().map(|(i, (line, warn))| {
                                 div()
                                     .px_1()
-                                    .text_size(px(10.))
-                                    .text_color(t.text_dim)
-                                    .child("The file's picture (no filmstrip yet)"),
-                            )
-                        })
-                }))
+                                    .text_size(px(if i == 0 { 11. } else { 10. }))
+                                    .text_color(if *warn {
+                                        gpui::rgb(0xe8803a).into()
+                                    } else if i == 0 {
+                                        t.text
+                                    } else {
+                                        t.text_dim
+                                    })
+                                    .truncate()
+                                    .child(line.clone())
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .absolute()
@@ -3011,7 +3069,11 @@ impl PlayerView {
                 if let Some(seq) = this.sequence.as_mut() {
                     let bounds = seq.lanes.get();
                     let x = f32::from(ev.position.x - bounds.left()).clamp(0., f32::from(bounds.size.width));
-                    seq.hover_y = f32::from(ev.position.y - bounds.top());
+                    let y = f32::from(ev.position.y - bounds.top());
+                    if seq.hover_y != y {
+                        seq.hover_y = y;
+                        cx.notify();
+                    }
                     if seq.hover_x != Some(x) {
                         seq.hover_x = Some(x);
                         cx.notify();
@@ -3515,6 +3577,13 @@ fn paint_lanes(
             let base = clip.color.as_deref().and_then(clip_color).unwrap_or(default);
             let color = dim(rgb(base).into());
             row_rect(x, y + 3., w, lane - 6., color);
+            // Its clock drifts enough to move its ends half a frame or more:
+            // an orange notch at each end.
+            if drift_shows(clip, model.fps) && w > 10. {
+                let notch: Hsla = rgb(0xe8803a).into();
+                row_rect(x + 1., y + 3., 3., 4., notch);
+                row_rect(x + w - 4., y + 3., 3., 4., notch);
+            }
             if w > 6. {
                 // A thin dark edge between consecutive clips.
                 row_rect(x, y + 3., 1., lane - 6., rgb(0x101010).into());

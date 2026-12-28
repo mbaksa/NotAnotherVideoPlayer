@@ -1210,6 +1210,8 @@ pub fn surveillance_sequence(path: &Path, duration: Option<f64>) -> Option<crate
         source_start: 0.0,
         color: None,
         timing: Some("file_name_time".to_owned()),
+        confidence: None,
+        drift: None,
     };
     let track = |video: bool| crate::sequence::Track {
         name: name.camera.label.clone(),
