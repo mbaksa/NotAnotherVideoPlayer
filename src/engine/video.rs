@@ -102,6 +102,8 @@ struct Chain {
     upscale: Option<Plan>,
     /// The colour transform runs in libplacebo (on the GPU).
     gpu_lut: bool,
+    /// Something in it fits the picture to the window (see `VideoFrame::fitted`).
+    fits: bool,
 }
 
 /// The libavfilter chain for the current settings. `upscale` is false when
@@ -120,6 +122,7 @@ fn build_chain(
     gpu_lut: bool,
 ) -> Chain {
     let mut f: Vec<String> = Vec::new();
+    let mut fits = false;
     // The picture's size and pixel aspect as it leaves each filter, for
     // fitting the upscaled picture to the window.
     let (mut w, mut h) = (frame.width(), frame.height());
@@ -152,6 +155,7 @@ fn build_chain(
             };
             f.push(format!("zscale=w={dw}:h={dh}:f={filter},setsar=1"));
             (w, h, sar) = (dw as i32, dh as i32, 1.0);
+            fits = true;
         }
         f.push(
             "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
@@ -207,6 +211,7 @@ fn build_chain(
         if let Some((dw, dh)) = size {
             f.push("setsar=1".into());
             (w, h, sar) = (dw as i32, dh as i32, 1.0);
+            fits = true;
         }
     }
     if let Some([l, t, r, b]) = adj.crop {
@@ -260,8 +265,9 @@ fn build_chain(
     let upscale = if upscale { upscale::plan(cfg, w, h, sar, target) } else { None };
     if let Some(p) = &upscale {
         f.push(p.desc.clone());
+        fits = true;
     }
-    Chain { desc: f.join(","), upscale, gpu_lut }
+    Chain { desc: f.join(","), upscale, gpu_lut, fits }
 }
 
 /// Clockwise rotation of the picture, in degrees: the container's and the
@@ -434,8 +440,15 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                         }
                         let sar = frame_sar(&filtered, &info);
                         let dur = frame_duration(&filtered, otb, frame_dur);
-                        let vf =
-                            VideoFrame { frame: filtered.take(), pts: p, duration: dur, serial: k.serial, sar, source };
+                        let vf = VideoFrame {
+                            frame: filtered.take(),
+                            pts: p,
+                            duration: dur,
+                            serial: k.serial,
+                            sar,
+                            source,
+                            fitted: k.chain.fits,
+                        };
                         if !push(&ctx, &dec, &mut to_gpu, vf) {
                             break;
                         }
@@ -581,18 +594,10 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         let try_upscale = ctx.controls.target_known.load(Ordering::Relaxed)
             && broken_upscale.as_ref().is_none_or(|k| *k != upscale::ShaderSetKey::of(&cfg));
 
-        // A screenshot of a picture that was resized on the GPU: save this
-        // one, as decoded (downloaded whole), instead.
-        let shot = ctx.screenshot_req.lock().take();
-        if let Some(path) = shot {
-            let whole = frame.clone_ref().map(|mut f| (!dec.is_hw(&f) || dec.download(&mut f), f));
-            match whole {
-                Some((true, whole)) => {
-                    super::present::save_screenshot(ctx.clone(), whole, frame_sar(&frame, &info), path);
-                }
-                _ => ctx.emit(PlayerEvent::Warning("Screenshot failed".into())),
-            }
-        }
+        // A screenshot the picture shown couldn't give (see
+        // `Player::screenshot`): this one as decoded, before it is resized.
+        let shots = std::mem::take(&mut *ctx.screenshot_req.lock());
+        let shots: Vec<_> = shots.into_iter().map(|(path, kind)| (path, kind, frame.clone_ref())).collect();
         let mut on_gpu = false;
         if dec.is_hw(&frame) {
             let decoded = (frame.width(), frame.height(), frame_sar(&frame, &info));
@@ -624,6 +629,33 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             color = Some((wanted, resolved));
         }
         let lut = color.as_ref().and_then(|(_, r)| r.as_ref()).map(|r| r.lut.as_path());
+        for (path, kind, native) in shots {
+            let sar = frame_sar(&frame, &info);
+            let native = native.and_then(|f| {
+                if !dec.is_hw(&f) {
+                    return Some(f);
+                }
+                let mut sw = Frame::new();
+                super::decoder::download_frame(&f, &mut sw).then_some(sw)
+            });
+            match native {
+                Some(native) if kind == ScreenshotKind::Unprocessed => {
+                    super::present::save_screenshot(ctx.clone(), native, sar, path);
+                }
+                Some(native) => {
+                    let job = SourceShot {
+                        adj: adj.clone(),
+                        cfg: cfg.clone(),
+                        info: info.clone(),
+                        interlaced: saw_interlaced,
+                        lut: lut.map(std::path::Path::to_path_buf),
+                    };
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || job.save(ctx, native, sar, path));
+                }
+                None => ctx.emit(PlayerEvent::Warning("Screenshot failed".into())),
+            }
+        }
         let mut chain =
             build_chain(&adj, &cfg, &info, &frame, saw_interlaced, target, try_upscale, lut, !broken_gpu_lut);
         if let Some((backdrop, view)) = transparent {
@@ -665,7 +697,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             graph = None;
             let sar = frame_sar(&frame, &info);
             let dur = frame_duration(&frame, tb, frame_dur);
-            let vf = VideoFrame { frame: frame.take(), pts, duration: dur, serial, sar, source };
+            let vf = VideoFrame { frame: frame.take(), pts, duration: dur, serial, sar, source, fitted: false };
             if !push(&ctx, &dec, &mut to_gpu, vf) {
                 continue;
             }
@@ -716,7 +748,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         let Some((k, g)) = graph.as_mut() else {
             let sar = frame_sar(&frame, &info);
             let dur = frame_duration(&frame, tb, frame_dur);
-            let vf = VideoFrame { frame: frame.take(), pts, duration: dur, serial, sar, source };
+            let vf = VideoFrame { frame: frame.take(), pts, duration: dur, serial, sar, source, fitted: false };
             push(&ctx, &dec, &mut to_gpu, vf);
             continue;
         };
@@ -753,6 +785,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                 serial,
                 sar,
                 source,
+                fitted: k.chain.fits,
             };
             if !push(&ctx, &dec, &mut to_gpu, vf) {
                 break;
@@ -812,6 +845,56 @@ fn frame_sar(f: &Frame, info: &StreamInfo) -> f64 {
 fn frame_duration(f: &Frame, tb: ff::AVRational, fallback: f64) -> f64 {
     let d = f.raw().duration;
     if d > 0 { d as f64 * av::q2d(tb) } else { fallback }
+}
+
+/// A screenshot at the video's own size with every filter (`ScreenshotKind::
+/// Source`): the decoded picture filtered again as playback filters it, but
+/// not fitted to the window (never enlarged), on a thread of its own so
+/// playback doesn't wait for it.
+struct SourceShot {
+    adj: VideoAdjust,
+    cfg: EngineConfig,
+    info: StreamInfo,
+    interlaced: bool,
+    lut: Option<std::path::PathBuf>,
+}
+
+impl SourceShot {
+    fn save(self, ctx: Arc<SessionCtx>, mut native: Frame, sar: f64, path: std::path::PathBuf) {
+        // No window to fit, no upscaling, the colour transform on the CPU
+        // (a graph of its own on the GPU takes long to build).
+        let huge = (u32::MAX / 4, u32::MAX / 4);
+        let chain = build_chain(
+            &self.adj,
+            &self.cfg,
+            &self.info,
+            &native,
+            self.interlaced,
+            huge,
+            false,
+            self.lut.as_deref(),
+            false,
+        );
+        if chain.desc.is_empty() {
+            return super::present::save_screenshot(ctx, native, sar, path);
+        }
+        let filtered = make_graph(&native, &self.info, &chain).and_then(|mut g| {
+            g.push(&mut native)?;
+            g.push_eof();
+            let mut out = Frame::new();
+            if g.pull(&mut out) { Ok(out) } else { Err(anyhow::anyhow!("no picture came out")) }
+        });
+        match filtered {
+            Ok(out) => {
+                let sar = frame_sar(&out, &self.info);
+                super::present::save_screenshot(ctx, out, sar, path);
+            }
+            Err(e) => {
+                log::warn!("screenshot: filtering failed: {e:#}");
+                ctx.emit(PlayerEvent::Warning("Screenshot failed".into()));
+            }
+        }
+    }
 }
 
 fn make_graph(frame: &Frame, info: &StreamInfo, chain: &Chain) -> anyhow::Result<Graph> {

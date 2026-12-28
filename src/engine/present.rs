@@ -936,12 +936,12 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
                     .last_frame
                     .lock()
                     .as_ref()
-                    .and_then(|l| l.frame.clone_ref().map(|f| (f, l.pts, l.sar, l.source)));
-                if let Some((frame, pts, sar, source)) = last {
+                    .and_then(|l| l.frame.clone_ref().map(|f| (f, l.pts, l.sar, l.source, l.fitted)));
+                if let Some((frame, pts, sar, source, fitted)) = last {
                     let pts = if pts.is_finite() { pts } else { ctx.position() + ctx.start_time.get() };
                     // Its own time: the screen shows it as the time now (a 0
                     // here flashed the time to zero at every resize while paused).
-                    let vf = VideoFrame { frame, pts, duration: 0.0, serial, sar, source };
+                    let vf = VideoFrame { frame, pts, duration: 0.0, serial, sar, source, fitted };
                     if let Some(image) = prepare(&ctx, &mut conv, &vf, &mut stats)
                         && ctx.is_current()
                     {
@@ -1186,8 +1186,14 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
             {
                 *ctx.shared.frame_slot.lock() = Some(image);
             }
-            *ctx.last_frame.lock() =
-                Some(LastFrame { frame: vf.frame, sar: vf.sar, source: vf.source, pts: vf.pts, serial: vf.serial });
+            *ctx.last_frame.lock() = Some(LastFrame {
+                frame: vf.frame,
+                sar: vf.sar,
+                source: vf.source,
+                fitted: vf.fitted,
+                pts: vf.pts,
+                serial: vf.serial,
+            });
             if ctx.seeking.swap(false, Ordering::AcqRel) {
                 ctx.update_state(|st| st.seeking = false);
             }
@@ -1262,11 +1268,11 @@ fn ensure_prepared(
         return;
     }
     // Convert outside the queue lock: clone a reference to the head frame.
-    let fr = ctx
-        .frames
-        .with_front(|a, _| a.and_then(|a| a.frame.clone_ref().map(|f| (f, a.sar, a.pts, a.serial, a.source))));
-    if let Some((f, sar, pts, serial, source)) = fr {
-        let vf = VideoFrame { frame: f, pts, duration: 0.0, serial, sar, source };
+    let fr = ctx.frames.with_front(|a, _| {
+        a.and_then(|a| a.frame.clone_ref().map(|f| (f, a.sar, a.pts, a.serial, a.source, a.fitted)))
+    });
+    if let Some((f, sar, pts, serial, source, fitted)) = fr {
+        let vf = VideoFrame { frame: f, pts, duration: 0.0, serial, sar, source, fitted };
         if let Some(image) = prepare(ctx, conv, &vf, stats) {
             *prepared = Some(Prepared { serial, pts, look, image });
         }
@@ -1354,6 +1360,8 @@ pub struct LastFrame {
     pub serial: i32,
     /// See [`VideoFrame::source`].
     pub source: Option<(i32, i32, f64)>,
+    /// See [`VideoFrame::fitted`].
+    pub fitted: bool,
 }
 
 impl LastFrame {
@@ -1364,13 +1372,22 @@ impl LastFrame {
     }
 }
 
-/// Saves the last shown frame at native resolution as PNG.
+/// Saves the last picture shown as PNG, at the size it was prepared at.
 pub fn screenshot_async(ctx: Arc<SessionCtx>, path: PathBuf) {
     let frame = ctx.last_frame.lock().as_ref().and_then(|l| l.frame.clone_ref().map(|f| (f, l.sar)));
-    let Some((frame, sar)) = frame else {
+    let Some((mut frame, sar)) = frame else {
         ctx.emit(PlayerEvent::Warning("No picture to capture".into()));
         return;
     };
+    // Still on the GPU (resized there, nothing to filter): downloaded.
+    if !frame.raw().hw_frames_ctx.is_null() {
+        let mut sw = Frame::new();
+        if !super::decoder::download_frame(&frame, &mut sw) {
+            ctx.emit(PlayerEvent::Warning("Screenshot failed".into()));
+            return;
+        }
+        frame = sw;
+    }
     save_screenshot(ctx, frame, sar, path);
 }
 
@@ -1692,6 +1709,7 @@ mod tests {
             serial: 0,
             sar: 1.0,
             source: Some((2560, 1920, 1.0)),
+            fitted: false,
         };
         for target in [(500, 400), (640, 480), (999, 700), (1200, 900)] {
             let (dw, dh) = presented_size(w, h, &vf, target, false);
@@ -1715,6 +1733,7 @@ mod tests {
                 serial: 0,
                 sar: 1.0,
                 source: Some((2560, 1440, 1.0)),
+                fitted: false,
             };
             assert_eq!(picture_shape(w, h, &vf), 16.0 / 9.0, "{target:?}: {w}x{h}");
         }
@@ -1726,6 +1745,7 @@ mod tests {
             serial: 0,
             sar: 32.0 / 27.0,
             source: None,
+            fitted: false,
         };
         assert!((picture_shape(720, 480, &vf) - 16.0 / 9.0).abs() < 1e-12);
     }

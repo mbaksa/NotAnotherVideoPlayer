@@ -82,6 +82,24 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// What a screenshot holds. None of them opens the media again (a stream or
+/// a disc mustn't be): pictures come from the playback itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScreenshotKind {
+    /// The picture as prepared for the screen, every filter applied, at the
+    /// size it waits in the queue at (the window's, or the screen's with
+    /// "Always prepare video at full resolution").
+    Displayed,
+    /// Every filter applied, at the video's own size: the picture shown when
+    /// it is that size already, otherwise the decoded one filtered again
+    /// without the fitting to the window. Never enlarged.
+    #[default]
+    Source,
+    /// The decoded picture as it is in the file, at its own size, without
+    /// filters (only turned into RGB, with square pixels).
+    Unprocessed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TrackKind {
     Video,

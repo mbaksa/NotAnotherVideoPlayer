@@ -294,9 +294,9 @@ pub struct SessionCtx {
     pub switch_req: Mutex<Vec<(TrackKind, Option<TrackId>)>>,
     pub subs: subs::SubStore,
     pub last_frame: Mutex<Option<present::LastFrame>>,
-    /// A screenshot for the video thread to take from the next picture,
-    /// downloaded whole: the one on screen was resized on the GPU.
-    pub screenshot_req: Mutex<Option<PathBuf>>,
+    /// Screenshots for the video thread to take from the next picture it
+    /// decodes (see `Player::screenshot`).
+    pub screenshot_req: Mutex<Vec<(PathBuf, ScreenshotKind)>>,
     pub sub_canvas: AtomicU64,
     /// The backdrop the screen lays this session's transparent pictures
     /// over (set by the video thread; see `alpha`). A picture reaching the
@@ -717,7 +717,7 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         switch_req: Mutex::new(Vec::new()),
         subs: subs::SubStore::new(),
         last_frame: Mutex::new(None),
-        screenshot_req: Mutex::new(None),
+        screenshot_req: Mutex::new(Vec::new()),
         sub_canvas: AtomicU64::new(0),
         backdrop: Mutex::new(None),
         standby_flag: AtomicBool::new(standby.is_some()),
@@ -1337,18 +1337,24 @@ impl Player {
             .unwrap_or((0, 0))
     }
 
-    /// Saves the current picture at its native resolution.
-    pub fn screenshot(&self, path: PathBuf) {
+    /// Saves the current picture as PNG (see `ScreenshotKind`). The picture
+    /// shown serves where it is what was asked for; otherwise the video thread
+    /// takes the next one it decodes, and a paused picture is decoded again
+    /// (within this playback: nothing is opened again).
+    pub fn screenshot(&self, path: PathBuf, kind: ScreenshotKind) {
         let Some(s) = &self.session else { return };
-        let resized = s.ctx.last_frame.lock().as_ref().is_some_and(|l| l.source.is_some());
-        if !resized {
+        let shown_serves = s.ctx.last_frame.lock().as_ref().is_some_and(|l| match kind {
+            ScreenshotKind::Displayed => true,
+            ScreenshotKind::Source => l.source.is_none() && !l.fitted,
+            ScreenshotKind::Unprocessed => false,
+        });
+        if shown_serves {
             present::screenshot_async(s.ctx.clone(), path);
             return;
         }
-        // The picture on screen is window-sized: have the video thread save
-        // the next one whole. Without playback, decode this one again.
-        *s.ctx.screenshot_req.lock() = Some(path);
-        if self.paused() || s.ctx.eof.load(Ordering::Acquire) {
+        s.ctx.screenshot_req.lock().push((path, kind));
+        let seekable = self.with_state(|st| st.media.as_ref().is_some_and(|m| m.seekable && !m.is_live));
+        if seekable && (self.paused() || s.ctx.eof.load(Ordering::Acquire)) {
             let pos = s.ctx.position();
             s.ctx.request_seek(SeekRequest {
                 target: pos,

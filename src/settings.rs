@@ -925,6 +925,8 @@ pub struct Settings {
     pub exact_seeks: bool,
     pub seek_drag: SeekDragMode,
     pub screenshot_dir: Option<PathBuf>,
+    /// What a screenshot holds (see `ScreenshotKind`).
+    pub screenshot_kind: crate::engine::ScreenshotKind,
     /// Numbered pictures added to a playlist become one image sequence
     /// (`image_sequence`) when at least `image_sequence_min_frames` of them
     /// run without a gap, played at `image_sequence_fps` until set apart.
@@ -1152,6 +1154,7 @@ impl Default for Settings {
             exact_seeks: true,
             seek_drag: SeekDragMode::KeepPlaying,
             screenshot_dir: None,
+            screenshot_kind: Default::default(),
             image_sequences: true,
             image_sequence_fps: 25.0,
             image_sequence_min_frames: 10,

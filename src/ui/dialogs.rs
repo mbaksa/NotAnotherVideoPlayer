@@ -5685,6 +5685,25 @@ impl PlayerView {
                             .into_any_element(),
                         ),
                     )
+                    .child(self.row(
+                        "Screenshot resolution",
+                        Some(match s.screenshot_kind {
+                            crate::engine::ScreenshotKind::Displayed => "The picture as prepared for the screen, every filter applied, at the size it is shown at (the screen's with \"Always prepare video at full resolution\")",
+                            crate::engine::ScreenshotKind::Source => "Every filter applied, at the video's own size; a picture shown smaller is filtered again from the decoded one (while playing, the next picture). Never enlarged",
+                            crate::engine::ScreenshotKind::Unprocessed => "The picture as it is in the file, at its own size, without any filter (while playing, the next picture)",
+                        }),
+                        self.choice(
+                            "screenshot-kind",
+                            vec![
+                                ("Displayed video resolution".into(), crate::engine::ScreenshotKind::Displayed),
+                                ("Source video resolution".into(), crate::engine::ScreenshotKind::Source),
+                                ("Unprocessed frame".into(), crate::engine::ScreenshotKind::Unprocessed),
+                            ],
+                            s.screenshot_kind,
+                            |t, v, _| t.settings.screenshot_kind = v,
+                            cx,
+                        ),
+                    ))
                     .child(self.section("Image sequences"))
                     .child(self.toggle_row(
                         "imgseq",

@@ -10344,7 +10344,7 @@ impl PlayerView {
             (ms / 1000) % 60,
             ms % 1000
         );
-        self.player.screenshot(self.settings.screenshot_dir().join(file));
+        self.player.screenshot(self.settings.screenshot_dir().join(file), self.settings.screenshot_kind);
     }
 
     // ───────────────────────── tray ─────────────────────────
