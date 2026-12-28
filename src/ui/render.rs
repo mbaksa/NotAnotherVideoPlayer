@@ -4824,6 +4824,10 @@ impl Render for PlayerView {
             .bg(self.theme.chrome)
             .child(self.picture.clone())
             .child(AnyView::from(chrome).cached(StyleRefinement::default().size_full()))
+            // Outside the cached chrome, so its listeners are registered
+            // every frame: menus asked for here show here, not in the
+            // playlist's window that last had a click.
+            .child(self.input_tracker(cx))
     }
 }
 

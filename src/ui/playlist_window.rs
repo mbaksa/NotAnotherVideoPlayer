@@ -406,7 +406,18 @@ impl PlayerView {
                 window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, cx| {
                     if phase == gpui::DispatchPhase::Capture {
                         let here = window.window_handle();
-                        let _ = down.update(cx, |this, _| this.windows.input = Some(here));
+                        let _ = down.update(cx, |this, cx| {
+                            this.windows.input = Some(here);
+                            // A click in another window than the open menu's
+                            // closes it, like a click beside it: a menu this
+                            // click opens then shows here, not over there.
+                            if this.menu.is_some()
+                                && this.windows.menu.is_some_and(|m| m.window_id() != here.window_id())
+                            {
+                                this.close_menu(cx);
+                                this.windows.menu = None;
+                            }
+                        });
                     }
                 });
                 let key = weak.clone();
