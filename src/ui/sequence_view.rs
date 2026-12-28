@@ -425,6 +425,9 @@ pub(super) struct SequencePlayback {
     view: (f64, f64),
     /// When the view was last moved by hand; it follows the playhead otherwise.
     panned: Option<Instant>,
+    /// Where the playhead was when the view last looked: it pages along
+    /// only when the playhead moves (not when it stands outside the view).
+    followed: Option<f64>,
     lanes: Rc<Cell<Bounds<Pixels>>>,
     /// The time under the pointer while the timeline is pressed.
     scrub: Option<f64>,
@@ -520,6 +523,7 @@ impl SequencePlayback {
             lead: 0.0,
             skip_gaps,
             view: (0.0, 1.0),
+            followed: None,
             panned: None,
             lanes: Rc::new(Cell::new(Bounds::default())),
             scrub: None,
@@ -2726,6 +2730,11 @@ impl PlayerView {
         if seq.scrub.is_some() || seq.panned.is_some_and(|p| p.elapsed() < Duration::from_secs(4)) {
             return;
         }
+        // A playhead standing still stays where it is, also outside the view
+        // (resizing redid paused pictures, and the view jumped back to it).
+        if seq.followed.replace(t).is_some_and(|was| (was - t).abs() < 1e-6) {
+            return;
+        }
         let (a, b) = seq.view;
         if t < a || t > b {
             let span = b - a;
@@ -4011,7 +4020,8 @@ fn paint_lanes(
             }
         });
     }
-    if !look.tiles.is_empty() {
+    // Only within the lanes: scrolled away, not over the tracks' names.
+    if !look.tiles.is_empty() && (0. ..=width).contains(&x) {
         let at = Bounds::new(bounds.origin + gpui::point(px(x - 1.), px(0.)), gpui::size(px(2.), bounds.size.height));
         window.paint_quad(fill(at, t.accent));
     }
