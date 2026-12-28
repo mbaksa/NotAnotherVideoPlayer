@@ -19,7 +19,7 @@ mod collection_panel;
 pub mod dialogs;
 mod display_idle;
 mod exporting;
-mod glass;
+pub(crate) mod glass;
 mod image_sequences;
 mod joining;
 pub mod keymap;

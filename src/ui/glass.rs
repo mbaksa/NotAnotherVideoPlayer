@@ -56,11 +56,13 @@ pub const FADE_ROOM: f32 = 40.;
 pub const TOP: f32 = FADE_ROOM - ABOVE_BAR;
 /// The glass is darkened by this much (0 to 1), so the controls read well.
 pub const DARKEN: f32 = 0.7;
+/// The most it can be darkened (Preferences): fully dark would hide it.
+pub const DARKEN_MOST: f32 = 0.95;
 /// The glass's edge, as colours 0xRRGGBBAA (the last two digits are how
 /// opaque: 00 none, ff whole): a dark line just above it, a line of light
 /// on it, and a sheen under that, fading out over `EDGE_SHEEN_HEIGHT` px.
 pub const EDGE_SHADOW: u32 = 0x00000030;
-pub const EDGE_LIGHT: u32 = 0xffffff39;
+pub const EDGE_LIGHT: u32 = 0xffffff59;
 pub const EDGE_SHEEN: u32 = 0xffffff1a;
 pub const EDGE_SHEEN_HEIGHT: f32 = 14.;
 /// The streaks' picture is this many times smaller than the glass it covers.

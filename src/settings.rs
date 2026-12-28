@@ -816,6 +816,8 @@ pub struct Settings {
     /// In fullscreen, the picture under the controls is blurred, as frosted
     /// glass: the controls read better over a busy picture.
     pub fullscreen_glass: bool,
+    /// How much the glass is darkened, 0 to `glass::DARKEN_MOST`.
+    pub fullscreen_glass_darken: f32,
     /// While only sound plays, a picture of it (its spectrum) over the
     /// cover art, rather than an empty screen.
     pub music_visualizer: bool,
@@ -1104,6 +1106,7 @@ impl Default for Settings {
             double_click_fullscreen: true,
             fullscreen_controls_beside: false,
             fullscreen_glass: false,
+            fullscreen_glass_darken: crate::ui::glass::DARKEN,
             music_visualizer: true,
             scroll_action: ScrollAction::Volume,
             show_playlist: false,

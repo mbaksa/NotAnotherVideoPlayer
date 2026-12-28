@@ -5031,6 +5031,7 @@ impl Render for PlayerView {
             p.zoom = zoom;
             p.glass = glass;
             p.music = music;
+            p.glass_darken = self.settings.fullscreen_glass_darken;
             p.glass_streaks = glass_streaks;
             p.glass_area = glass_area;
         });

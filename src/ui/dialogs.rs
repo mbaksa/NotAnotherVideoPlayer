@@ -5009,6 +5009,23 @@ impl PlayerView {
                         |t, _| t.settings.fullscreen_glass = !t.settings.fullscreen_glass,
                         cx,
                     ))
+                    .when(s.fullscreen_glass, |d| {
+                        d.child(self.row(
+                            "Glass darkness",
+                            Some("How much the glass is darkened: more, the controls read better; less, more of the picture shows through"),
+                            self.stepper(
+                                "glass-darken",
+                                format!("{:.0}%", s.fullscreen_glass_darken * 100.),
+                                |t, d, cx| {
+                                    let most = crate::ui::glass::DARKEN_MOST;
+                                    let now = (t.settings.fullscreen_glass_darken * 20.).round() + d as f32;
+                                    t.settings.fullscreen_glass_darken = (now / 20.).clamp(0., most);
+                                    cx.notify();
+                                },
+                                cx,
+                            ),
+                        ))
+                    })
                     .child(self.toggle_row(
                         "music-visualizer",
                         "Music visualizer",

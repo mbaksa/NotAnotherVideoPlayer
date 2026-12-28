@@ -45,6 +45,8 @@ pub struct Picture {
     /// While only sound plays: the music visualizer and the cover blurred
     /// (the cover itself, `frame`, smaller above the spectrum).
     pub music: Option<super::music::MusicPaint>,
+    /// How much the glass is darkened (`Settings::fullscreen_glass_darken`).
+    pub glass_darken: f32,
     /// Its streaks of light (`glass::streaks`), over the controls' area.
     pub glass_streaks: Option<Arc<RenderImage>>,
     pub glass_area: Rc<Cell<Bounds<Pixels>>>,
@@ -104,6 +106,7 @@ impl Picture {
             backdrop: None,
             glass: None,
             music: None,
+            glass_darken: super::glass::DARKEN,
             glass_streaks: None,
             glass_area: Rc::new(Cell::new(Bounds::default())),
             checker: None,
@@ -333,6 +336,7 @@ fn paint_glass(
     glass: Arc<RenderImage>,
     streaks: Option<&Arc<RenderImage>>,
     controls: Bounds<Pixels>,
+    darken: f32,
 ) {
     use super::glass;
     let pane = Bounds::from_corners(point(controls.left(), controls.top() + px(glass::TOP)), controls.bottom_right());
@@ -350,7 +354,7 @@ fn paint_glass(
     );
     window.with_content_mask(Some(ContentMask { bounds: shown }), |window| {
         let _ = window.paint_image(at, Corners::default(), glass, 0, false);
-        window.paint_quad(gpui::fill(shown, gpui::black().opacity(glass::DARKEN)));
+        window.paint_quad(gpui::fill(shown, gpui::black().opacity(darken.clamp(0., glass::DARKEN_MOST))));
         if let Some(streaks) = streaks {
             let _ = window.paint_image(pane, Corners::default(), streaks.clone(), 0, false);
         }
@@ -410,6 +414,7 @@ impl Render for Picture {
             (self.frame.clone(), self.size, self.shape, self.pad as f32, self.aspect, self.zoom);
         let (glass, glass_area) = (self.glass.clone(), self.glass_area.clone());
         let music = self.music.clone();
+        let darken = self.glass_darken;
         let streaks = self.glass_streaks.clone();
         let (backdrop, checker) = (self.backdrop, self.checker.clone());
         let area = self.area.clone();
@@ -443,7 +448,7 @@ impl Render for Picture {
                             if let Some(glass) = tile.glass.clone() {
                                 let scale = window.scale_factor();
                                 let r = picture_rect(cell, tile.size, tile.shape, Aspect::Auto, 1.0, scale);
-                                paint_glass(window, (r, cell), glass, streaks.as_ref(), glass_area.get());
+                                paint_glass(window, (r, cell), glass, streaks.as_ref(), glass_area.get(), darken);
                             }
                             if tile.dimmed {
                                 window.paint_quad(gpui::fill(cell, gpui::rgba(0x000000b0)));
@@ -467,7 +472,7 @@ impl Render for Picture {
                 paint_frame(window, b, img, (fsize, shape), pad, aspect, zoom, under);
                 if let Some(glass) = glass {
                     let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
-                    paint_glass(window, (r, b), glass, streaks.as_ref(), glass_area.get());
+                    paint_glass(window, (r, b), glass, streaks.as_ref(), glass_area.get(), darken);
                 }
                 if dimmed {
                     window.paint_quad(gpui::fill(b, gpui::rgba(0x000000b0)));
