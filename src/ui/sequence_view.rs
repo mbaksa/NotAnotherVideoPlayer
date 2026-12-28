@@ -1594,6 +1594,7 @@ impl PlayerView {
                 shape: self.frame_shape,
                 pad: self.frame_pad,
                 backdrop: self.frame_backdrop,
+                glass: None,
             });
         }
         for tile in &seq.tiles {
@@ -1608,6 +1609,7 @@ impl PlayerView {
                     shape: tile.shape,
                     pad: tile.pad,
                     backdrop: tile.backdrop,
+                    glass: None,
                 });
             }
         }

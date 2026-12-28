@@ -188,6 +188,8 @@ pub struct GridTile {
     pub shape: f64,
     pub pad: u32,
     pub backdrop: Option<Backdrop>,
+    /// Frosted glass, where the fullscreen controls cover it.
+    pub glass: Option<Arc<RenderImage>>,
 }
 
 /// Columns and rows for `n` 16:9 pictures in `area`, the pictures as large as they can be.
@@ -276,6 +278,33 @@ fn even_cell(area: Bounds<Pixels>, n: usize, i: usize) -> Bounds<Pixels> {
     )
 }
 
+/// Draws frosted glass (`glass.rs`) over the picture at `r` (in `b`): the
+/// blurred copy stretched over it, its border beyond it, shown only where
+/// the fullscreen controls are (`controls`). It fades in by itself.
+fn paint_glass(
+    window: &mut Window,
+    r: Bounds<Pixels>,
+    b: Bounds<Pixels>,
+    glass: Arc<RenderImage>,
+    controls: Bounds<Pixels>,
+) {
+    let shown = r.intersect(&controls).intersect(&b);
+    if shown.size.width <= px(0.) || shown.size.height <= px(0.) {
+        return;
+    }
+    let dims = glass.size(0);
+    let pad = super::glass::PAD as f32;
+    let (iw, ih) = ((dims.width.0 as f32 - 2. * pad).max(1.), (dims.height.0 as f32 - 2. * pad).max(1.));
+    let (tx, ty) = (f32::from(r.size.width) / iw, f32::from(r.size.height) / ih);
+    let at = Bounds::new(
+        point(r.origin.x - px(pad * tx), r.origin.y - px(pad * ty)),
+        size(r.size.width + px(2. * pad * tx), r.size.height + px(2. * pad * ty)),
+    );
+    window.with_content_mask(Some(ContentMask { bounds: shown }), |window| {
+        let _ = window.paint_image(at, Corners::default(), glass, 0, false);
+    });
+}
+
 /// Draws one picture in `b`, over its backdrop when it is transparent.
 #[allow(clippy::too_many_arguments)]
 fn paint_frame(
@@ -342,6 +371,11 @@ impl Render for Picture {
                             let (frame, size, pad) = (tile.frame.clone(), (tile.size, tile.shape), tile.pad as f32);
                             let under = tile.backdrop.map(|b| (b, checker.as_ref()));
                             paint_frame(window, cell, frame, size, pad, Aspect::Auto, 1.0, under);
+                            if let Some(glass) = tile.glass.clone() {
+                                let scale = window.scale_factor();
+                                let r = picture_rect(cell, tile.size, tile.shape, Aspect::Auto, 1.0, scale);
+                                paint_glass(window, r, cell, glass, glass_area.get());
+                            }
                             if tile.dimmed {
                                 window.paint_quad(gpui::fill(cell, gpui::rgba(0x000000b0)));
                             }
@@ -358,17 +392,9 @@ impl Render for Picture {
                 let Some(img) = frame else { return };
                 let under = backdrop.map(|b| (b, checker.as_ref()));
                 paint_frame(window, b, img, (fsize, shape), pad, aspect, zoom, under);
-                // Under the fullscreen controls: the picture blurred, stretched
-                // over it where they are.
                 if let Some(glass) = glass {
                     let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
-                    // It fades in by itself (its own transparency, `glass.rs`).
-                    let shown = r.intersect(&glass_area.get()).intersect(&b);
-                    if shown.size.width > px(0.) && shown.size.height > px(0.) {
-                        window.with_content_mask(Some(ContentMask { bounds: shown }), |window| {
-                            let _ = window.paint_image(r, Corners::default(), glass, 0, false);
-                        });
-                    }
+                    paint_glass(window, r, b, glass, glass_area.get());
                 }
                 if dimmed {
                     window.paint_quad(gpui::fill(b, gpui::rgba(0x000000b0)));

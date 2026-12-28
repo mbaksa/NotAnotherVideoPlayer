@@ -4855,20 +4855,20 @@ impl PlayerView {
 /// cached view (see `picture`). A new video frame re-renders only this and
 /// the picture.
 impl PlayerView {
-    /// The frosted glass to draw under the fullscreen controls, made again
-    /// when the picture or where the controls are changed: from the picture
-    /// shown (so a paused one has it too), fading in from just below the top
-    /// of the controls' own fade.
-    fn glass_now(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
-        /// Where the glass starts below the controls' top, and how tall its fade is.
-        const INSET: f32 = 12.;
-        const FADE: f32 = 56.;
-        let wanted = self.settings.fullscreen_glass
+    /// Whether frosted glass shows under the fullscreen controls now.
+    fn glass_wanted(&self, window: &Window) -> bool {
+        self.settings.fullscreen_glass
             && window.is_fullscreen()
             && self.controls_visible()
             && !self.settings.fullscreen_controls_beside
-            && !self.sequence.as_ref().is_some_and(|seq| seq.grid);
-        let frame = self.frame.clone().filter(|_| wanted);
+    }
+
+    /// The frosted glass to draw under the fullscreen controls, made again
+    /// when the picture or where the controls are changed: from the picture
+    /// shown (so a paused one has it too).
+    fn glass_now(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
+        let in_grid = self.sequence.as_ref().is_some_and(|seq| seq.grid);
+        let frame = self.frame.clone().filter(|_| self.glass_wanted(window) && !in_grid);
         let Some(frame) = frame else {
             if let Some((old, _)) = self.glass.take() {
                 self.retired.push_back((old.id, super::player::RETIRE_AFTER));
@@ -4876,28 +4876,81 @@ impl PlayerView {
             return None;
         };
         let rect = video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.zoom);
-        let controls = self.overlay_bounds.get();
-        let (top, h) = (f32::from(rect.top()), f32::from(rect.size.height).max(1.));
-        let start = (f32::from(controls.top()) + INSET - top) / h;
-        let end = start + FADE / h;
-        let key = (frame.id, (start * 1000.).round() as i32, (end * 1000.).round() as i32);
-        if let Some((glass, made)) = &self.glass
-            && *made == key
-        {
-            return Some(glass.clone());
+        let (glass, old) = make_glass(
+            &mut self.glass,
+            &frame,
+            (self.frame_size.0, self.frame_size.1, self.frame_pad),
+            rect,
+            self.overlay_bounds.get(),
+        );
+        if let Some(old) = old {
+            self.retired.push_back((old, super::player::RETIRE_AFTER));
         }
-        let (w, h, pad) = (self.frame_size.0, self.frame_size.1, self.frame_pad);
-        let made = frame
-            .as_bytes(0)
-            .and_then(|bytes| super::glass::blurred(bytes, w, h, pad, (start, end)))
-            .and_then(|(pixels, w, h)| image::RgbaImage::from_raw(w, h, pixels))
-            .map(|small| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(small)])));
-        if let Some((old, _)) = self.glass.take() {
+        glass
+    }
+
+    /// Frosted glass for each camera of a grid that the fullscreen controls
+    /// cover, from its own picture, laid out as its cell is.
+    fn grid_glass(&mut self, grid: &mut super::picture::Grid, window: &Window) {
+        let wanted = self.glass_wanted(window);
+        let area = self.video_bounds.get();
+        let controls = self.overlay_bounds.get();
+        let mut kept = std::collections::HashMap::new();
+        for tile in grid.tiles.iter_mut().filter(|_| wanted) {
+            let cell = super::picture::grid_cell(area, grid.cells, grid.focus, grid.inset, tile.cell);
+            let rect = video_rect(cell, tile.shape, Aspect::Auto, 1.0);
+            if rect.bottom() <= controls.top() {
+                continue;
+            }
+            let mut cache = self.grid_glass.remove(&tile.cell);
+            let (glass, old) =
+                make_glass(&mut cache, &tile.frame, (tile.size.0, tile.size.1, tile.pad), rect, controls);
+            if let Some(old) = old {
+                self.retired.push_back((old, super::player::RETIRE_AFTER));
+            }
+            tile.glass = glass;
+            if let Some(made) = cache {
+                kept.insert(tile.cell, made);
+            }
+        }
+        // Cells no longer under the controls let theirs go.
+        for (_, (old, _)) in std::mem::replace(&mut self.grid_glass, kept) {
             self.retired.push_back((old.id, super::player::RETIRE_AFTER));
         }
-        self.glass = made.clone().map(|glass| (glass, key));
-        made
     }
+}
+
+/// The frosted glass for `frame` (`size`: its width, height and border) shown
+/// at `rect` under controls at `controls`: the one in `cache` if made for
+/// the same picture and place, else made now (the replaced one returned, to
+/// be freed). It fades in from just below the top of the controls' own fade.
+fn make_glass(
+    cache: &mut Option<super::glass::Made>,
+    frame: &Arc<RenderImage>,
+    (w, h, pad): (u32, u32, u32),
+    rect: Bounds<Pixels>,
+    controls: Bounds<Pixels>,
+) -> (Option<Arc<RenderImage>>, Option<gpui::ImageId>) {
+    /// Where the glass starts below the controls' top, and how tall its fade is.
+    const INSET: f32 = 12.;
+    const FADE: f32 = 56.;
+    let (top, height) = (f32::from(rect.top()), f32::from(rect.size.height).max(1.));
+    let start = (f32::from(controls.top()) + INSET - top) / height;
+    let end = start + FADE / height;
+    let key = (frame.id, (start * 1000.).round() as i32, (end * 1000.).round() as i32);
+    if let Some((glass, made)) = cache.as_ref()
+        && *made == key
+    {
+        return (Some(glass.clone()), None);
+    }
+    let made = frame
+        .as_bytes(0)
+        .and_then(|bytes| super::glass::blurred(bytes, w, h, pad, (start, end)))
+        .and_then(|(pixels, w, h)| image::RgbaImage::from_raw(w, h, pixels))
+        .map(|small| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(small)])));
+    let old = cache.take().map(|(old, _)| old.id);
+    *cache = made.clone().map(|glass| (glass, key));
+    (made, old)
 }
 
 impl Render for PlayerView {
@@ -4921,6 +4974,7 @@ impl Render for PlayerView {
         let mut grid = self.sequence_grid_paint();
         if let Some(grid) = grid.as_mut() {
             grid.inset = self.sequence_grid_inset(window.is_fullscreen());
+            self.grid_glass(grid, window);
         }
         self.picture.update(cx, |p, _| {
             p.grid = grid;
