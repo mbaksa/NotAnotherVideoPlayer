@@ -391,29 +391,33 @@ pub(super) fn bar_graph(
     };
     let measure = grouping.clone();
     let old = barcode.clone();
+    // Both fade: wider bars would hide the narrower ones fading out on top.
+    let new_opacity = fading.map_or(1.0, |(_, o)| 1.0 - o);
     div()
         .absolute()
         .top_0()
         .left_0()
         .w_full()
         .h(px(height))
+        .bg(theme.surface)
         .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let width = f32::from(bounds.size.width);
-                    if measure.borrow_mut().measure(width) {
-                        window.request_animation_frame();
-                    }
-                    if width <= 0.0 || bounds.size.height <= px(0.) || columns == 0 {
-                        return;
-                    }
-                    window.paint_quad(fill(bounds, theme.surface));
-                    let span = span.unwrap_or_else(|| span_for(columns, width, 5.0));
-                    paint_bars(window, bounds, &barcode.image, span, keep_color, theme);
-                },
-            )
-            .size_full(),
+            div().absolute().top_0().left_0().size_full().opacity(new_opacity).child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let width = f32::from(bounds.size.width);
+                        if measure.borrow_mut().measure(width) {
+                            window.request_animation_frame();
+                        }
+                        if width <= 0.0 || bounds.size.height <= px(0.) || columns == 0 {
+                            return;
+                        }
+                        let span = span.unwrap_or_else(|| span_for(columns, width, 5.0));
+                        paint_bars(window, bounds, &barcode.image, span, keep_color, theme);
+                    },
+                )
+                .size_full(),
+            ),
         )
         .when_some(fading, |d, (span, opacity)| {
             d.child(

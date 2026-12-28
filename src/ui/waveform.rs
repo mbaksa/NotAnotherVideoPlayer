@@ -8,7 +8,7 @@ use crate::engine::{
     waveform::{self, Peaks, Progress},
 };
 use crate::settings::Settings;
-use gpui::{AnyElement, Corners, ImageId, RenderImage, canvas, prelude::*, px};
+use gpui::{AnyElement, Corners, ImageId, RenderImage, canvas, div, prelude::*, px};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -106,13 +106,46 @@ impl Activity {
 struct DisplayImage {
     image: Option<(usize, usize, Arc<RenderImage>)>,
     retired: Vec<ImageId>,
+    /// The size last painted, in device pixels (the picture is made for it
+    /// before painting).
+    size: Option<(f32, f32)>,
+    /// The picture of another number of columns, fading out, and since when.
+    fading: Option<(Arc<RenderImage>, std::time::Instant)>,
 }
+
+/// The pictures of two numbers of columns fading into each other.
+const WAVE_FADE: std::time::Duration = std::time::Duration::from_millis(180);
+
 impl DisplayImage {
     fn invalidate(&mut self) {
         if let Some((_, _, image)) = self.image.take() {
             self.retired.push(image.id);
         }
+        if let Some((image, _)) = self.fading.take() {
+            self.retired.push(image.id);
+        }
     }
+
+    /// The opacity of the picture fading out, while it does.
+    fn fading_opacity(&mut self) -> Option<f32> {
+        let (_, since) = self.fading.as_ref()?;
+        let t = since.elapsed().as_secs_f32() / WAVE_FADE.as_secs_f32();
+        if t >= 1.0 {
+            if let Some((image, _)) = self.fading.take() {
+                self.retired.push(image.id);
+            }
+            return None;
+        }
+        Some(1.0 - t)
+    }
+}
+
+/// Columns for a waveform `device_width` pixels wide: a power of two, at
+/// least that many, so a resize squeezes the same picture rather than
+/// share the sound among columns anew at each pixel (which made the thin
+/// peaks shimmer); only past a doubling does it change, and then fade.
+fn wave_columns(device_width: f32) -> usize {
+    (device_width.ceil().max(1.0) as usize).next_power_of_two().clamp(1, 4096)
 }
 
 fn rasterize_peaks(peaks: &Peaks, columns: usize, height: usize) -> image::RgbaImage {
@@ -852,42 +885,83 @@ impl Waveform {
         std::mem::take(&mut self.display_image.borrow_mut().retired)
     }
     pub(super) fn element(&self, height: f32, top: f32, resizing: bool) -> AnyElement {
-        let peaks = self.peaks.clone();
         let display_image = self.display_image.clone();
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                let Some(peaks) = &peaks else {
-                    return;
-                };
-                let w = f32::from(bounds.size.width);
-                let h = f32::from(bounds.size.height);
-                if w <= 0.0 || h <= 0.0 || peaks.is_empty() {
-                    return;
-                }
-                let columns = (w.ceil() as usize).clamp(1, 4096);
+        let (current, fading) = {
+            let mut display = display_image.borrow_mut();
+            if let (Some(peaks), Some((w, h))) = (self.peaks.as_ref().filter(|p| !p.is_empty()), display.size)
+                && w > 0.0
+                && h > 0.0
+            {
+                let columns = wave_columns(w);
                 let rows = (h.ceil() as usize).clamp(1, 1024);
-                let mut display = display_image.borrow_mut();
                 if display.image.as_ref().is_none_or(|(c, r, _)| !resizing && (*c != columns || *r != rows)) {
-                    display.invalidate();
-                    let image = rasterize_peaks(peaks, columns, rows);
-                    display.image = Some((
-                        columns,
-                        rows,
-                        Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image)])),
-                    ));
+                    let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(rasterize_peaks(
+                        peaks, columns, rows
+                    ))]));
+                    match display.image.take() {
+                        // Other columns: the old picture fades out.
+                        Some((c, _, old)) if c != columns => {
+                            if let Some((older, _)) = display.fading.replace((old, std::time::Instant::now())) {
+                                display.retired.push(older.id);
+                            }
+                        }
+                        Some((_, _, old)) => display.retired.push(old.id),
+                        None => {}
+                    }
+                    display.image = Some((columns, rows, image));
                 }
-                if let Some((_, _, image)) = &display.image {
-                    let _ = window.paint_image(bounds, Corners::default(), image.clone(), 0, false);
-                }
-            },
-        )
-        .absolute()
-        .top(px(top))
-        .left_0()
-        .w_full()
-        .h(px(height))
-        .into_any_element()
+            }
+            let fading = display.fading_opacity().zip(display.fading.as_ref().map(|(image, _)| image.clone()));
+            (display.image.as_ref().map(|(_, _, image)| image.clone()), fading)
+        };
+        let measure = display_image.clone();
+        let picture = |image: Option<Arc<RenderImage>>| {
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    if let Some(image) = &image {
+                        let _ = window.paint_image(bounds, Corners::default(), image.clone(), 0, false);
+                    }
+                },
+            )
+            .size_full()
+        };
+        div()
+            .absolute()
+            .top(px(top))
+            .left_0()
+            .w_full()
+            .h(px(height))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .opacity(fading.as_ref().map_or(1.0, |(o, _)| 1.0 - o))
+                    .child(picture(current))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let scale = window.scale_factor();
+                                let size =
+                                    Some((f32::from(bounds.size.width) * scale, f32::from(bounds.size.height) * scale));
+                                let mut display = measure.borrow_mut();
+                                if display.size != size {
+                                    display.size = size;
+                                    window.request_animation_frame();
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    ),
+            )
+            .when_some(fading, |d, (opacity, old)| {
+                d.child(div().absolute().size_full().opacity(opacity).child(picture(Some(old)))).child(
+                    canvas(|_, _, _| (), |_, _, window, _| window.request_animation_frame()).absolute().size_full(),
+                )
+            })
+            .into_any_element()
     }
 }
 
