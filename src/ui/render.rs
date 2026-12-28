@@ -1,5 +1,7 @@
 //! Rendering of the main window.
 
+#[path = "screenshot_overlay.rs"]
+mod screenshot_overlay;
 #[path = "subtitle_bitmap.rs"]
 mod subtitle_bitmap;
 #[path = "subtitle_fonts.rs"]

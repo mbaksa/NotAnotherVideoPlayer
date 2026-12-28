@@ -10344,7 +10344,11 @@ impl PlayerView {
             (ms / 1000) % 60,
             ms % 1000
         );
-        self.player.screenshot(self.settings.screenshot_dir().join(file), self.settings.screenshot_kind);
+        let kind = self.settings.screenshot_kind;
+        let overlay = (kind != crate::engine::ScreenshotKind::Unprocessed && self.settings.screenshot_subtitles)
+            .then(|| self.screenshot_overlay(cx))
+            .flatten();
+        self.player.screenshot(self.settings.screenshot_dir().join(file), kind, overlay);
     }
 
     // ───────────────────────── tray ─────────────────────────

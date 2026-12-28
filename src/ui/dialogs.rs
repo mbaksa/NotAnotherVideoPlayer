@@ -5704,6 +5704,16 @@ impl PlayerView {
                             cx,
                         ),
                     ))
+                    .when(s.screenshot_kind != crate::engine::ScreenshotKind::Unprocessed, |d| {
+                        d.child(self.toggle_row(
+                            "screenshot-subs",
+                            "Include subtitles in screenshots",
+                            Some("The subtitles on screen are drawn into the screenshot, as large as they are shown"),
+                            s.screenshot_subtitles,
+                            |t, _| t.settings.screenshot_subtitles = !t.settings.screenshot_subtitles,
+                            cx,
+                        ))
+                    })
                     .child(self.section("Image sequences"))
                     .child(self.toggle_row(
                         "imgseq",

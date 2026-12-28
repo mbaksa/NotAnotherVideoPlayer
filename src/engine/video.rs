@@ -597,7 +597,8 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         // A screenshot the picture shown couldn't give (see
         // `Player::screenshot`): this one as decoded, before it is resized.
         let shots = std::mem::take(&mut *ctx.screenshot_req.lock());
-        let shots: Vec<_> = shots.into_iter().map(|(path, kind)| (path, kind, frame.clone_ref())).collect();
+        let shots: Vec<_> =
+            shots.into_iter().map(|(path, kind, overlay)| (path, kind, overlay, frame.clone_ref())).collect();
         let mut on_gpu = false;
         if dec.is_hw(&frame) {
             let decoded = (frame.width(), frame.height(), frame_sar(&frame, &info));
@@ -629,7 +630,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             color = Some((wanted, resolved));
         }
         let lut = color.as_ref().and_then(|(_, r)| r.as_ref()).map(|r| r.lut.as_path());
-        for (path, kind, native) in shots {
+        for (path, kind, overlay, native) in shots {
             let sar = frame_sar(&frame, &info);
             let native = native.and_then(|f| {
                 if !dec.is_hw(&f) {
@@ -640,7 +641,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             });
             match native {
                 Some(native) if kind == ScreenshotKind::Unprocessed => {
-                    super::present::save_screenshot(ctx.clone(), native, sar, path);
+                    super::present::save_screenshot(ctx.clone(), native, sar, path, overlay);
                 }
                 Some(native) => {
                     let job = SourceShot {
@@ -651,7 +652,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                         lut: lut.map(std::path::Path::to_path_buf),
                     };
                     let ctx = ctx.clone();
-                    std::thread::spawn(move || job.save(ctx, native, sar, path));
+                    std::thread::spawn(move || job.save(ctx, native, sar, path, overlay));
                 }
                 None => ctx.emit(PlayerEvent::Warning("Screenshot failed".into())),
             }
@@ -860,7 +861,14 @@ struct SourceShot {
 }
 
 impl SourceShot {
-    fn save(self, ctx: Arc<SessionCtx>, mut native: Frame, sar: f64, path: std::path::PathBuf) {
+    fn save(
+        self,
+        ctx: Arc<SessionCtx>,
+        mut native: Frame,
+        sar: f64,
+        path: std::path::PathBuf,
+        overlay: Option<Arc<ShotOverlay>>,
+    ) {
         // No window to fit, no upscaling, the colour transform on the CPU
         // (a graph of its own on the GPU takes long to build).
         let huge = (u32::MAX / 4, u32::MAX / 4);
@@ -876,7 +884,7 @@ impl SourceShot {
             false,
         );
         if chain.desc.is_empty() {
-            return super::present::save_screenshot(ctx, native, sar, path);
+            return super::present::save_screenshot(ctx, native, sar, path, overlay);
         }
         let filtered = make_graph(&native, &self.info, &chain).and_then(|mut g| {
             g.push(&mut native)?;
@@ -887,7 +895,7 @@ impl SourceShot {
         match filtered {
             Ok(out) => {
                 let sar = frame_sar(&out, &self.info);
-                super::present::save_screenshot(ctx, out, sar, path);
+                super::present::save_screenshot(ctx, out, sar, path, overlay);
             }
             Err(e) => {
                 log::warn!("screenshot: filtering failed: {e:#}");

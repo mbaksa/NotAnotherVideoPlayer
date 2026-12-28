@@ -100,6 +100,96 @@ pub enum ScreenshotKind {
     Unprocessed,
 }
 
+/// What is drawn over a screenshot (the subtitles on screen): pictures
+/// placed in fractions of the picture, so they land where they were shown
+/// whatever size the screenshot is.
+#[derive(Debug, Default)]
+pub struct ShotOverlay {
+    pub items: Vec<OverlayItem>,
+}
+
+#[derive(Debug)]
+pub struct OverlayItem {
+    /// Left, top, width and height, as fractions of the picture's.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub width: u32,
+    pub height: u32,
+    /// RGBA, straight alpha.
+    pub rgba: Vec<u8>,
+}
+
+impl ShotOverlay {
+    /// Draws the items over `rgba` (straight alpha, `w`×`h`), each resized
+    /// (bilinear) to where it goes.
+    pub fn draw(&self, rgba: &mut [u8], w: u32, h: u32) {
+        for it in &self.items {
+            if it.width == 0 || it.height == 0 || it.rgba.len() < (it.width * it.height * 4) as usize {
+                continue;
+            }
+            let (x0, y0) = (it.x * w as f32, it.y * h as f32);
+            let (dw, dh) = (it.w * w as f32, it.h * h as f32);
+            if dw <= 0.0 || dh <= 0.0 {
+                continue;
+            }
+            let (sx, sy) = (it.width as f32 / dw, it.height as f32 / dh);
+            let x_from = x0.floor().max(0.0) as u32;
+            let x_to = ((x0 + dw).ceil() as u32).min(w);
+            let y_from = y0.floor().max(0.0) as u32;
+            let y_to = ((y0 + dh).ceil() as u32).min(h);
+            for y in y_from..y_to {
+                for x in x_from..x_to {
+                    let src = it.sample((x as f32 + 0.5 - x0) * sx - 0.5, (y as f32 + 0.5 - y0) * sy - 0.5);
+                    let a = src[3];
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let i = (y as usize * w as usize + x as usize) * 4;
+                    let da = rgba[i + 3] as f32 / 255.0;
+                    let out_a = a + da * (1.0 - a);
+                    for c in 0..3 {
+                        let d = rgba[i + c] as f32 / 255.0;
+                        let v = (src[c] * a + d * da * (1.0 - a)) / out_a.max(1e-6);
+                        rgba[i + c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                    }
+                    rgba[i + 3] = (out_a * 255.0).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+impl OverlayItem {
+    /// Bilinear (the edge pixels repeated beyond), premultiplied while
+    /// mixed; colours and alpha in 0..1.
+    fn sample(&self, x: f32, y: f32) -> [f32; 4] {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let (fx, fy) = (x.floor(), y.floor());
+        let (tx, ty) = (x - fx, y - fy);
+        let mut acc = [0.0f32; 4];
+        for (dy, wy) in [(0, 1.0 - ty), (1, ty)] {
+            for (dx, wx) in [(0, 1.0 - tx), (1, tx)] {
+                let (px, py) = ((fx as i32 + dx).clamp(0, w - 1), (fy as i32 + dy).clamp(0, h - 1));
+                let i = (py as usize * self.width as usize + px as usize) * 4;
+                let a = self.rgba[i + 3] as f32 / 255.0 * wx * wy;
+                for c in 0..3 {
+                    acc[c] += self.rgba[i + c] as f32 / 255.0 * a;
+                }
+                acc[3] += a;
+            }
+        }
+        let a = acc[3];
+        if a > 0.0 {
+            for c in acc.iter_mut().take(3) {
+                *c /= a;
+            }
+        }
+        acc
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TrackKind {
     Video,
@@ -1016,5 +1106,34 @@ mod tests {
         assert_eq!(locale_language("sr@latin").as_deref(), Some("sr"));
         assert_eq!(locale_language("C"), None);
         assert_eq!(locale_language("POSIX"), None);
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    #[test]
+    fn an_overlay_lands_where_it_was_placed_at_any_size() {
+        // A half-transparent white square over the picture's lower right quarter.
+        let overlay = ShotOverlay {
+            items: vec![OverlayItem {
+                x: 0.5,
+                y: 0.5,
+                w: 0.5,
+                h: 0.5,
+                width: 2,
+                height: 2,
+                rgba: [255, 255, 255, 128].repeat(4),
+            }],
+        };
+        for size in [4u32, 10] {
+            let mut rgba = [0, 0, 0, 255].repeat((size * size) as usize);
+            overlay.draw(&mut rgba, size, size);
+            let at = |x: u32, y: u32| rgba[((y * size + x) * 4) as usize];
+            assert_eq!(at(0, 0), 0, "outside");
+            assert_eq!(at(size - 1, size - 1), 128, "inside");
+            assert_eq!(rgba[((size * size - 1) * 4 + 3) as usize], 255, "still opaque");
+        }
     }
 }

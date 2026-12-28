@@ -224,6 +224,9 @@ pub struct SeekTarget {
     pub audio: i32,
 }
 
+/// A screenshot for the video thread: where, what, and what is drawn over it.
+pub type ScreenshotRequest = (PathBuf, ScreenshotKind, Option<Arc<ShotOverlay>>);
+
 /// Everything shared by the threads of one opened file.
 pub struct SessionCtx {
     pub id: u64,
@@ -296,7 +299,7 @@ pub struct SessionCtx {
     pub last_frame: Mutex<Option<present::LastFrame>>,
     /// Screenshots for the video thread to take from the next picture it
     /// decodes (see `Player::screenshot`).
-    pub screenshot_req: Mutex<Vec<(PathBuf, ScreenshotKind)>>,
+    pub screenshot_req: Mutex<Vec<ScreenshotRequest>>,
     pub sub_canvas: AtomicU64,
     /// The backdrop the screen lays this session's transparent pictures
     /// over (set by the video thread; see `alpha`). A picture reaching the
@@ -1341,7 +1344,8 @@ impl Player {
     /// shown serves where it is what was asked for; otherwise the video thread
     /// takes the next one it decodes, and a paused picture is decoded again
     /// (within this playback: nothing is opened again).
-    pub fn screenshot(&self, path: PathBuf, kind: ScreenshotKind) {
+    /// `overlay` is drawn over it (the subtitles on screen).
+    pub fn screenshot(&self, path: PathBuf, kind: ScreenshotKind, overlay: Option<Arc<ShotOverlay>>) {
         let Some(s) = &self.session else { return };
         let shown_serves = s.ctx.last_frame.lock().as_ref().is_some_and(|l| match kind {
             ScreenshotKind::Displayed => true,
@@ -1349,10 +1353,10 @@ impl Player {
             ScreenshotKind::Unprocessed => false,
         });
         if shown_serves {
-            present::screenshot_async(s.ctx.clone(), path);
+            present::screenshot_async(s.ctx.clone(), path, overlay);
             return;
         }
-        s.ctx.screenshot_req.lock().push((path, kind));
+        s.ctx.screenshot_req.lock().push((path, kind, overlay));
         let seekable = self.with_state(|st| st.media.as_ref().is_some_and(|m| m.seekable && !m.is_live));
         if seekable && (self.paused() || s.ctx.eof.load(Ordering::Acquire)) {
             let pos = s.ctx.position();

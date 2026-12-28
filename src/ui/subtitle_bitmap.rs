@@ -25,6 +25,9 @@ impl Rasterizer {
         Self { fonts, cache: SwashCache::new() }
     }
 
+    /// RGBA (straight alpha) of `text`, white, with a black outline when
+    /// `outline` is set.
+    #[allow(clippy::too_many_arguments)]
     fn render(
         &mut self,
         text: &str,
@@ -33,7 +36,8 @@ impl Rasterizer {
         font_size: f32,
         logical_width: f32,
         scale: f32,
-    ) -> Option<(Arc<RenderImage>, u32, u32)> {
+        outline: bool,
+    ) -> Option<(Vec<u8>, u32, u32)> {
         let line_height = font_size * 1.22;
         let metrics = Metrics::new(font_size * scale, line_height * scale);
         let mut buffer = Buffer::new(&mut self.fonts, metrics);
@@ -107,8 +111,9 @@ impl Rasterizer {
         let out_w = right - left;
         let out_h = ah;
         let radius = (font_size * scale / 16.0).max(1.2 * scale).round().max(1.0) as i32;
+        let stroke = outline;
         let mut outline = vec![0u8; out_w as usize * out_h as usize];
-        for y in 0..ah as i32 {
+        for y in (0..ah as i32).filter(|_| stroke) {
             for x in left as i32..right as i32 {
                 let a = alpha[y as usize * aw as usize + x as usize];
                 if a == 0 {
@@ -144,9 +149,7 @@ impl Rasterizer {
                 rgba[i * 4 + 3] = (a * 255.0).round() as u8;
             }
         }
-        let bitmap = image::RgbaImage::from_raw(out_w, out_h, rgba)?;
-        let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(bitmap)]));
-        Some((image, out_w, out_h))
+        Some((rgba, out_w, out_h))
     }
 }
 
@@ -177,5 +180,20 @@ pub fn render_line(
     width: f32,
     scale: f32,
 ) -> Option<(Arc<RenderImage>, u32, u32)> {
-    RASTERIZER.with(|r| r.borrow_mut().render(text, family, weight, font, width, scale))
+    let (rgba, w, h) = RASTERIZER.with(|r| r.borrow_mut().render(text, family, weight, font, width, scale, true))?;
+    let bitmap = image::RgbaImage::from_raw(w, h, rgba)?;
+    Some((Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(bitmap)])), w, h))
+}
+
+/// A line as straight-alpha RGBA pixels (for screenshots): outlined, or
+/// the fill alone. With its padding (see [`padding`]) around it.
+pub fn render_line_rgba(
+    text: &str,
+    family: &str,
+    weight: u16,
+    font: f32,
+    width: f32,
+    outline: bool,
+) -> Option<(Vec<u8>, u32, u32)> {
+    RASTERIZER.with(|r| r.borrow_mut().render(text, family, weight, font, width, 1.0, outline))
 }

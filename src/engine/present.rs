@@ -1373,7 +1373,7 @@ impl LastFrame {
 }
 
 /// Saves the last picture shown as PNG, at the size it was prepared at.
-pub fn screenshot_async(ctx: Arc<SessionCtx>, path: PathBuf) {
+pub fn screenshot_async(ctx: Arc<SessionCtx>, path: PathBuf, overlay: Option<Arc<ShotOverlay>>) {
     let frame = ctx.last_frame.lock().as_ref().and_then(|l| l.frame.clone_ref().map(|f| (f, l.sar)));
     let Some((mut frame, sar)) = frame else {
         ctx.emit(PlayerEvent::Warning("No picture to capture".into()));
@@ -1388,12 +1388,12 @@ pub fn screenshot_async(ctx: Arc<SessionCtx>, path: PathBuf) {
         }
         frame = sw;
     }
-    save_screenshot(ctx, frame, sar, path);
+    save_screenshot(ctx, frame, sar, path, overlay);
 }
 
 /// Saves `frame` (in system memory) at its own resolution as PNG, on a
 /// thread of its own.
-pub fn save_screenshot(ctx: Arc<SessionCtx>, frame: Frame, sar: f64, path: PathBuf) {
+pub fn save_screenshot(ctx: Arc<SessionCtx>, frame: Frame, sar: f64, path: PathBuf, overlay: Option<Arc<ShotOverlay>>) {
     std::thread::spawn(move || {
         let mut conv = Converter::new();
         let (w, h) = output_size(frame.width(), frame.height(), sar, (u32::MAX / 2, u32::MAX / 2), false);
@@ -1403,6 +1403,9 @@ pub fn save_screenshot(ctx: Arc<SessionCtx>, frame: Frame, sar: f64, path: PathB
         };
         for px in bgra.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
+        }
+        if let Some(overlay) = overlay {
+            overlay.draw(&mut bgra, w, h);
         }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
