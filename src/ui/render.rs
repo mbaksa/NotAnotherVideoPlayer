@@ -1811,9 +1811,7 @@ impl PlayerView {
             })
             .when(filmstrip, |d| {
                 // Over frosted glass, bars need no plot of their own behind them.
-                let glass = window.is_fullscreen()
-                    && self.settings.fullscreen_glass
-                    && !self.settings.fullscreen_controls_beside;
+                let glass = window.is_fullscreen() && self.settings.fullscreen_glass && !self.controls_beside();
                 let t = if glass { Theme { surface: gpui::transparent_black(), ..t } } else { t };
                 let bitrate = || self.thumbnails.bitrate.element(&st, &self.settings, height, t);
                 let element = self.thumbnails.visualization(
@@ -2255,7 +2253,8 @@ impl PlayerView {
                         gpui::MouseButton::Right,
                         cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
                             let time = this.time_bounds.get();
-                            this.open_time_menu(time, cx)
+                            this.open_time_menu(time, cx);
+                            cx.stop_propagation();
                         }),
                     )
                     .into_any_element(),
@@ -2458,7 +2457,7 @@ impl PlayerView {
         }
 
         // Frosted glass begins a little above the bar: its handle goes there too.
-        let glass_edge = overlay && self.settings.fullscreen_glass && !self.settings.fullscreen_controls_beside;
+        let glass_edge = overlay && self.settings.fullscreen_glass && !self.controls_beside();
         let filmstrip = self.filmstrip_expected(fullscreen);
         let height = super::thumbnails::filmstrip_height(&self.settings, window, cx);
         // In a sequence the handle sets its lanes' height instead.
@@ -2485,7 +2484,23 @@ impl PlayerView {
             // Edge to edge, over the bar's padding.
             .when_some(sequence_panel, |d, panel| d.child(div().mx(px(-12.)).mt(px(-6.)).child(panel)))
             .when(!self.seek_bar_hidden(), |d| d.child(seek_row))
-            .child(div().flex().items_center().gap_2().child(left).child(center).child(right))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(left)
+                    .child(center)
+                    .child(right)
+                    // Right-click: how the controls show.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            this.open_controls_menu(ev.position, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
             .when(filmstrip || lanes.is_some(), |d| {
                 d.child(
                     div()
@@ -4889,10 +4904,7 @@ impl PlayerView {
 impl PlayerView {
     /// Whether frosted glass shows under the fullscreen controls now.
     fn glass_wanted(&self, window: &Window) -> bool {
-        self.settings.fullscreen_glass
-            && window.is_fullscreen()
-            && self.controls_visible()
-            && !self.settings.fullscreen_controls_beside
+        self.settings.fullscreen_glass && window.is_fullscreen() && self.controls_visible() && !self.controls_beside()
     }
 
     /// The frosted glass to draw under the fullscreen controls, made again
@@ -5213,7 +5225,7 @@ impl PlayerView {
         let side_card = self.side_card(super::side_card::Place::Picture, window, cx);
         let reserve = if fullscreen && self.controls_visible() { self.fullscreen_overlay_h() } else { 0. };
         // The picture beside the controls, not beneath them, if so set.
-        let beside = if self.settings.fullscreen_controls_beside { reserve } else { 0. };
+        let beside = if self.controls_beside() { reserve } else { 0. };
         let video = div().flex_1().min_w_0().min_h_0().flex().pb(px(beside)).child(self.video_area(window, cx));
         let main = div().relative().flex_1().min_h_0().flex().child(video).when(
             self.playlist_region_shown() && !detached,

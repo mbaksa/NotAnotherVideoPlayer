@@ -4536,6 +4536,21 @@ impl PlayerView {
     }
 
     /// The time's options, on a right-click on it.
+    /// The control bar's right-click menu: how the controls show.
+    pub(super) fn open_controls_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        use super::actions::{ToggleControlsAutohide, ToggleControlsBeside};
+        use super::menu::MenuItem as M;
+        let items = vec![
+            M::action("Hide the controls by themselves", |this, _, cx| this.toggle_controls_autohide(cx))
+                .checked(self.controls_autohide())
+                .shortcut_of(&ToggleControlsAutohide),
+            M::action("Fullscreen controls don't cover the picture", |this, _, cx| this.toggle_controls_beside(cx))
+                .checked(self.controls_beside())
+                .shortcut_of(&ToggleControlsBeside),
+        ];
+        self.open_menu(items, at, None, cx);
+    }
+
     pub(super) fn open_time_menu(&mut self, time: gpui::Bounds<Pixels>, cx: &mut Context<Self>) {
         let pos = gpui::point(time.left(), time.top() - px(4.));
         use super::menu::MenuItem as M;
@@ -10969,31 +10984,35 @@ impl PlayerView {
         if !self.controls_visible() {
             return true;
         }
-        !self.settings.controls_autohide
+        !self.controls_autohide()
             && self.last_activity.elapsed().as_secs_f64() >= self.settings.controls_autohide_secs.max(0.5)
             && !self.pointer_over_controls
             && self.drag.is_none()
             && self.dialog.is_none()
-            && self.player.is_active()
-            && !self.player.paused()
+            && self.playing_now()
     }
 
     pub fn controls_visible(&self) -> bool {
-        if self.in_fullscreen
-            && self.menu.as_ref().is_some_and(|m| m.playlist_context)
-            && self.player.is_active()
-            && !self.player.paused()
-        {
+        if self.in_fullscreen && self.menu.as_ref().is_some_and(|m| m.playlist_context) && self.playing_now() {
             return false;
         }
-        !self.settings.controls_autohide
+        !self.controls_autohide()
             || self.last_activity.elapsed().as_secs_f64() < self.settings.controls_autohide_secs.max(0.5)
             || self.pointer_over_controls
             || self.menu.is_some()
             || self.dialog.is_some()
             || self.drag.is_some()
-            || self.player.paused()
-            || !self.player.is_active()
+            || !self.playing_now()
+    }
+
+    /// Whether something plays now: a sequence by its own clock (its main
+    /// player stands empty where the chosen camera has no clip), else the
+    /// player.
+    fn playing_now(&self) -> bool {
+        match self.sequence_paused_state() {
+            Some(paused) => !paused,
+            None => self.player.is_active() && !self.player.paused(),
+        }
     }
 }
 

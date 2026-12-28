@@ -1693,7 +1693,7 @@ impl PlayerView {
         let layout =
             if fullscreen { self.settings.sequence_small_grid_fullscreen } else { self.settings.sequence_small_grid };
         let Some(seq) = self.sequence.as_ref() else { return super::picture::Corner { inset: 0.0, layout } };
-        let inset = if !fullscreen || !self.controls_visible() || self.settings.fullscreen_controls_beside {
+        let inset = if !fullscreen || !self.controls_visible() || self.controls_beside() {
             0.0
         } else {
             self.sequence_overlay_h(seq)
@@ -1792,11 +1792,52 @@ impl PlayerView {
             .map(|i| cameras[i])
     }
 
-    /// Fullscreen controls beside the picture or over it (a button and a key).
+    /// Whether the controls hide by themselves, for what plays.
+    pub(super) fn controls_autohide(&self) -> bool {
+        let own = match self.sequence.as_ref().map(|seq| seq.model.wall_clock.is_some()) {
+            Some(true) => self.settings.surveillance_controls_autohide,
+            Some(false) => self.settings.sequence_controls_autohide,
+            None => None,
+        };
+        own.unwrap_or(self.settings.controls_autohide)
+    }
+
+    /// Whether the fullscreen controls take their own room, for what plays.
+    pub(super) fn controls_beside(&self) -> bool {
+        let own = match self.sequence.as_ref().map(|seq| seq.model.wall_clock.is_some()) {
+            Some(true) => self.settings.surveillance_controls_beside,
+            Some(false) => self.settings.sequence_controls_beside,
+            None => None,
+        };
+        own.unwrap_or(self.settings.fullscreen_controls_beside)
+    }
+
+    /// Sets the controls' autohide or beside for what plays: a sequence
+    /// keeps its kind's, videos the general setting.
+    fn set_controls(&mut self, autohide: Option<bool>, beside: Option<bool>) {
+        let s = &mut self.settings;
+        match self.sequence.as_ref().map(|seq| seq.model.wall_clock.is_some()) {
+            Some(true) => {
+                s.surveillance_controls_autohide = autohide.or(s.surveillance_controls_autohide);
+                s.surveillance_controls_beside = beside.or(s.surveillance_controls_beside);
+            }
+            Some(false) => {
+                s.sequence_controls_autohide = autohide.or(s.sequence_controls_autohide);
+                s.sequence_controls_beside = beside.or(s.sequence_controls_beside);
+            }
+            None => {
+                s.controls_autohide = autohide.unwrap_or(s.controls_autohide);
+                s.fullscreen_controls_beside = beside.unwrap_or(s.fullscreen_controls_beside);
+            }
+        }
+        s.save();
+    }
+
+    /// Fullscreen controls beside the picture or over it (a button, a key
+    /// and the control bar's right-click menu).
     pub(super) fn toggle_controls_beside(&mut self, cx: &mut Context<Self>) {
-        self.settings.fullscreen_controls_beside = !self.settings.fullscreen_controls_beside;
-        self.settings.save();
-        let on = self.settings.fullscreen_controls_beside;
+        let on = !self.controls_beside();
+        self.set_controls(None, Some(on));
         self.osd(
             if on { "Fullscreen controls beside the picture" } else { "Fullscreen controls over the picture" },
             cx,
@@ -1806,9 +1847,8 @@ impl PlayerView {
 
     /// Whether the controls hide by themselves (a button and a key).
     pub(super) fn toggle_controls_autohide(&mut self, cx: &mut Context<Self>) {
-        self.settings.controls_autohide = !self.settings.controls_autohide;
-        self.settings.save();
-        let on = self.settings.controls_autohide;
+        let on = !self.controls_autohide();
+        self.set_controls(Some(on), None);
         self.osd(if on { "Controls hide by themselves" } else { "Controls stay shown" }, cx);
         cx.notify();
     }
@@ -3064,7 +3104,7 @@ impl PlayerView {
                 toggle(
                     "seq-autohide",
                     Icon::ControlsAutohide,
-                    self.settings.controls_autohide,
+                    self.controls_autohide(),
                     "Hide the controls by themselves",
                     &key(&super::actions::ToggleControlsAutohide),
                     Self::toggle_controls_autohide,
@@ -3072,7 +3112,7 @@ impl PlayerView {
                 toggle(
                     "seq-beside",
                     Icon::ControlsBeside,
-                    self.settings.fullscreen_controls_beside,
+                    self.controls_beside(),
                     "Fullscreen controls don't cover the picture",
                     &key(&super::actions::ToggleControlsBeside),
                     Self::toggle_controls_beside,

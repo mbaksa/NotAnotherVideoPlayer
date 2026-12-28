@@ -866,6 +866,12 @@ pub struct Settings {
     /// own room when they show: the picture moves up and shrinks instead of
     /// being covered.
     pub fullscreen_controls_beside: bool,
+    /// Sync sequences' own autohide and controls beside the picture, and
+    /// surveillance sequences' (wall clock): unset, the videos' above.
+    pub sequence_controls_autohide: Option<bool>,
+    pub sequence_controls_beside: Option<bool>,
+    pub surveillance_controls_autohide: Option<bool>,
+    pub surveillance_controls_beside: Option<bool>,
     /// In fullscreen, the picture under the controls is blurred, as frosted
     /// glass: the controls read better over a busy picture.
     pub fullscreen_glass: bool,
@@ -1167,6 +1173,10 @@ impl Default for Settings {
             drag_video_to_move_window: true,
             double_click_fullscreen: true,
             fullscreen_controls_beside: false,
+            sequence_controls_autohide: None,
+            sequence_controls_beside: None,
+            surveillance_controls_autohide: None,
+            surveillance_controls_beside: None,
             fullscreen_glass: false,
             fullscreen_glass_darken: crate::ui::glass::DARKEN,
             music_visualizer: true,

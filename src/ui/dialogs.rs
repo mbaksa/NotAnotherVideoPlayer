@@ -5013,7 +5013,7 @@ impl PlayerView {
                     ))
                     .child(self.row(
                         "Hide controls after",
-                        Some("In fullscreen and while the mouse is idle; off: the controls always show"),
+                        Some("In fullscreen and while the mouse is idle; off: the controls always show. For videos: sync and surveillance sequences keep their own (buttons in their timeline's header); right-click the control bar to change it for what plays"),
                         div()
                             .flex()
                             .items_center()
@@ -5043,7 +5043,7 @@ impl PlayerView {
                     .child(self.toggle_row(
                         "fs-controls-beside",
                         "Fullscreen controls don't cover the picture",
-                        Some("When the controls show, the picture moves up and shrinks to make room for them"),
+                        Some("When the controls show, the picture moves up and shrinks to make room for them. For videos: sync and surveillance sequences keep their own"),
                         s.fullscreen_controls_beside,
                         |t, _| t.settings.fullscreen_controls_beside = !t.settings.fullscreen_controls_beside,
                         cx,
@@ -5073,34 +5073,30 @@ impl PlayerView {
                             ),
                         ))
                     })
-                    .child(self.toggle_row(
-                        "music-visualizer",
+                    .child(self.row(
                         "Music visualizer",
-                        Some("While only sound plays: its spectrum, under the cover art over the cover blurred, rather than an empty screen"),
-                        s.music_visualizer,
-                        |t, _| t.settings.music_visualizer = !t.settings.music_visualizer,
-                        cx,
+                        Some("While only sound plays: its spectrum around or under the cover art, over the cover blurred, rather than an empty screen"),
+                        self.choice(
+                            "music-visualizer-style",
+                            {
+                                use crate::settings::MusicVisualizerStyle as M;
+                                vec![
+                                    ("None".into(), None),
+                                    ("Ribbon around the cover".into(), Some(M::Ribbon)),
+                                    ("Ring around the cover".into(), Some(M::Ring)),
+                                    ("Bars under the cover".into(), Some(M::Bars)),
+                                ]
+                            },
+                            s.music_visualizer.then_some(s.music_visualizer_style),
+                            |t, v, _| {
+                                t.settings.music_visualizer = v.is_some();
+                                if let Some(style) = v {
+                                    t.settings.music_visualizer_style = style;
+                                }
+                            },
+                            cx,
+                        ),
                     ))
-                    .when(s.music_visualizer, |d| {
-                        d.child(self.row(
-                            "Visualizer style",
-                            None,
-                            self.choice(
-                                "music-visualizer-style",
-                                {
-                                    use crate::settings::MusicVisualizerStyle as M;
-                                    vec![
-                                        ("Ribbon around the cover".into(), M::Ribbon),
-                                        ("Ring around the cover".into(), M::Ring),
-                                        ("Bars under the cover".into(), M::Bars),
-                                    ]
-                                },
-                                s.music_visualizer_style,
-                                |t, v, _| t.settings.music_visualizer_style = v,
-                                cx,
-                            ),
-                        ))
-                    })
                     .child(self.toggle_row(
                         "hideseek",
                         "Hide the seek bar while a timeline shows",
