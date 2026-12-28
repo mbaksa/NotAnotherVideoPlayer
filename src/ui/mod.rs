@@ -39,6 +39,7 @@ mod search_combo;
 mod sequence_view;
 pub mod shell;
 mod shuttle;
+mod side_card;
 mod subclipping;
 pub mod text_input;
 pub mod theme;

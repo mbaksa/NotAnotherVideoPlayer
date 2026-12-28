@@ -239,6 +239,20 @@ impl PlayerView {
         (same(w.menu, here), same(w.dialog, here))
     }
 
+    /// Sets the player window's title, also when `window` is the
+    /// playlist's (an item played from there).
+    pub(super) fn set_player_title(&self, title: &str, window: &mut Window, cx: &mut App) {
+        let main = self.windows.main;
+        if window.window_handle().window_id() == main.window_id() {
+            window.set_window_title(title);
+            return;
+        }
+        let title = title.to_string();
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, _| window.set_window_title(&title));
+        });
+    }
+
     /// Whether the menu and the dialog show in the player's window.
     pub(super) fn overlays_in_main(&mut self) -> (bool, bool) {
         let main = self.windows.main;
@@ -293,6 +307,8 @@ impl PlayerView {
             "Player PlaylistVisible"
         };
 
+        // Before the playlist, which clears and measures its rows again.
+        let side_card = self.side_card(super::side_card::Place::PlaylistWindow, window, cx);
         // The collection panel beside the playlist, which takes the rest.
         let mut row = div().flex_1().min_h_0().flex();
         let mut rest = width;
@@ -326,6 +342,10 @@ impl PlayerView {
                     cx.notify();
                 }
                 this.playlist_previews.pointer = Some(ev.position);
+                // The player's tick can't read the pointer here.
+                if this.update_playlist_bitrate(window, cx) {
+                    cx.notify();
+                }
                 if this.cache_badges.audio_hover.as_ref().is_some_and(|h| !h.bounds.contains(&ev.position)) {
                     this.cache_badges.audio_hover = None;
                     cx.notify();
@@ -361,8 +381,9 @@ impl PlayerView {
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered {
                     this.playlist_previews.pointer = None;
-                    let had =
-                        this.playlist_previews.hover.take().is_some() | this.cache_badges.audio_hover.take().is_some();
+                    let had = this.playlist_previews.hover.take().is_some()
+                        | this.cache_badges.audio_hover.take().is_some()
+                        | this.playlist_bitrate.update(None);
                     if had {
                         this.refresh_playlist_hover(cx);
                         cx.notify();
@@ -377,6 +398,9 @@ impl PlayerView {
             }));
         root = self.register_actions_in(root, Some(self.windows.main), cx);
         root = root.child(row);
+        if let Some(card) = side_card {
+            root = root.child(card);
+        }
         if self.collection_panel.open
             && let Some(preview) = self.collection_scrub_popup(window, cx)
         {

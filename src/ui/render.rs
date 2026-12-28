@@ -25,7 +25,7 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, Corners, CursorStyle, Decorations, Div, DragMoveEvent,
     ElementId, ExternalPaths, Focusable, Hsla, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
     RenderImage, ResizeEdge, Resource, ScrollDelta, ScrollWheelEvent, SharedString, Stateful, StyleRefinement, Window,
-    WindowControlArea, canvas, deferred, div, img, point, prelude::*, px, relative, rgba, size,
+    WindowControlArea, canvas, div, img, point, prelude::*, px, relative, rgba, size,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -177,7 +177,7 @@ pub(super) fn audio_zoom_preview(
 
 /// Fit the side preview including its padding (the time is over it). Waveforms
 /// have no native image resolution, so use the medium reference dimensions.
-fn playlist_side_display_dimensions(
+pub(super) fn playlist_side_display_dimensions(
     settings: crate::settings::ThumbnailDisplaySettings,
     image: Option<(u32, u32)>,
     available: (f32, f32),
@@ -4335,6 +4335,10 @@ impl PlayerView {
     }
 
     pub(super) fn update_playlist_bitrate(&mut self, window: &Window, cx: &App) -> bool {
+        // The playlist's own window keeps it up to date (its rows, its hover).
+        if self.playlist_elsewhere(window) {
+            return false;
+        }
         let request = self.playlist_bitrate_target(window, cx).map(|(request, _, _)| request);
         self.playlist_bitrate.update(request)
     }
@@ -4865,7 +4869,7 @@ impl PlayerView {
             || self.dialog.is_some()
             || cx.has_active_drag()
             || self.playlist_pan.is_some()
-            || !window.is_window_hovered()
+            || (!detached && !window.is_window_hovered())
             || (!super::playlist_thumbnails::PlaylistPreviews::mode(&self.settings).scrubbing()
                 && self.menu.as_ref().and_then(|m| m.playlist_item).is_none())
             || self.cache_badges.audio_hover.as_ref().is_some_and(|h| !h.bounds.contains(&window.mouse_position()))
@@ -4919,19 +4923,7 @@ impl PlayerView {
 
         let autohide = self.playlist_autohide();
         // The playlist clears and measures its visible rows again during this render.
-        let scrub_bitrate = self.playlist_bitrate_target(window, cx).and_then(|(request, fraction, row_top)| {
-            self.playlist_bitrate.preview(&request).map(|preview| (preview, fraction, row_top))
-        });
-        let playlist_thumbnail_mode = super::playlist_thumbnails::PlaylistPreviews::mode(&self.settings);
-        let static_side_row = if playlist_thumbnail_mode == PlaylistThumbnails::InlineSide
-            && window.is_window_hovered()
-            && self.playlist_pan.is_none()
-            && self.drag.is_none()
-        {
-            self.playlist_item_at(window.mouse_position())
-        } else {
-            None
-        };
+        let side_card = self.side_card(super::side_card::Place::Picture, window, cx);
         let reserve = if fullscreen && self.controls_visible() { self.fullscreen_overlay_h() } else { 0. };
         // The picture beside the controls, not beneath them, if so set.
         let beside = if self.settings.fullscreen_controls_beside { reserve } else { 0. };
@@ -5251,225 +5243,8 @@ impl PlayerView {
         if client_decor && !window.is_maximized() {
             root = root.child(self.resize_handles());
         }
-        let side_thumbnails = playlist_thumbnail_mode.side();
-        // Beside the picture: not from a playlist in a window of its own.
-        if self.playlist_shown()
-            && !detached
-            && self.dialog.is_none()
-            && self.menu.as_ref().is_none_or(|m| !m.playlist_context)
-            && !self.editing_volume
-            && !cx.has_active_drag()
-            && (side_thumbnails || scrub_bitrate.is_some())
-        {
-            let audio = self.cache_badges.audio_hover.as_ref().filter(|_| side_thumbnails).and_then(|h| {
-                if !h.bounds.contains(&window.mouse_position())
-                    || !self.playlist.items.iter().any(|it| {
-                        it.id == h.entry.id()
-                            && super::cache_badges::Entry::new(it, &self.settings).as_ref() == Some(&h.entry)
-                    })
-                {
-                    return None;
-                }
-                let peaks = self.cache_badges.audio_peaks(&h.entry)?;
-                Some((
-                    None,
-                    Some((peaks, h.duration, h.fraction)),
-                    format_time(h.duration * f64::from(h.fraction)),
-                    h.bounds.top(),
-                ))
-            });
-            let side = audio
-                .or_else(|| {
-                    if !side_thumbnails {
-                        return None;
-                    }
-                    let h = self.playlist_previews.hover.as_ref()?;
-                    if !self.playlist.items.iter().any(|it| it.id == h.id) {
-                        return None;
-                    }
-                    let time = h.duration * f64::from(h.fraction);
-                    let preview = self
-                        .thumbnails
-                        .scrub_playlist(&h.key.path, h.key.spec(), time)
-                        .or_else(|| self.playlist_previews.scrub(&h.key, time).cloned())?;
-                    Some((Some(preview.clone()), None, format_time(preview.time), h.bounds.top()))
-                })
-                .or_else(|| {
-                    let (id, row_top) = static_side_row?;
-                    let item = self.playlist.items.iter().find(|item| item.id == id)?;
-                    let key = super::playlist_thumbnails::Key::new(item, &self.settings)?;
-                    let duration = item.duration?;
-                    let target = key.representative_time(&self.settings, duration, item.thumbnail_selection);
-                    let default = duration * crate::engine::thumbnails::representative_fraction(&key.path);
-                    let preview = self
-                        .thumbnails
-                        .for_playlist(&key.path, key.spec(), target)
-                        .or_else(|| self.playlist_previews.cached_representative(&key, target, default))?;
-                    Some((Some(preview.clone()), None, format_time(preview.time), row_top))
-                });
-            // The hovered file's codecs and formats, under its picture.
-            let hovered_path = scrub_bitrate
-                .is_some()
-                .then(|| self.playlist_bitrate_target(window, cx).map(|(r, _, _)| r.path().to_path_buf()))
-                .flatten()
-                .or_else(|| {
-                    let id = self
-                        .cache_badges
-                        .audio_hover
-                        .as_ref()
-                        .filter(|h| h.bounds.contains(&window.mouse_position()))
-                        .map(|h| h.entry.id())
-                        .or_else(|| self.playlist_previews.hover.as_ref().map(|h| h.id))
-                        .or(static_side_row.map(|(id, _)| id))?;
-                    match &self.playlist.items.iter().find(|it| it.id == id)?.source {
-                        crate::engine::MediaSource::File(p) => Some(p.clone()),
-                        _ => None,
-                    }
-                });
-            let facts: Vec<String> = hovered_path
-                .as_deref()
-                .and_then(crate::engine::probe::cached_summary)
-                .map(|(video, audio)| video.into_iter().chain(audio).collect())
-                .unwrap_or_default();
-            if let Some(row_top) = scrub_bitrate.as_ref().map(|(_, _, y)| *y).or_else(|| side.as_ref().map(|s| s.3)) {
-                let display = self.settings.playlist_side_display;
-                let video_bounds = self.video_bounds.clone();
-                let control_bounds = self.control_bounds.clone();
-                let fullscreen_controls = fullscreen && self.controls_visible();
-                let playlist_overlay_width = if autohide {
-                    if self.collection_panel.open {
-                        px(self.collection_region_width(f32::from(window.viewport_size().width)))
-                    } else {
-                        px(self
-                            .settings
-                            .playlist_width
-                            .clamp(120., (f32::from(window.viewport_size().width) - 120.).max(120.)))
-                    }
-                } else {
-                    px(0.)
-                };
-                // Prepaint after the normal layout so the limit includes the actual
-                // visualization height, including adaptive sizing and fullscreen.
-                root = root.child(
-                    deferred(
-                        canvas(
-                            move |area, window, cx| {
-                                let video = video_bounds.get();
-                                let bottom =
-                                    (if fullscreen_controls { control_bounds.get().top() } else { video.bottom() })
-                                        .min(area.bottom());
-                                let top = video.top().max(area.top()) + px(4.);
-                                let right = (video.right() - playlist_overlay_width).min(area.right()) - px(6.);
-                                let left = video.left().max(area.left()) + px(4.);
-                                let available_width = f32::from(right - left);
-                                let available_height = f32::from(bottom - top - px(4.));
-                                let bitrate = scrub_bitrate.as_ref().filter(|(preview, _, _)| {
-                                    available_width >= 110. && available_height >= preview.height() + 6.
-                                });
-                                // Without its time line when the picture above has one.
-                                let bitrate_height = bitrate
-                                    .map_or(0., |(preview, _, _)| preview.height() - side.as_ref().map_or(0., |_| 18.));
-                                let image = side.as_ref().and_then(|(preview, audio, label, _)| {
-                                    let (width, height) = playlist_side_display_dimensions(
-                                        display,
-                                        preview.as_ref().map(|p| (p.width, p.height)),
-                                        (available_width, available_height - bitrate_height - facts.len() as f32 * 15.),
-                                    )?;
-                                    if width < 54. || height < 16. {
-                                        return None;
-                                    }
-                                    let content = if let Some((peaks, duration, fraction)) = audio {
-                                        audio_zoom_preview(peaks.clone(), *duration, *fraction, t.accent, width, height)
-                                    } else {
-                                        preview.as_ref()?.element(width, height)
-                                    };
-                                    Some((content, label.clone(), width, height))
-                                });
-                                if image.is_none() && bitrate.is_none() {
-                                    return None;
-                                }
-                                let bitrate_time = image.is_none();
-                                let bitrate_height = bitrate.map_or(0., |(preview, _, _)| {
-                                    preview.height() - if bitrate_time { 0. } else { 18. }
-                                });
-                                let image_width = image.as_ref().map_or(0., |(_, _, width, _)| width + 6.);
-                                let bitrate_width = bitrate.map_or(0., |_| available_width.min(246.));
-                                // Room for the facts' longest line (about 6 px a character).
-                                let facts_width =
-                                    facts.iter().map(|l| l.chars().count() as f32 * 6.2 + 12.).fold(0., f32::max);
-                                let width = px(image_width.max(bitrate_width).max(facts_width.min(available_width)));
-                                let facts_height = facts.len() as f32 * 15.;
-                                let height = px(6.
-                                    + bitrate_height
-                                    + facts_height
-                                    + image.as_ref().map_or(0., |(_, _, _, h)| *h));
-                                let y = row_top.clamp(top, (bottom - height - px(4.)).max(top));
-                                let mut card = div()
-                                    .w(width)
-                                    .h(height)
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .p(px(3.))
-                                    .rounded(px(5.))
-                                    .bg(Hsla { a: 1.0, ..t.popup })
-                                    .shadow_md();
-                                // The time over the picture's bottom right corner.
-                                if let Some((content, label, w, h)) = image {
-                                    card = card.child(
-                                        div().relative().flex_none().w(px(w)).h(px(h)).child(content).child(
-                                            div()
-                                                .absolute()
-                                                .right(px(3.))
-                                                .bottom(px(3.))
-                                                .px(px(4.))
-                                                .rounded(px(3.))
-                                                .bg(gpui::hsla(0., 0., 0., 0.6))
-                                                .text_size(px(11.))
-                                                .text_color(gpui::white())
-                                                .child(label),
-                                        ),
-                                    );
-                                }
-                                for line in &facts {
-                                    card = card.child(
-                                        div()
-                                            .h(px(15.))
-                                            .w_full()
-                                            .flex_none()
-                                            .truncate()
-                                            .text_center()
-                                            .text_size(px(11.))
-                                            .text_color(t.text_dim)
-                                            .child(line.clone()),
-                                    );
-                                }
-                                if let Some((preview, fraction, _)) = bitrate {
-                                    card = card.child(preview.element(*fraction, bitrate_time, t));
-                                }
-                                let mut element = card.into_any_element();
-                                element.prepaint_as_root(
-                                    point(right - width, y),
-                                    size(gpui::AvailableSpace::Definite(width), gpui::AvailableSpace::Definite(height)),
-                                    window,
-                                    cx,
-                                );
-                                Some(element)
-                            },
-                            |_, element, window, cx| {
-                                if let Some(mut element) = element {
-                                    element.paint(window, cx);
-                                }
-                            },
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    )
-                    .with_priority(5),
-                );
-            }
+        if let Some(card) = side_card {
+            root = root.child(card);
         }
         if !detached && let Some(preview) = self.collection_scrub_popup(window, cx) {
             root = root.child(preview);

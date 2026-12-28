@@ -1606,7 +1606,7 @@ impl PlayerView {
             .and_then(|item| item.custom_title.clone())
             .or_else(|| media.title.clone().filter(|t| !t.trim().is_empty()))
             .unwrap_or_else(|| media.source_name.clone());
-        window.set_window_title(&super::media_window_title(title));
+        self.set_player_title(&super::media_window_title(title), window, cx);
         if let Some(i) = self.playlist.current
             && let Some(it) = self.playlist.items.get_mut(i)
         {
@@ -1774,7 +1774,7 @@ impl PlayerView {
             self.load_counter += 1;
             self.settings.add_recent(&src);
             if let Some(it) = idx.and_then(|i| self.playlist.items.get(i)) {
-                window.set_window_title(&super::media_window_title(it.display_title()));
+                self.set_player_title(&super::media_window_title(it.display_title()), window, cx);
             }
         }
         // Keep the last picture for a seamless cut, unless nothing will replace it.
@@ -5568,7 +5568,7 @@ impl PlayerView {
 
     fn refresh_playlist_item_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(item) = self.playlist.current.and_then(|index| self.playlist.items.get(index)) {
-            window.set_window_title(&super::media_window_title(item.display_title()));
+            self.set_player_title(&super::media_window_title(item.display_title()), window, cx);
         }
         self.collection_panel.invalidate_media_previews();
         cx.notify();
@@ -7208,7 +7208,7 @@ impl PlayerView {
                 it.failed = false;
             }
             self.settings.add_recent(&item.source);
-            window.set_window_title(&super::media_window_title(item.display_title()));
+            self.set_player_title(&super::media_window_title(item.display_title()), window, cx);
             cx.notify();
             return;
         }
@@ -7235,7 +7235,7 @@ impl PlayerView {
             } else if let Some(it) = self.playlist.items.get_mut(idx) {
                 it.failed = true;
             }
-            window.set_window_title(&super::media_window_title(item.display_title()));
+            self.set_player_title(&super::media_window_title(item.display_title()), window, cx);
             cx.notify();
             return;
         }
@@ -7252,7 +7252,7 @@ impl PlayerView {
                     it.failed = false;
                 }
             }
-            window.set_window_title(&super::media_window_title(item.display_title()));
+            self.set_player_title(&super::media_window_title(item.display_title()), window, cx);
             cx.notify();
             return;
         }
@@ -7273,7 +7273,7 @@ impl PlayerView {
             }
             src => self.settings.add_recent(src),
         }
-        window.set_window_title(&super::media_window_title(item.display_title()));
+        self.set_player_title(&super::media_window_title(item.display_title()), window, cx);
         // The title list (for the DVD Titles menu); a disc played with its
         // menus has its own, and reading it meanwhile would make the drive seek.
         if let MediaSource::Dvd { path, title, .. } = &item.source
@@ -9005,7 +9005,7 @@ impl PlayerView {
                 self.player.load(src.clone(), LoadOptions { start_at, start_paused, ..Default::default() });
                 self.settings.add_recent(&src);
                 self.load_counter += 1;
-                window.set_window_title(&super::media_window_title(self.playlist.items[i].display_title()));
+                self.set_player_title(&super::media_window_title(self.playlist.items[i].display_title()), window, cx);
             }
             None => {
                 self.invalidate_untracked_playlist_edit();
@@ -9134,6 +9134,10 @@ impl PlayerView {
         if !new_shape && !panel_changed && !settling {
             return;
         }
+        // Settling from here even where the size already fits: the chrome
+        // can still change its height (the filmstrip comes after the first
+        // picture), and the window follows it then.
+        self.shape_resized = Some(Instant::now());
         let screen = screen_size(window, cx);
         let (max_w, max_h) = (f32::from(screen.width) * 0.95, f32::from(screen.height) * 0.95);
         let min = size(px(super::bar::min_window_width(&self.settings.bar_controls)), px(0.));
@@ -9917,7 +9921,7 @@ impl PlayerView {
         let old = self.frame.take();
         self.retire_frame(old);
         self.subs.clear();
-        window.set_window_title(APP_DISPLAY_NAME);
+        self.set_player_title(APP_DISPLAY_NAME, window, cx);
         cx.notify();
     }
 
