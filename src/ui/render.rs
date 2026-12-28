@@ -758,7 +758,8 @@ impl PlayerView {
         let chosen = self.sequence.as_ref().map(|s| s.active);
         let heard = self.sequence_heard_camera();
         let grid_focus = self.sequence_grid_focus();
-        let full_size = self.settings.decode_full_size;
+        let (full_single, full_multicam) =
+            (self.settings.full_resolution_single, self.settings.full_resolution_multicam);
         let grid_inset = self.sequence_grid_inset(fullscreen);
 
         // Subtitles at the current position.
@@ -809,8 +810,9 @@ impl PlayerView {
                 bcell.set(b);
                 // Tell the engine the size as soon as layout knows it, so a
                 // paused picture is redone for a resized window right away.
-                // With "Make pictures for the whole screen" they are made for
-                // the screen (the whole picture area if larger), which a
+                // With "Always prepare video at full resolution" (for videos
+                // alone and for multicam each) they are prepared for the
+                // screen (the whole picture area if larger), which a
                 // maximized or fullscreen window, or the focus key, may make
                 // them: sharp from the first frame there, and not decoded
                 // again. Off, for the size they are shown at now.
@@ -818,7 +820,8 @@ impl PlayerView {
                 let device = |size: gpui::Size<Pixels>| {
                     ((f32::from(size.width) * s).round() as u32, (f32::from(size.height) * s).round() as u32)
                 };
-                let room = if full_size {
+                let full = if grid_n > 0 { full_multicam } else { full_single };
+                let room = if full {
                     let area = device(b.size);
                     let screen = window.display(cx).map_or(area, |d| device(d.bounds().size));
                     (area.0.max(screen.0), area.1.max(screen.1))

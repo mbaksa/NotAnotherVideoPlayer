@@ -5002,6 +5002,15 @@ impl PlayerView {
                         cx,
                     ))
                     .child(self.toggle_row(
+                        "hideseek",
+                        "Hide the seek bar while a timeline shows",
+                        Some("A sequence's timeline has a playhead of its own: without the seek bar the picture gets more room"),
+                        s.hide_seek_bar_with_timeline,
+                        |t, _| t.settings.hide_seek_bar_with_timeline = !t.settings.hide_seek_bar_with_timeline,
+                        cx,
+                    ))
+                    .child(self.section("Time"))
+                    .child(self.toggle_row(
                         "remaining",
                         "Remaining time",
                         Some("The control bar shows the time left in place of the time now"),
@@ -5031,14 +5040,6 @@ impl PlayerView {
                         Some("Shows the time to the frame in the control bar and over the seek bar, and Jump to… takes it (hh:mm:ss:ff)"),
                         s.precise_time,
                         |t, _| t.settings.precise_time = !t.settings.precise_time,
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        "hideseek",
-                        "Hide the seek bar while a timeline shows",
-                        Some("A sequence's timeline has a playhead of its own: without the seek bar the picture gets more room"),
-                        s.hide_seek_bar_with_timeline,
-                        |t, _| t.settings.hide_seek_bar_with_timeline = !t.settings.hide_seek_bar_with_timeline,
                         cx,
                     ))
                     .child(self.section("Window"))
@@ -5861,13 +5862,31 @@ impl PlayerView {
                     .child(self.toggle_row("resolve-last-node", "Resolve: color transform on the last node", Some("NAVP's Resolve script puts the log-to-Rec.709 LUT on the clip's last node, after the grade (keep a free node before it: a node template, see the script). Off: on the first node"), s.resolve_transform_last_node, |t, _| t.settings.resolve_transform_last_node = !t.settings.resolve_transform_last_node, cx))
                     .child(self.toggle_row("tonemap", "HDR tone mapping", Some("Converts HDR10/HLG to standard range so it doesn't look washed out"), s.tone_map_hdr, |t, _| t.settings.tone_map_hdr = !t.settings.tone_map_hdr, cx))
                     .child(self.section("Scaling"))
-                    .child(self.toggle_row(
-                        "decode-full-size",
-                        "Make pictures for the whole screen",
-                        Some("Pictures are made as large as the screen and fitted to the window as they are shown, so maximizing, fullscreen or a sequence's camera made large (`) is sharp at once. It takes a faster graphics card; off, a picture that grows is blurred for a moment"),
-                        s.decode_full_size,
-                        |t, _| t.settings.decode_full_size = !t.settings.decode_full_size,
-                        cx,
+                    .child(self.row(
+                        "Always prepare video at full resolution",
+                        Some("Pictures are prepared for the whole screen and fitted to the window as they are shown, so maximizing, fullscreen or a camera made large (`) is sharp at once. Off, they are prepared for the window and blurred for a moment when it grows. Multicam prepares every camera that way, which takes a faster graphics card"),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap_2()
+                            .child(
+                                div().flex().items_center().gap_2().child("Individual videos").child(self.toggle(
+                                    "tg-full-single",
+                                    s.full_resolution_single,
+                                    |t, _| t.settings.full_resolution_single = !t.settings.full_resolution_single,
+                                    cx,
+                                )),
+                            )
+                            .child(
+                                div().flex().items_center().gap_2().child("Multicam").child(self.toggle(
+                                    "tg-full-multicam",
+                                    s.full_resolution_multicam,
+                                    |t, _| t.settings.full_resolution_multicam = !t.settings.full_resolution_multicam,
+                                    cx,
+                                )),
+                            )
+                            .into_any_element(),
                     ))
                     .child(self.row("Downscaling", Some("For pictures larger than the window"), self.choice("scale", vec![("Nearest neighbor".into(), ScaleQuality::Nearest), ("Linear".into(), ScaleQuality::Linear), ("Good (bicubic)".into(), ScaleQuality::Good), ("Best (Lanczos)".into(), ScaleQuality::Best)], s.scale_quality, |t, v, _| t.settings.scale_quality = v, cx)))
                     .children(self.upscaling_rows(cx));

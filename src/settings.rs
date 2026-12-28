@@ -876,13 +876,16 @@ pub struct Settings {
     /// shows its picture there; off, the cameras that can start at once do,
     /// and slower ones join as they catch up.
     pub sequence_wait_on_jump: bool,
-    /// Pictures are made for the whole screen, not the window (or a grid's
-    /// cell) they are in now, and fitted to it only as they are shown: sharp
-    /// at once when the window is maximized or made fullscreen, or a camera
-    /// made large, at the cost of decoding and filtering larger pictures (off
-    /// for slower graphics cards).
-    #[serde(alias = "sequence_full_size")]
-    pub decode_full_size: bool,
+    /// Pictures of a video played alone wait in the queue prepared for the
+    /// whole screen (or as decoded, if smaller), not for the window, and are
+    /// fitted to it only as they are shown: sharp at once when the window is
+    /// maximized or made fullscreen, for a little more work.
+    pub full_resolution_single: bool,
+    /// The same for every camera of a sequence's grid (not its cell's size):
+    /// one made large or fullscreen is sharp at once, at the cost of
+    /// preparing every camera large (off for slower graphics cards).
+    #[serde(alias = "sequence_full_size", alias = "decode_full_size")]
+    pub full_resolution_multicam: bool,
     /// Which stream of a surveillance camera plays, where it has two.
     pub stream_quality: StreamQuality,
     /// The audience track's fades, and the shortest applause on it (seconds).
@@ -1125,7 +1128,8 @@ impl Default for Settings {
             sequence_small_grid: SmallGrid::default(),
             surveillance_as_sequence: true,
             sequence_wait_on_jump: false,
-            decode_full_size: false,
+            full_resolution_single: true,
+            full_resolution_multicam: false,
             stream_quality: StreamQuality::High,
             applause_fade: 1.5,
             color_transform: Default::default(),
@@ -1933,6 +1937,16 @@ mod tests {
         let now: Settings = read_json(&path).unwrap();
         assert_eq!((now.seek_step, now.volume), (9.0, 0.5));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn full_resolution_keeps_the_earlier_choice_for_multicam() {
+        for old in ["sequence_full_size", "decode_full_size"] {
+            let s = Settings::from_value(serde_json::json!({ old: true })).unwrap();
+            assert!(s.full_resolution_multicam && s.full_resolution_single);
+        }
+        let s = Settings::default();
+        assert!(s.full_resolution_single && !s.full_resolution_multicam);
     }
 
     #[test]
