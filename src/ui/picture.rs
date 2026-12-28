@@ -309,6 +309,7 @@ fn paint_glass(
     );
     window.with_content_mask(Some(ContentMask { bounds: shown }), |window| {
         let _ = window.paint_image(at, Corners::default(), glass, 0, false);
+        window.paint_quad(gpui::fill(shown, gpui::black().opacity(glass::DARKEN)));
         if let Some(streaks) = streaks {
             let _ = window.paint_image(pane, Corners::default(), streaks.clone(), 0, false);
         }

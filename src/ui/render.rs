@@ -2430,6 +2430,8 @@ impl PlayerView {
             }
         }
 
+        // Frosted glass begins a little above the bar: its handle goes there too.
+        let glass_edge = overlay && self.settings.fullscreen_glass && !self.settings.fullscreen_controls_beside;
         let filmstrip = self.filmstrip_expected(fullscreen);
         let height = super::thumbnails::filmstrip_height(&self.settings, window, cx);
         // In a sequence the handle sets its lanes' height instead.
@@ -2461,7 +2463,8 @@ impl PlayerView {
                     div()
                         .id("timeline-resize")
                         .absolute()
-                        .top_0()
+                        // On the glass's edge, when there is glass (`glass::ABOVE_BAR`).
+                        .top(px(if glass_edge { -super::glass::ABOVE_BAR } else { 0. }))
                         .left_0()
                         .w_full()
                         // Above a sequence's header only its edge, clear of the chips.
@@ -5421,7 +5424,7 @@ impl PlayerView {
                     .bottom_0()
                     .left_0()
                     .right_0()
-                    .pt(px(40.))
+                    .pt(px(super::glass::FADE_ROOM))
                     .bg(gpui::linear_gradient(
                         0.,
                         gpui::linear_color_stop(rgba(0x000000d0), 0.),

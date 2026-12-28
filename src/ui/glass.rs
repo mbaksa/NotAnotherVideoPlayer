@@ -23,9 +23,14 @@ const RADIUS: i32 = 6;
 /// flickering as the picture changes). It is drawn that much larger,
 /// clipped to the picture, as the frames are.
 pub const PAD: u32 = 2;
-/// How far below the fullscreen controls' top (where their fade begins) the
-/// glass begins, in logical pixels.
-pub const TOP: f32 = 12.;
+/// How far below the top of the fullscreen controls' area (where their fade
+/// begins, [`FADE_ROOM`] above the bar itself) the glass begins, in logical
+/// pixels: a little above the bar, which [`ABOVE_BAR`] says by how much.
+pub const ABOVE_BAR: f32 = 8.;
+pub const FADE_ROOM: f32 = 40.;
+pub const TOP: f32 = FADE_ROOM - ABOVE_BAR;
+/// The glass is darkened by this much (0 to 1), so the controls read well.
+pub const DARKEN: f32 = 0.3;
 /// The streaks' picture is this many times smaller than the glass it covers.
 pub const STREAKS_SHRINK: f32 = 4.;
 
