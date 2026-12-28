@@ -424,6 +424,220 @@ impl PartialFilmstrip {
     }
 }
 
+/// Two barcodes fading into each other (another one chosen, or found).
+const BARCODE_FADE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A barcode at `height`: bars for one-row barcodes when `bars` gives a
+/// theme, otherwise its picture scaled to the strip (kept in `display`, made
+/// again for another size, mode or `version`).
+#[allow(clippy::too_many_arguments)]
+fn barcode_element(
+    barcode: Option<Arc<Barcode>>,
+    mode: TimelineVisualization,
+    height: f32,
+    resizing: bool,
+    bars: Option<super::theme::Theme>,
+    bar_span: &super::barcode::SharedBarSpan,
+    display: &Rc<RefCell<BarcodeDisplay>>,
+    version: u64,
+) -> AnyElement {
+    if let Some(theme) = bars
+        && mode.is_single_row_barcode()
+        && let Some(barcode) = barcode.as_ref().filter(|barcode| barcode.image.height() == 1)
+    {
+        return super::barcode::bar_graph(barcode.clone(), height, mode, theme, bar_span);
+    }
+    let display = display.clone();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let Some(source) = &barcode else {
+                return;
+            };
+            let w = f32::from(bounds.size.width);
+            let h = f32::from(bounds.size.height);
+            if w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            let scale = window.scale_factor();
+            let width = (w * scale).round().clamp(1.0, 4096.0) as u32;
+            let height = (h * scale).round().clamp(1.0, 1024.0) as u32;
+            let mut display = display.borrow_mut();
+            // Stretch the existing texture during panel drags; rebuild at
+            // the final physical size when the slider is released.
+            if display.image.as_ref().is_none_or(|(m, w, h, v, _)| {
+                *m != mode || *v != version || (!resizing && (*w != width || *h != height))
+            }) {
+                display.invalidate();
+                let raster = super::barcode::display_raster(&source.image, width, height);
+                display.image = Some((
+                    mode,
+                    width,
+                    height,
+                    version,
+                    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(raster)])),
+                ));
+            }
+            if let Some((.., image)) = &display.image {
+                let _ = window.paint_image(bounds, Corners::default(), image.clone(), 0, false);
+                display.painted = true;
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .w_full()
+    .h(px(height))
+    .into_any_element()
+}
+
+/// A barcode while its samples are being made: each column shows once the
+/// sample the finished barcode will have there is certain (as the filmstrip's
+/// places, `partial_cells`), fading in, so the barcode grows along the
+/// timeline and never changes a column it shows.
+/// A sample's column (earlier pass?, index) and since when it shows.
+type ShownColumn = ((bool, usize), std::time::Instant);
+
+#[derive(Default)]
+struct PartialBarcode {
+    mode: Option<TimelineVisualization>,
+    samples: PartialSamples,
+    /// Columns of `samples.previous` and `samples.current`, as far as made.
+    columns: [Vec<(f64, image::RgbaImage)>; 2],
+    /// The last sample of each list, for frame difference.
+    last: [Option<image::RgbaImage>; 2],
+    /// What each of the barcode's columns shows, and since when.
+    shown: RefCell<Vec<Option<ShownColumn>>>,
+    display: Rc<RefCell<BarcodeDisplay>>,
+    bar_span: super::barcode::SharedBarSpan,
+    version: Cell<u64>,
+}
+
+impl PartialBarcode {
+    fn update(&mut self, progress: &GenerationProgress, spec: ThumbnailSpec, mode: TimelineVisualization) -> bool {
+        let mut changed = false;
+        if self.mode != Some(mode) {
+            self.display.borrow_mut().invalidate();
+            let retired = std::mem::take(&mut self.display.borrow_mut().retired);
+            *self = Self { mode: Some(mode), ..Self::default() };
+            self.display.borrow_mut().retired = retired;
+            changed = true;
+        }
+        if let Some(samples) = progress.partial(self.samples.version) {
+            if samples.current.len() < self.samples.current.len() {
+                // Another pass: this one's pictures are now the earlier pass's.
+                self.columns[0] = std::mem::take(&mut self.columns[1]);
+                self.last = [None, None];
+            }
+            self.samples = samples;
+            changed = true;
+        }
+        // A few at a time: they are decoded here, on the UI's thread.
+        let mut budget = 24;
+        for (list, samples) in [(0, &self.samples.previous), (1, &self.samples.current)] {
+            while self.columns[list].len() < samples.len() && budget > 0 {
+                budget -= 1;
+                let (time, jpeg) = &samples[self.columns[list].len()];
+                let column = match crate::engine::thumbnails::cache::decode_partial(jpeg, spec, *time) {
+                    Ok(mut t) => {
+                        for pixel in t.image.pixels_mut() {
+                            pixel.0.swap(0, 2); // RGBA → BGRA, as the finished barcode's samples
+                        }
+                        let column = super::barcode::column(mode, &t.image, self.last[list].as_ref());
+                        if mode == TimelineVisualization::FrameDifference {
+                            self.last[list] = Some(t.image);
+                        }
+                        column
+                    }
+                    Err(_) => image::RgbaImage::new(1, 1),
+                };
+                self.columns[list].push((*time, column));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn clear(&mut self) -> Vec<ImageId> {
+        self.display.borrow_mut().invalidate();
+        let retired = std::mem::take(&mut self.display.borrow_mut().retired);
+        *self = Self::default();
+        retired
+    }
+
+    fn take_retired(&self) -> Vec<ImageId> {
+        std::mem::take(&mut self.display.borrow_mut().retired)
+    }
+
+    /// The barcode so far, each column fading in on its own, at `opacity`.
+    fn element(
+        &self,
+        duration: f64,
+        height: f32,
+        opacity: f32,
+        bars: Option<super::theme::Theme>,
+        window: &gpui::Window,
+    ) -> Option<AnyElement> {
+        let mode = self.mode?;
+        let rows = self.columns.iter().flatten().map(|(_, c)| c.height()).max()?;
+        let width = super::barcode::WIDTH;
+        let last = self.columns[1].last().map(|(t, _)| *t);
+        let now = std::time::Instant::now();
+        let mut shown = self.shown.borrow_mut();
+        shown.resize(width as usize, None);
+        let mut fading = false;
+        let mut image = image::RgbaImage::new(width, rows);
+        for x in 0..width {
+            let time = (f64::from(x) + 0.5) / f64::from(width) * duration;
+            let key = if last.is_some_and(|last| time <= last) {
+                nearest_sorted_index(&self.columns[1], time, |c| c.0).map(|n| (false, n))
+            } else {
+                nearest_sorted_index(&self.columns[0], time, |c| c.0).map(|n| (true, n))
+            };
+            let slot = &mut shown[x as usize];
+            if slot.map(|(k, _)| k) != key {
+                *slot = key.map(|k| (k, now));
+            }
+            let Some(((previous, n), since)) = *slot else { continue };
+            let column = &self.columns[usize::from(!previous)][n].1;
+            let t = ((now - since).as_secs_f32() / PICTURE_FADE_IN.as_secs_f32()).clamp(0.0, 1.0);
+            fading |= t < 1.0;
+            for y in 0..rows {
+                let mut pixel = *column.get_pixel(0, (y * column.height() / rows).min(column.height() - 1));
+                pixel.0[3] = (f32::from(pixel.0[3]) * t).round() as u8;
+                image.put_pixel(x, y, pixel);
+            }
+        }
+        drop(shown);
+        if fading {
+            window.request_animation_frame();
+        }
+        self.version.set(self.version.get() + 1);
+        let barcode = Arc::new(Barcode { image, analysis: None });
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(height))
+                .opacity(opacity * GENERATING_OPACITY)
+                .child(barcode_element(
+                    Some(barcode),
+                    mode,
+                    height,
+                    false,
+                    bars,
+                    &self.bar_span,
+                    &self.display,
+                    self.version.get(),
+                ))
+                .into_any_element(),
+        )
+    }
+}
+
 /// How many places the filmstrip has: kept while they stay near the width
 /// their pictures have (`KEEP_PLACES`), so resizing the window (and the strip
 /// with it) stretches them a little rather than move every picture along;
@@ -841,7 +1055,7 @@ impl AdaptiveFilmstrip {
 
 #[derive(Default)]
 struct BarcodeDisplay {
-    image: Option<(TimelineVisualization, u32, u32, Arc<RenderImage>)>,
+    image: Option<(TimelineVisualization, u32, u32, u64, Arc<RenderImage>)>,
     retired: Vec<ImageId>,
     idle_renders: u32,
     painted: bool,
@@ -851,7 +1065,7 @@ impl BarcodeDisplay {
     fn invalidate(&mut self) {
         self.idle_renders = 0;
         self.painted = false;
-        if let Some((_, _, _, image)) = self.image.take() {
+        if let Some((.., image)) = self.image.take() {
             self.retired.push(image.id);
         }
     }
@@ -976,6 +1190,13 @@ pub(super) struct TimelineThumbnails {
     generation_finished: Cell<Option<std::time::Instant>>,
     barcodes: Vec<(TimelineVisualization, Arc<Barcode>)>,
     barcode_display: Rc<RefCell<BarcodeDisplay>>,
+    /// The barcode shown before, fading out (`BARCODE_FADE`), its picture
+    /// and bars kept apart from the current one's.
+    barcode_fade: RefCell<Option<(TimelineVisualization, Arc<Barcode>, std::time::Instant)>>,
+    last_barcode: Cell<Option<TimelineVisualization>>,
+    fading_display: Rc<RefCell<BarcodeDisplay>>,
+    fading_bar_span: super::barcode::SharedBarSpan,
+    partial_barcode: PartialBarcode,
     source_barcode: SourceBarcodeDisplay,
     barcode_worker: Option<(TimelineVisualization, Arc<AtomicBool>, Receiver<Barcode>)>,
     barcode_fingerprint: Arc<OnceLock<u64>>,
@@ -1268,6 +1489,10 @@ impl TimelineThumbnails {
                 let decoded_final = u64::from(spec.width) * u64::from(spec.height) * 4 * u64::from(spec.count)
                     <= request.decoded_budget;
                 changed |= self.partial.update(&worker.progress, spec, decoded_final, &request.path, &mut retired);
+                let mode = settings.timeline_visualization(fullscreen);
+                if crate::settings::BarcodeImportRules::MODES.contains(&mode) {
+                    changed |= self.partial_barcode.update(&worker.progress, spec, mode);
+                }
             }
             let result = match worker.result.try_recv() {
                 Ok(result) => result,
@@ -1302,6 +1527,7 @@ impl TimelineThumbnails {
             }
             self.worker = None;
             retired.extend(self.partial.clear());
+            retired.extend(self.partial_barcode.clear());
             changed = true;
         }
         let paused = registry.generation_pauses().is_paused(GenerationQueue::Thumbnails);
@@ -1774,7 +2000,10 @@ impl TimelineThumbnails {
     }
 
     pub(super) fn take_retired_barcode_images(&self) -> Vec<ImageId> {
-        std::mem::take(&mut self.barcode_display.borrow_mut().retired)
+        let mut retired = std::mem::take(&mut self.barcode_display.borrow_mut().retired);
+        retired.append(&mut self.fading_display.borrow_mut().retired);
+        retired.extend(self.partial_barcode.take_retired());
+        retired
     }
 
     fn barcode_for(&self, mode: TimelineVisualization) -> Option<(Arc<Barcode>, bool)> {
@@ -1813,56 +2042,58 @@ impl TimelineThumbnails {
             TimelineVisualization::None | TimelineVisualization::Bitrate => div().into_any_element(),
             _ => {
                 let barcode = self.barcode_for(mode).map(|(barcode, _)| barcode);
-                if let Some(theme) = barcode_bars
-                    && mode.is_single_row_barcode()
-                    && let Some(barcode) = barcode.as_ref().filter(|barcode| barcode.image.height() == 1)
-                {
-                    return super::barcode::bar_graph(barcode.clone(), height, mode, theme, &self.bar_span);
-                }
-                let display = self.barcode_display.clone();
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        let Some(source) = &barcode else {
-                            return;
-                        };
-                        let w = f32::from(bounds.size.width);
-                        let h = f32::from(bounds.size.height);
-                        if w <= 0.0 || h <= 0.0 {
-                            return;
-                        }
-                        let scale = window.scale_factor();
-                        let width = (w * scale).round().clamp(1.0, 4096.0) as u32;
-                        let height = (h * scale).round().clamp(1.0, 1024.0) as u32;
-                        let mut display = display.borrow_mut();
-                        // Stretch the existing texture during panel drags; rebuild at
-                        // the final physical size when the slider is released.
-                        if display
-                            .image
-                            .as_ref()
-                            .is_none_or(|(m, w, h, _)| *m != mode || (!resizing && (*w != width || *h != height)))
-                        {
-                            display.invalidate();
-                            let raster = super::barcode::display_raster(&source.image, width, height);
-                            display.image = Some((
-                                mode,
-                                width,
-                                height,
-                                Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(raster)])),
-                            ));
-                        }
-                        if let Some((_, _, _, image)) = &display.image {
-                            let _ = window.paint_image(bounds, Corners::default(), image.clone(), 0, false);
-                            display.painted = true;
-                        }
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .h(px(height))
-                .into_any_element()
+                // Another barcode than the one shown last: the old one fades out.
+                let fading = {
+                    let mut fade = self.barcode_fade.borrow_mut();
+                    if let Some(last) = self.last_barcode.replace(Some(mode))
+                        && last != mode
+                        && let Some((old, _)) = self.barcode_for(last)
+                    {
+                        self.fading_display.borrow_mut().invalidate();
+                        *fade = Some((last, old, std::time::Instant::now()));
+                    }
+                    let done = fade.as_ref().is_some_and(|(.., at)| at.elapsed() >= BARCODE_FADE);
+                    if done {
+                        *fade = None;
+                        self.fading_display.borrow_mut().invalidate();
+                    }
+                    fade.as_ref().map(|(m, b, at)| {
+                        (*m, b.clone(), 1.0 - at.elapsed().as_secs_f32() / BARCODE_FADE.as_secs_f32())
+                    })
+                };
+                let current = barcode_element(
+                    barcode,
+                    mode,
+                    height,
+                    resizing,
+                    barcode_bars,
+                    &self.bar_span,
+                    &self.barcode_display,
+                    0,
+                );
+                let Some((old_mode, old, opacity)) = fading else { return current };
+                let layer = || div().absolute().top_0().left_0().w_full().h(px(height));
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(height))
+                    .child(layer().opacity(1.0 - opacity).child(current))
+                    .child(layer().opacity(opacity).child(barcode_element(
+                        Some(old),
+                        old_mode,
+                        height,
+                        resizing,
+                        barcode_bars,
+                        &self.fading_bar_span,
+                        &self.fading_display,
+                        0,
+                    )))
+                    .child(
+                        canvas(|_, _, _| (), |_, _, window, _| window.request_animation_frame()).absolute().size_full(),
+                    )
+                    .into_any_element()
             }
         }
     }
@@ -1992,12 +2223,16 @@ impl TimelineThumbnails {
         duration: f64,
         height: f32,
         opacity: f32,
+        barcode_bars: Option<super::theme::Theme>,
         window: &gpui::Window,
     ) -> Option<AnyElement> {
         self.worker.as_ref()?;
         let height = match mode {
             TimelineVisualization::Filmstrip => height,
             TimelineVisualization::FilmstripWaveform => height * 0.6,
+            mode if self.partial_barcode.mode == Some(mode) => {
+                return self.partial_barcode.element(duration, height, opacity, barcode_bars, window);
+            }
             _ => return None,
         };
         Some(self.partial.element(duration, height, opacity, &self.strip_count, window))
@@ -2305,8 +2540,10 @@ mod tests {
     fn barcode_display_retires_only_after_idle_renders() {
         let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image::RgbaImage::new(1, 1))]));
         let id = image.id;
-        let mut display =
-            BarcodeDisplay { image: Some((TimelineVisualization::BarcodeAverage, 1, 1, image)), ..Default::default() };
+        let mut display = BarcodeDisplay {
+            image: Some((TimelineVisualization::BarcodeAverage, 1, 1, 0, image)),
+            ..Default::default()
+        };
         for _ in 0..119 {
             display.age();
         }

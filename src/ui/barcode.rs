@@ -12,7 +12,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-const WIDTH: u32 = 480;
+pub(super) const WIDTH: u32 = 480;
 const HEIGHT: u32 = 32;
 
 /// Stable cache IDs, independent of enum order and user-facing labels.
@@ -31,8 +31,8 @@ pub(super) fn cache_key(
         Mode::VisualComplexity => (7, 1),
         Mode::FrameDifference => (8, 1),
         Mode::ToneColors => (9, HEIGHT),
-        // 10: fixed bands; 12: the frame's own thirds only.
-        Mode::OrangeTeal => (13, 1),
+        // 10: fixed bands; 12: the frame's own thirds only; 13: any colour.
+        Mode::OrangeTeal => (14, 1),
         Mode::ColorCast => (11, 1),
         _ => return None,
     };
@@ -71,7 +71,7 @@ fn percentile(hist: &[u32; 256], n: u32, percent: u32) -> u8 {
     0
 }
 
-fn column(mode: Mode, image: &RgbaImage, previous: Option<&RgbaImage>) -> RgbaImage {
+pub(super) fn column(mode: Mode, image: &RgbaImage, previous: Option<&RgbaImage>) -> RgbaImage {
     let height = match mode {
         Mode::BarcodeCompressed | Mode::LumaRange | Mode::DominantColors | Mode::ToneColors => HEIGHT,
         _ => 1,
@@ -398,7 +398,9 @@ fn paint_bars(
         bars_of(columns, span).map(|range| (range.clone(), bar_sample_by(image, range, level))).collect();
     let peak = samples.iter().filter_map(|(_, s)| s.as_ref()).map(|(level, _)| *level).max().unwrap_or(0).max(1);
     for (range, sample) in samples {
-        let Some((level, Rgba([blue, green, red, _]))) = sample else { continue };
+        let Some((level, Rgba([blue, green, red, alpha]))) = sample else { continue };
+        // Bars of a barcode being made fade in.
+        let alpha = f32::from(alpha) / 255.0;
         if level == 0 {
             continue;
         }
@@ -410,17 +412,17 @@ fn paint_bars(
             bounds.left() + px(range.start as f32 * per_column + (pitch - bar_width) / 2.),
             bounds.bottom() - px(bar_height),
         );
-        let color = if keep_color {
+        let color: gpui::Hsla = if keep_color {
             rgb((u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue)).into()
         } else {
             theme.accent
         };
-        window.paint_quad(fill(Bounds::new(origin, size(px(bar_width), px(bar_height))), color));
+        window.paint_quad(fill(Bounds::new(origin, size(px(bar_width), px(bar_height))), color.opacity(alpha)));
         if keep_color {
             // A small cap keeps dark sample colors visible against the plot.
             window.paint_quad(fill(
                 Bounds::new(origin, size(px(bar_width), px(bar_height.min(1.0)))),
-                theme.text_dim.opacity(0.55),
+                theme.text_dim.opacity(0.55 * alpha),
             ));
         }
     }

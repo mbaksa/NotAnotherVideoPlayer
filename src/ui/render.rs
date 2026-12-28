@@ -1867,6 +1867,7 @@ impl PlayerView {
                     dur,
                     height,
                     strip_opacity,
+                    self.settings.timeline_barcode_bars.then_some(t),
                     window,
                 );
                 d.children(partial).child(

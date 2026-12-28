@@ -18,10 +18,21 @@ const GAIN: f32 = 4.0;
 /// samples leaves about that much on grey, and they would show strengthened.
 const DEAD_ZONE: f32 = 2.0;
 /// Orange as skin and warm light are graded towards, in (Cb, Cr) of 8-bit
-/// BT.709 (B − Y, R − Y), normalised; teal is roughly its opposite.
-const ORANGE: [f32; 2] = [-0.77, 0.64];
-/// How far along `ORANGE` a single pixel may stray from grey by noise.
+/// BT.709 (B − Y, R − Y), normalised (135°).
+const ORANGE: [f32; 2] = [-std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
+/// Teal as shadows and walls are graded towards (−75°): not orange's
+/// opposite, which is blue (jeans, sky, painted lines are no grade).
+const TEAL: [f32; 2] = [0.2588, -0.9659];
+/// How far a single pixel may stray from grey by noise.
 const PIXEL_NOISE: f32 = 3.0;
+/// A grade tints what would be grey; strongly coloured things (a red
+/// carpet, a wooden floor, jeans) are what was filmed. Only pixels this
+/// near grey count for orange and teal.
+const GRADED_CHROMA: f32 = 40.0;
+/// A pixel counts as orange or teal as much as its hue lies near it:
+/// cos^HUE_POWER of the angle between, nothing past `HUE_NEAR` (45°).
+const HUE_POWER: i32 = 6;
+const HUE_NEAR: f32 = 0.7;
 
 /// A frame's colour away from grey, summed per level of luma, so its bands
 /// can be cut at fixed levels (what is shown) or at the frame's own thirds
@@ -32,15 +43,26 @@ pub(crate) struct ToneBands {
     /// Sums of B − Y and R − Y.
     chroma: [[f64; 2]; 256],
     pixels: u64,
-    /// Sums of how orange and how teal the usable pixels are (along
-    /// `ORANGE`, less `PIXEL_NOISE`).
+    /// Sums of how orange and how teal the pixels near grey are (see
+    /// `GRADED_CHROMA`, `HUE_POWER`).
     orange: f64,
     teal: f64,
+    /// Per level of luma, the pixels near grey and their B − Y, R − Y sums.
+    graded_count: [u64; 256],
+    graded: [[f64; 2]; 256],
 }
 
 impl Default for ToneBands {
     fn default() -> Self {
-        Self { count: [0; 256], chroma: [[0.0; 2]; 256], pixels: 0, orange: 0.0, teal: 0.0 }
+        Self {
+            count: [0; 256],
+            chroma: [[0.0; 2]; 256],
+            pixels: 0,
+            orange: 0.0,
+            teal: 0.0,
+            graded_count: [0; 256],
+            graded: [[0.0; 2]; 256],
+        }
     }
 }
 
@@ -61,16 +83,21 @@ impl ToneBands {
         self.chroma[level][0] += f64::from(rgb[2] - y);
         self.chroma[level][1] += f64::from(rgb[0] - y);
         let (cb, cr) = (rgb[2] - y, rgb[0] - y);
-        let along = cb * ORANGE[0] + cr * ORANGE[1];
-        // Counted as much as its hue is near the axis (× cos): lavender or
-        // green are not teal or orange.
         let length = cb.hypot(cr);
-        let near = if length > 0.0 { along.abs() / length } else { 0.0 };
-        let amount = f64::from((along.abs() * near - PIXEL_NOISE).max(0.0));
-        if along > 0.0 {
-            self.orange += amount;
-        } else {
-            self.teal += amount;
+        if length > GRADED_CHROMA {
+            return;
+        }
+        self.graded_count[level] += 1;
+        self.graded[level][0] += f64::from(cb);
+        self.graded[level][1] += f64::from(cr);
+        if length <= PIXEL_NOISE {
+            return;
+        }
+        for (direction, sum) in [(ORANGE, &mut self.orange), (TEAL, &mut self.teal)] {
+            let near = (cb * direction[0] + cr * direction[1]) / length;
+            if near > HUE_NEAR {
+                *sum += f64::from((length - PIXEL_NOISE) * near.powi(HUE_POWER));
+            }
         }
     }
 
@@ -113,7 +140,7 @@ impl ToneBands {
     pub(crate) fn orange_teal(&self) -> u8 {
         let usable: u64 = self.count.iter().sum();
         let side_by_side =
-            if usable == 0 { 0.0 } else { (self.orange * self.teal).sqrt() as f32 / usable as f32 * 60.0 };
+            if usable == 0 { 0.0 } else { (self.orange * self.teal).sqrt() as f32 / usable as f32 * 45.0 };
         side_by_side.max(self.toned_orange_teal()).clamp(0.0, 255.0).round() as u8
     }
 
@@ -131,17 +158,24 @@ impl ToneBands {
             }
         }
         edges.push(256);
-        let along: Vec<_> = edges
+        // The mean tint of each third's pixels near grey.
+        let tints: Vec<_> = edges
             .windows(2)
-            .map(|w| self.mean_of(w[0]..w[1]).map(|[cb, cr]| cb * ORANGE[0] + cr * ORANGE[1]))
+            .map(|w| {
+                let n: u64 = self.graded_count[w[0]..w[1]].iter().sum();
+                let (cb, cr) = self.graded[w[0]..w[1]].iter().fold((0.0, 0.0), |(b, r), [cb, cr]| (b + cb, r + cr));
+                (n > 0 && n as f64 >= self.pixels as f64 * MIN_SHARE)
+                    .then(|| without_noise([(cb / n as f64) as f32, (cr / n as f64) as f32]))
+            })
             .collect();
+        let toward = |[cb, cr]: [f32; 2], d: [f32; 2]| cb * d[0] + cr * d[1];
         let mut split = 0.0_f32;
-        for (i, dark) in along.iter().enumerate() {
-            for light in &along[i + 1..] {
+        for (i, dark) in tints.iter().enumerate() {
+            for light in &tints[i + 1..] {
                 if let (Some(dark), Some(light)) = (dark, light) {
                     // Both ends must lean their way: warm over neutral is no
                     // orange and teal.
-                    split = split.max(2.0 * light.min(-dark));
+                    split = split.max(2.0 * toward(*light, ORANGE).min(toward(*dark, TEAL)));
                 }
             }
         }
@@ -210,7 +244,7 @@ mod tests {
     #[test]
     fn orange_highlights_over_teal_shadows_are_found() {
         // Warm highlights, cool shadows: a typical orange and teal grade.
-        let graded = frame(&[([30, 60, 70], 10), ([128, 128, 128], 10), ([235, 200, 165], 10)]);
+        let graded = frame(&[([30, 60, 70], 10), ([128, 128, 128], 10), ([225, 200, 180], 10)]);
         let [r, _, b] = graded.band_color(2).unwrap();
         assert!(r > b, "highlights warm");
         let [r, _, b] = graded.band_color(0).unwrap();
@@ -220,7 +254,7 @@ mod tests {
         let reversed = frame(&[([70, 60, 30], 10), ([235, 210, 240], 10)]);
         assert_eq!(reversed.orange_teal(), 0);
         // A dark frame: warm faces in the midtones, teal shadows, no highlights.
-        let dark = frame(&[([15, 35, 40], 20), ([30, 55, 62], 20), ([120, 85, 60], 20)]);
+        let dark = frame(&[([15, 35, 40], 20), ([30, 55, 62], 20), ([115, 88, 68], 20)]);
         assert!(dark.orange_teal() > 100, "{}", dark.orange_teal());
         // Orange and teal side by side at the same brightness.
         let side = frame(&[([170, 140, 115], 30), ([110, 150, 150], 15), ([140, 140, 140], 55)]);
@@ -228,6 +262,31 @@ mod tests {
         // All warm: no teal, no orange and teal.
         let warm = frame(&[([170, 140, 115], 30), ([140, 140, 140], 70)]);
         assert_eq!(warm.orange_teal(), 0);
+    }
+
+    /// Real frames, when given: NAVP_TONE_GRADED and NAVP_TONE_NEUTRAL name
+    /// pictures (a graded orange and teal frame, a neutral one).
+    #[test]
+    fn real_frames_tell_a_grade_from_coloured_things() {
+        let (Some(graded), Some(neutral)) =
+            (std::env::var_os("NAVP_TONE_GRADED"), std::env::var_os("NAVP_TONE_NEUTRAL"))
+        else {
+            return;
+        };
+        let score = |path: std::ffi::OsString| {
+            let image = image::open(path).unwrap().to_rgb8();
+            let mut bands = ToneBands::default();
+            // Leave out the player's bars under the picture.
+            for y in 0..image.height() * 85 / 100 {
+                for x in 0..image.width() {
+                    bands.add(image.get_pixel(x, y).0);
+                }
+            }
+            (bands.orange_teal(), bands.toned_orange_teal())
+        };
+        let (graded, neutral) = (score(graded), score(neutral));
+        eprintln!("graded {graded:?}, neutral {neutral:?}");
+        assert!(graded.0 > 150 && neutral.0 < 90);
     }
 
     #[test]
