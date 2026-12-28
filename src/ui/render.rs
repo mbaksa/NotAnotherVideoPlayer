@@ -1788,6 +1788,11 @@ impl PlayerView {
                 d
             })
             .when(filmstrip, |d| {
+                // Over frosted glass, bars need no plot of their own behind them.
+                let glass = window.is_fullscreen()
+                    && self.settings.fullscreen_glass
+                    && !self.settings.fullscreen_controls_beside;
+                let t = if glass { Theme { surface: gpui::transparent_black(), ..t } } else { t };
                 let bitrate = || self.thumbnails.bitrate.element(&st, &self.settings, height, t);
                 let element = self.thumbnails.visualization(
                     mode,
