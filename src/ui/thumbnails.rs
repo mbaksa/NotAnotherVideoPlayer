@@ -312,10 +312,10 @@ impl PartialFilmstrip {
                 self.samples.current.first().and_then(|(time, jpeg)| {
                     let t = crate::engine::thumbnails::cache::decode_partial(jpeg, spec, *time).ok()?;
                     let (w, h) = t.image.dimensions();
-                    (h > 0).then(|| w as f32 / h as f32)
+                    (h > 0).then_some(w as f32 / h as f32)
                 })
             } else {
-                (spec.height > 0).then(|| spec.width as f32 / spec.height as f32)
+                (spec.height > 0).then_some(spec.width as f32 / spec.height as f32)
             };
         }
         let Some((count, duration)) = display.layout else { return changed };
