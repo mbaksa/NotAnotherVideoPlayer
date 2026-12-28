@@ -4854,6 +4854,52 @@ impl PlayerView {
 /// The window's root: the picture, with everything else on top of it as a
 /// cached view (see `picture`). A new video frame re-renders only this and
 /// the picture.
+impl PlayerView {
+    /// The frosted glass to draw under the fullscreen controls, made again
+    /// when the picture or where the controls are changed: from the picture
+    /// shown (so a paused one has it too), fading in from just below the top
+    /// of the controls' own fade.
+    fn glass_now(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
+        /// Where the glass starts below the controls' top, and how tall its fade is.
+        const INSET: f32 = 12.;
+        const FADE: f32 = 56.;
+        let wanted = self.settings.fullscreen_glass
+            && window.is_fullscreen()
+            && self.controls_visible()
+            && !self.settings.fullscreen_controls_beside
+            && !self.sequence.as_ref().is_some_and(|seq| seq.grid);
+        let frame = self.frame.clone().filter(|_| wanted);
+        let Some(frame) = frame else {
+            if let Some((old, _)) = self.glass.take() {
+                self.retired.push_back((old.id, super::player::RETIRE_AFTER));
+            }
+            return None;
+        };
+        let rect = video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.zoom);
+        let controls = self.overlay_bounds.get();
+        let (top, h) = (f32::from(rect.top()), f32::from(rect.size.height).max(1.));
+        let start = (f32::from(controls.top()) + INSET - top) / h;
+        let end = start + FADE / h;
+        let key = (frame.id, (start * 1000.).round() as i32, (end * 1000.).round() as i32);
+        if let Some((glass, made)) = &self.glass
+            && *made == key
+        {
+            return Some(glass.clone());
+        }
+        let (w, h, pad) = (self.frame_size.0, self.frame_size.1, self.frame_pad);
+        let made = frame
+            .as_bytes(0)
+            .and_then(|bytes| super::glass::blurred(bytes, w, h, pad, (start, end)))
+            .and_then(|(pixels, w, h)| image::RgbaImage::from_raw(w, h, pixels))
+            .map(|small| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(small)])));
+        if let Some((old, _)) = self.glass.take() {
+            self.retired.push_back((old.id, super::player::RETIRE_AFTER));
+        }
+        self.glass = made.clone().map(|glass| (glass, key));
+        made
+    }
+}
+
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.rendered {
@@ -4868,6 +4914,9 @@ impl Render for PlayerView {
         let (frame, size, shape, pad, aspect, zoom) =
             (self.frame.clone(), self.frame_size, self.frame_shape, self.frame_pad, self.aspect, self.zoom);
         let backdrop = self.frame.as_ref().and(self.frame_backdrop);
+        // Frosted glass while the fullscreen controls float over the picture.
+        let glass = self.glass_now(window);
+        let glass_area = self.overlay_bounds.clone();
         let dimmed = self.sequence_picture_waiting();
         let mut grid = self.sequence_grid_paint();
         if let Some(grid) = grid.as_mut() {
@@ -4883,6 +4932,8 @@ impl Render for PlayerView {
             p.backdrop = backdrop;
             p.aspect = aspect;
             p.zoom = zoom;
+            p.glass = glass;
+            p.glass_area = glass_area;
         });
         let chrome = match &self.chrome {
             Some(c) => c.clone(),

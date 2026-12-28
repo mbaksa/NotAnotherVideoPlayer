@@ -5002,6 +5002,14 @@ impl PlayerView {
                         cx,
                     ))
                     .child(self.toggle_row(
+                        "fs-glass",
+                        "Frosted glass under the fullscreen controls",
+                        Some("The picture beneath the controls is blurred, fading in from their top, so they read better over a busy picture"),
+                        s.fullscreen_glass,
+                        |t, _| t.settings.fullscreen_glass = !t.settings.fullscreen_glass,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
                         "hideseek",
                         "Hide the seek bar while a timeline shows",
                         Some("A sequence's timeline has a playhead of its own: without the seek bar the picture gets more room"),

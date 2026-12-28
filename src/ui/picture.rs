@@ -39,6 +39,10 @@ pub struct Picture {
     pub dimmed: bool,
     /// Set when the picture is transparent: what is drawn beneath it.
     pub backdrop: Option<Backdrop>,
+    /// Frosted glass: the picture blurred (`glass.rs`), drawn over it within
+    /// `glass_area` (the fullscreen controls, as the chrome laid them out).
+    pub glass: Option<Arc<RenderImage>>,
+    pub glass_area: Rc<Cell<Bounds<Pixels>>>,
     /// The checkerboard drawn beneath transparent pictures (see [`Checker`]),
     /// and ones replaced, freed a few renders later.
     checker: Option<Checker>,
@@ -93,6 +97,8 @@ impl Picture {
             grid: None,
             dimmed: false,
             backdrop: None,
+            glass: None,
+            glass_area: Rc::new(Cell::new(Bounds::default())),
             checker: None,
             old_checkers: Vec::new(),
         }
@@ -306,6 +312,7 @@ impl Render for Picture {
         self.update_checker(window);
         let (frame, fsize, shape, pad, aspect, zoom) =
             (self.frame.clone(), self.size, self.shape, self.pad as f32, self.aspect, self.zoom);
+        let (glass, glass_area) = (self.glass.clone(), self.glass_area.clone());
         let (backdrop, checker) = (self.backdrop, self.checker.clone());
         let area = self.area.clone();
         let grid = self.grid.clone();
@@ -351,6 +358,18 @@ impl Render for Picture {
                 let Some(img) = frame else { return };
                 let under = backdrop.map(|b| (b, checker.as_ref()));
                 paint_frame(window, b, img, (fsize, shape), pad, aspect, zoom, under);
+                // Under the fullscreen controls: the picture blurred, stretched
+                // over it where they are.
+                if let Some(glass) = glass {
+                    let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
+                    // It fades in by itself (its own transparency, `glass.rs`).
+                    let shown = r.intersect(&glass_area.get()).intersect(&b);
+                    if shown.size.width > px(0.) && shown.size.height > px(0.) {
+                        window.with_content_mask(Some(ContentMask { bounds: shown }), |window| {
+                            let _ = window.paint_image(r, Corners::default(), glass, 0, false);
+                        });
+                    }
+                }
                 if dimmed {
                     window.paint_quad(gpui::fill(b, gpui::rgba(0x000000b0)));
                 }

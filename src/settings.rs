@@ -813,6 +813,9 @@ pub struct Settings {
     /// own room when they show: the picture moves up and shrinks instead of
     /// being covered.
     pub fullscreen_controls_beside: bool,
+    /// In fullscreen, the picture under the controls is blurred, as frosted
+    /// glass: the controls read better over a busy picture.
+    pub fullscreen_glass: bool,
     pub scroll_action: ScrollAction,
     pub show_playlist: bool,
     /// The playlist (and the collection panel) in a window of its own.
@@ -1097,6 +1100,7 @@ impl Default for Settings {
             drag_video_to_move_window: true,
             double_click_fullscreen: true,
             fullscreen_controls_beside: false,
+            fullscreen_glass: false,
             scroll_action: ScrollAction::Volume,
             show_playlist: false,
             playlist_in_window: false,
