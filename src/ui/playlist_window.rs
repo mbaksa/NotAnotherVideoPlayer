@@ -17,6 +17,9 @@ use gpui::{
 
 /// Its default size.
 const SIZE: (f32, f32) = (380., 640.);
+/// A newly opened window's size is not kept for this long: until the
+/// compositor has settled it, it may be one it passes through.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The windows of the player: which one input came from, and where the
 /// menu and the dialog show.
@@ -25,6 +28,9 @@ pub struct Windows {
     pub playlist: Option<WindowHandle<PlaylistWindow>>,
     /// Asked to open (it opens after the render that asks).
     opening: bool,
+    /// When it opened: its size is kept only once it has settled (see
+    /// `SETTLED`).
+    opened_at: Option<std::time::Instant>,
     /// Where the last click or key went.
     pub input: Option<AnyWindowHandle>,
     menu: Option<AnyWindowHandle>,
@@ -33,7 +39,7 @@ pub struct Windows {
 
 impl Windows {
     pub fn new(main: AnyWindowHandle) -> Self {
-        Self { main, playlist: None, opening: false, input: None, menu: None, dialog: None }
+        Self { main, playlist: None, opening: false, opened_at: None, input: None, menu: None, dialog: None }
     }
 
     fn playlist_handle(&self) -> Option<AnyWindowHandle> {
@@ -131,6 +137,7 @@ impl PlayerView {
         self.windows.opening = true;
         let me = cx.entity().downgrade();
         let (w, h) = self.settings.playlist_window_size.unwrap_or(SIZE);
+        log::debug!("playlist window: opening at {w}×{h} (kept {:?})", self.settings.playlist_window_size);
         let playlist_focus = self.playlist_focus.clone();
         let collection_focus = self.collection_panel.focus.clone();
         let browse_focus = self.collection_panel.browse.focus.clone();
@@ -171,8 +178,8 @@ impl PlayerView {
                         let size = restore_size(window);
                         let _ = closing.update(cx, |v, cx| {
                             // Closing it hides the playlist; showing it again opens it.
-                            if size.is_some() {
-                                v.settings.playlist_window_size = size;
+                            if let Some(size) = size.filter(|_| v.playlist_window_settled()) {
+                                v.keep_playlist_window_size(size, "closed");
                             }
                             v.show_playlist = false;
                             v.settings.set_playlist_visibility(false, false);
@@ -189,7 +196,10 @@ impl PlayerView {
             let _ = me.update(cx, |v, cx| {
                 v.windows.opening = false;
                 match opened {
-                    Ok(handle) => v.windows.playlist = Some(handle),
+                    Ok(handle) => {
+                        v.windows.playlist = Some(handle);
+                        v.windows.opened_at = Some(std::time::Instant::now());
+                    }
                     Err(e) => {
                         log::warn!("could not open the playlist's window: {e:#}");
                         v.settings.playlist_in_window = false;
@@ -198,6 +208,21 @@ impl PlayerView {
                 cx.notify();
             });
         });
+    }
+
+    /// Whether the playlist's window has been open long enough for its size to
+    /// be its own (see `SETTLED`).
+    fn playlist_window_settled(&self) -> bool {
+        self.windows.opened_at.is_some_and(|at| at.elapsed() >= SETTLED)
+    }
+
+    /// Keeps the playlist window's size for next time (saved with the
+    /// settings), saying so in the log when it changes.
+    fn keep_playlist_window_size(&mut self, size: (f32, f32), why: &str) {
+        if self.settings.playlist_window_size != Some(size) {
+            log::debug!("playlist window: size {:?} → {size:?} ({why})", self.settings.playlist_window_size);
+            self.settings.playlist_window_size = Some(size);
+        }
     }
 
     /// Closes the playlist's window, if open (its size is kept at each of
@@ -275,8 +300,8 @@ impl PlayerView {
         let t = self.theme;
         let here = window.window_handle();
         let s = window.viewport_size();
-        if let Some(size) = restore_size(window) {
-            self.settings.playlist_window_size = Some(size);
+        if let Some(size) = restore_size(window).filter(|_| self.playlist_window_settled()) {
+            self.keep_playlist_window_size(size, "resized");
         }
         let (menu_here, dialog_here) = self.overlays_in(here);
         let overlay_open = menu_here || dialog_here;
