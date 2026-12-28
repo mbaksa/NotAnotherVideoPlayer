@@ -896,10 +896,16 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
             if shown_look.is_some_and(|l| l != look) && !look.2 && reshown.elapsed() >= RESHOW_INTERVAL {
                 reshown = std::time::Instant::now();
                 shown_look = Some(look);
-                let last =
-                    ctx.last_frame.lock().as_ref().and_then(|l| l.frame.clone_ref().map(|f| (f, l.sar, l.source)));
-                if let Some((frame, sar, source)) = last {
-                    let vf = VideoFrame { frame, pts: 0.0, duration: 0.0, serial, sar, source };
+                let last = ctx
+                    .last_frame
+                    .lock()
+                    .as_ref()
+                    .and_then(|l| l.frame.clone_ref().map(|f| (f, l.pts, l.sar, l.source)));
+                if let Some((frame, pts, sar, source)) = last {
+                    let pts = if pts.is_finite() { pts } else { ctx.position() + ctx.start_time.get() };
+                    // Its own time: the screen shows it as the time now (a 0
+                    // here flashed the time to zero at every resize while paused).
+                    let vf = VideoFrame { frame, pts, duration: 0.0, serial, sar, source };
                     if let Some(image) = prepare(&ctx, &mut conv, &vf, &mut stats)
                         && ctx.is_current()
                     {
