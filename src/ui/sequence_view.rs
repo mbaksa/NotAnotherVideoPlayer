@@ -3008,6 +3008,40 @@ impl PlayerView {
                     .child(name)
             })))
         });
+        // Fullscreen: the controls over the picture or beside it, at hand at
+        // the bar's top right.
+        let header = header.child(div().flex_1()).children(self.in_fullscreen.then(|| {
+            let on = self.settings.fullscreen_controls_beside;
+            div()
+                .id("seq-beside")
+                .flex_none()
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(t.accent.opacity(0.25)))
+                .hover(|s| s.bg(t.hover))
+                .child(super::widgets::icon(Icon::ControlsBeside, px(14.), if on { t.text } else { t.text_dim }))
+                .tooltip(tooltip(
+                    if on {
+                        "Fullscreen controls don't cover the picture (on)".to_owned()
+                    } else {
+                        "Fullscreen controls don't cover the picture (off)".to_owned()
+                    },
+                    t,
+                ))
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.settings.fullscreen_controls_beside = !this.settings.fullscreen_controls_beside;
+                        this.settings.save();
+                        cx.notify();
+                    }),
+                )
+        }));
 
         let has_program = seq.source.is_some() && (seq.program.recording || !seq.program.cuts.is_empty());
         // Camera names: click to switch, the shown one highlighted.

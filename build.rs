@@ -48,6 +48,7 @@ const ICONS: &[&str] = &[
     "window-maximize",
     "window-restore",
     "window-pop-out",
+    "view-bottom-pane",
     "document-open",
     "folder-open",
     "list-add",

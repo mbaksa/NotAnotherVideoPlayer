@@ -81,6 +81,8 @@ pub enum Icon {
     Barcode,
     Copy,
     LinkedFolder,
+    /// The fullscreen controls beside the picture, not over it.
+    ControlsBeside,
 }
 
 impl Icon {
@@ -152,6 +154,7 @@ impl Icon {
             Filmstrip => "navp-filmstrip",
             Barcode => "navp-barcode",
             LinkedFolder => "navp-linked-folder",
+            ControlsBeside => "view-bottom-pane",
             Copy => "edit-copy",
         }
     }
@@ -282,6 +285,7 @@ const ALL: &[Icon] = &[
     Icon::Barcode,
     Icon::Copy,
     Icon::LinkedFolder,
+    Icon::ControlsBeside,
     Icon::Detach,
 ];
 
