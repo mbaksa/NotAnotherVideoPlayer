@@ -1846,7 +1846,6 @@ impl PlayerView {
                                 .gap_2()
                                 .px_2()
                                 .rounded(px(5.))
-                                .cursor_pointer()
                                 .hover(|s| s.bg(t.hover))
                                 .when(active, |d| d.bg(t.accent_soft))
                                 .when(selected, |d| d.border_1().border_color(t.accent))
@@ -1992,7 +1991,8 @@ impl PlayerView {
                 }
             }),
         )
-        .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<CollectionPlaylistDrag>, _, cx| {
+        .on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<CollectionPlaylistDrag>, window, cx| {
+            cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
             if !this.collection_can_reorder(cx) {
                 this.collection_panel.clear_order_drag();
                 return;

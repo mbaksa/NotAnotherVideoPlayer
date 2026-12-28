@@ -585,6 +585,7 @@ impl PlayerView {
         let t = self.theme;
         let (offset_x, offset_y) = self.modal_offset;
         let bounds_cell = self.modal_bounds.clone();
+        let moving = self.modal_drag_origin.is_some();
         deferred(
             div()
                 .id("modal-backdrop")
@@ -656,7 +657,12 @@ impl PlayerView {
                                     bounds_cell.set(bounds);
                                     bounds
                                 },
-                                |_, _, _, _| {},
+                                // Wherever the pointer gets to while it holds the dialog.
+                                move |_, _, window, _| {
+                                    if moving {
+                                        window.set_window_cursor_style(gpui::CursorStyle::ClosedHand);
+                                    }
+                                },
                             )
                             .absolute()
                             .size_full(),
@@ -667,7 +673,7 @@ impl PlayerView {
                                 .flex()
                                 .items_center()
                                 .h(px(46.))
-                                .cursor_pointer()
+                                .cursor(gpui::CursorStyle::OpenHand)
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, ev: &MouseDownEvent, window, cx| {

@@ -697,7 +697,6 @@ impl PlayerView {
                     .flex()
                     .items_center()
                     .rounded(px(5.))
-                    .cursor_pointer()
                     .when(open_idx == Some(i), |d| d.bg(t.pressed))
                     .hover(|s| s.bg(t.hover))
                     .child(canvas(move |b, _, _| b1.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
@@ -3059,7 +3058,6 @@ impl PlayerView {
                             .items_center()
                             .gap_2()
                             .rounded(px(6.))
-                            .cursor_pointer()
                             .when(is_cur, |d| d.bg(t.accent_soft))
                             .when(selected && !is_cur, |d| d.bg(t.pressed))
                             .when(selected && is_cur, |d| d.bg(t.accent_soft).border_1().border_color(t.accent))
@@ -3444,7 +3442,8 @@ impl PlayerView {
             }
             this.update_playlist_drop(ev.bounds, ev.event.position, cx);
         }))
-        .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<PlaylistDrag>, _, cx| {
+        .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<PlaylistDrag>, window, cx| {
+            cx.set_active_drag_cursor_style(gpui::CursorStyle::ClosedHand, window);
             if !this.playlist_can_reorder(cx) {
                 this.pl_drop = None;
                 return;
