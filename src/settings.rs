@@ -773,6 +773,8 @@ pub struct Settings {
     /// has the window to itself and nothing is covered.
     pub collection_panel_replace_detached: bool,
     pub collection_close_on_activate_detached: bool,
+    /// The collection panel is open beside the playlist in its own window.
+    pub collection_open_detached: bool,
     pub collection_activate_on_single_click: bool,
     pub trash_retention_days: u32,
     pub collection_panel_thumbnails: PlaylistThumbnails,
@@ -1036,6 +1038,7 @@ impl Default for Settings {
             collection_close_on_activate: false,
             collection_panel_replace_detached: false,
             collection_close_on_activate_detached: false,
+            collection_open_detached: false,
             collection_activate_on_single_click: false,
             trash_retention_days: 0,
             collection_panel_thumbnails: PlaylistThumbnails::StaticInline,

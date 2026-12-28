@@ -207,6 +207,12 @@ impl CollectionArtwork {
 
 pub(super) struct CollectionPanel {
     pub open: bool,
+    /// Whether it is open with the playlist in the player window, kept
+    /// while the playlist has its own window (whose own is in the settings:
+    /// `collection_open_detached`).
+    open_docked: bool,
+    /// Where the playlist was at the last render (in its own window or not).
+    seen_detached: Option<bool>,
     pub browse: super::collection_browse::BrowsePanel,
     artwork: CollectionArtwork,
     scrub: CollectionScrub,
@@ -232,6 +238,8 @@ impl CollectionPanel {
     pub fn new(focus: FocusHandle, browse_focus: FocusHandle) -> Self {
         Self {
             open: false,
+            open_docked: false,
+            seen_detached: None,
             browse: super::collection_browse::BrowsePanel::new(browse_focus),
             artwork: CollectionArtwork::default(),
             scrub: CollectionScrub::default(),
@@ -1045,6 +1053,25 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// The panel is open or not as it was last left where the playlist is
+    /// now: in the player window it is mostly wanted out of the way, in the
+    /// playlist's own window (often on another screen) beside the playlist.
+    pub(super) fn follow_collection_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let detached = self.playlist_detached();
+        let seen = self.collection_panel.seen_detached.replace(detached);
+        if seen == Some(detached) || (seen.is_none() && !detached) {
+            return;
+        }
+        let wanted = if detached { self.settings.collection_open_detached } else { self.collection_panel.open_docked };
+        if wanted != self.collection_panel.open {
+            self.toggle_collection_panel(window, cx);
+            // The panel is in the other window: keys here stay the player's.
+            if detached {
+                window.focus(&self.focus);
+            }
+        }
+    }
+
     pub(super) fn toggle_collection_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_playlist_pan();
         self.playlist_previews.hover = None;
@@ -1054,6 +1081,12 @@ impl PlayerView {
         self.collection_panel.browse.hide();
         self.collection_panel.clear_order_drag();
         self.collection_panel.open = !self.collection_panel.open;
+        if self.playlist_detached() {
+            self.settings.collection_open_detached = self.collection_panel.open;
+            self.settings.save();
+        } else {
+            self.collection_panel.open_docked = self.collection_panel.open;
+        }
         if !self.collection_panel.open {
             self.collection_panel.clear_artwork_cache();
         }
