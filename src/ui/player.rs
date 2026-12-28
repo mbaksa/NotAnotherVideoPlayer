@@ -797,6 +797,8 @@ pub struct PlayerView {
     pub modal_offset: (f32, f32),
     /// Pointer position and modal offset when title-bar dragging began.
     pub modal_drag_origin: Option<ModalDragOrigin>,
+    /// Preferences' bottom edge held: where the pointer and the height were.
+    pub modal_resize: Option<(f32, f32)>,
     /// Actual bounds of the modal, updated after layout.
     pub modal_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub drag: Option<Drag>,
@@ -1428,6 +1430,7 @@ impl PlayerView {
             trash_purge_confirmation: None,
             modal_offset: (0.0, 0.0),
             modal_drag_origin: None,
+            modal_resize: None,
             modal_bounds: Rc::new(Cell::new(Bounds::default())),
             drag: None,
             timeline_edge_drag: false,

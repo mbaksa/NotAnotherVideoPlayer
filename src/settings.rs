@@ -925,6 +925,8 @@ pub struct Settings {
     /// shows its picture there; off, the cameras that can start at once do,
     /// and slower ones join as they catch up.
     pub sequence_wait_on_jump: bool,
+    /// The Preferences dialog's height (its bottom edge is dragged).
+    pub preferences_height: f32,
     /// Pictures in a sequence timeline's camera lanes.
     pub sequence_lane_thumbnails: LaneThumbnails,
     /// Pictures of a video played alone wait in the queue prepared for the
@@ -1190,6 +1192,7 @@ impl Default for Settings {
             sequence_small_grid: SmallGrid::default(),
             surveillance_as_sequence: true,
             sequence_wait_on_jump: false,
+            preferences_height: 520.,
             sequence_lane_thumbnails: LaneThumbnails::Along,
             full_resolution_single: true,
             full_resolution_multicam: MulticamFullResolution::Adaptive,

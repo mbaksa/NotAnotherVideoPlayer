@@ -560,7 +560,7 @@ impl PlayerView {
         &self,
         title: &str,
         width: f32,
-        height: f32,
+        (height, resizable): (f32, bool),
         (names, current, make): (&[&str], usize, fn(usize) -> Dialog),
         content: gpui::Div,
         cx: &mut Context<Self>,
@@ -581,7 +581,7 @@ impl PlayerView {
             )
             .child(scrollbar("options-bar", &self.options_scroll, self.theme))
             .into_any_element();
-        self.tabbed_pane(title, width, height, (names, current, make), pane, cx)
+        self.tabbed_pane(title, width, (height, resizable), (names, current, make), pane, cx)
     }
 
     /// A tabbed modal whose right-hand side lays itself out (and scrolls
@@ -590,17 +590,40 @@ impl PlayerView {
         &self,
         title: &str,
         width: f32,
-        height: f32,
+        (height, resizable): (f32, bool),
         (names, current, make): (&[&str], usize, fn(usize) -> Dialog),
         pane: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let t = self.theme;
         let body = div()
+            .relative()
             .flex()
             .h(px(height))
             .min_h_0()
             .child(self.tabs(names, current, make, cx))
             .child(pane)
+            // Its bottom edge sets its height (kept), the dialog centred.
+            .when(resizable, |d| {
+                d.child(
+                    div()
+                        .id("modal-resize")
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(6.))
+                        .cursor(gpui::CursorStyle::ResizeUpDown)
+                        .hover(|s| s.bg(t.accent.opacity(0.35)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                this.modal_resize = Some((f32::from(ev.position.y), height));
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
             .into_any_element();
         self.modal_impl(title, width, body, None, true, cx)
     }
@@ -638,6 +661,20 @@ impl PlayerView {
                         cx.stop_propagation();
                         return;
                     }
+                    if let Some((start, from)) = this.modal_resize {
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            this.modal_resize = None;
+                            this.settings.save();
+                            return;
+                        }
+                        // Centred: the edge moves half as far as the height.
+                        let most = (f32::from(window.viewport_size().height) * 0.9 - 60.).max(360.);
+                        let height = (from + 2. * (f32::from(ev.position.y) - start)).clamp(360., most);
+                        this.settings.preferences_height = height.round();
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
                     let Some(ModalDragOrigin { start, initial, limits: (min_x, max_x, min_y, max_y) }) =
                         this.modal_drag_origin
                     else {
@@ -663,6 +700,9 @@ impl PlayerView {
                             cx.stop_propagation();
                         }
                         this.modal_drag_origin = None;
+                        if this.modal_resize.take().is_some() {
+                            this.settings.save();
+                        }
                     }),
                 )
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -4901,7 +4941,14 @@ impl PlayerView {
     fn settings_dialog(&mut self, tab: usize, cx: &mut Context<Self>) -> AnyElement {
         if tab == SHORTCUTS_TAB {
             let pane = self.shortcuts_pane(cx);
-            return self.tabbed_pane("Preferences", 820., 520., (SETTINGS_TABS, tab, Dialog::Settings), pane, cx);
+            return self.tabbed_pane(
+                "Preferences",
+                820.,
+                (self.settings.preferences_height.max(360.), true),
+                (SETTINGS_TABS, tab, Dialog::Settings),
+                pane,
+                cx,
+            );
         }
         let s = self.settings.clone();
         let system: Vec<String> = engine::system_languages().iter().map(|l| engine::language_name(l)).collect();
@@ -6694,7 +6741,8 @@ impl PlayerView {
                     );
             }
         }
-        self.tabbed_modal("Preferences", 820., 520., (SETTINGS_TABS, tab, Dialog::Settings), c, cx)
+        let height = self.settings.preferences_height.max(360.);
+        self.tabbed_modal("Preferences", 820., (height, true), (SETTINGS_TABS, tab, Dialog::Settings), c, cx)
     }
 
     /// Preferences → Interface → "Control bar": which controls the bottom
@@ -7172,7 +7220,7 @@ impl PlayerView {
                     ));
             }
         }
-        self.tabbed_modal("Effects & Filters", 760., 480., (EFFECT_TABS, tab, Dialog::Effects), c, cx)
+        self.tabbed_modal("Effects & Filters", 760., (480., false), (EFFECT_TABS, tab, Dialog::Effects), c, cx)
     }
 
     fn media_info_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
