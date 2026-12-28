@@ -19,7 +19,8 @@
         "0003-wayland-resize-geometry.patch",
         "0004-shape-constraint.patch",
         "0005-macos-resize-top-left.patch",
-        "0006-runtime-shaders.patch"
+        "0006-runtime-shaders.patch",
+        "0007-wayland-resize-throttle.patch"
       ],
       "remove": [
         ".cargo_vcs_info.json",
@@ -64,7 +65,7 @@
         "Cargo.toml": "8711892879cb73d6ba47a2280bae5c0e3073af311c0213d564e5ed3286819ee9",
         "Cargo.toml.orig": "ca26b59db62632cd1e0a60cc5f5bb06ef47e366cf583a60329efc971ccd981e4",
         "LICENSE-APACHE": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a",
-        "NAVP-PATCH.md": "21d1c46f7bb9c229d5767da3d67e7e38d2421910ed1ac690b23fe40d7237d2ca",
+        "NAVP-PATCH.md": "7aa7b74c24ac0835b798d0952c1755d477f5e6d22e3cf716656afe02f9e887af",
         "README.md": "e6224bbb69e7d4e562d8ba0db473c9b1698781a28c04b1cb907a3c818b146c00",
         "build.rs": "1db4ef290cb9b95166d8c15cee72209b445850a1877d7788f79de283b3f46266",
         "docs/contexts.md": "2688efb86472685cf2ea1af254c7c4bc70d53dd369c3d30118bf5e356fe86574",
@@ -133,7 +134,7 @@
         "src/platform/linux/wayland/cursor.rs": "28622848e29e66cf0403280b20c701846f679f1b73285cdd318544e9cdca063a",
         "src/platform/linux/wayland/display.rs": "46711dbc06b5fac7ef999e86001615c9bba356aedaa42817c304323a571e47bb",
         "src/platform/linux/wayland/serial.rs": "e76802f7771d949e54a912f5f86e7abbf950fde88f1bee698b05e120a0422586",
-        "src/platform/linux/wayland/window.rs": "5454419509fd8d7de20b6e7cc09ecf9a430b56c225f39ca6069fc52cf0e1c06c",
+        "src/platform/linux/wayland/window.rs": "95996ae541cc7ca047f34464fb803e996d2ef27d81c82f2965ae13c06ff25b76",
         "src/platform/linux/x11.rs": "5cab073560b517b961b9ffea154a5a915303fdad11c8f57502e7e30c26fff031",
         "src/platform/linux/x11/client.rs": "1ea168b018e764fff2cc427ee12b8633db5a8ef061ce70d85bf1b9b2d598da2f",
         "src/platform/linux/x11/clipboard.rs": "bf6d02d8075dd24be413e65294dcca36410a6c17b01526c6f62b2cd59336c2ab",
@@ -216,7 +217,8 @@
         "0003-wayland-resize-geometry.patch": "823d150b8b8dd8f388567d3010025d04acf3364290b54a767124eda6af4a9922",
         "0004-shape-constraint.patch": "7b43601274af6c05455618974f13d0da206de1e7ecb42bb051fdfb24e61ca69e",
         "0005-macos-resize-top-left.patch": "e2f1025f375e8d846cd05f071b9e3f8e0aa7a6001cfcdb74e0ecc43febd0a11d",
-        "0006-runtime-shaders.patch": "23af4dafcb3bc0c3d3e8922cdf7959b6bbd9820bacecc6ae517e6f0b640b6ec7"
+        "0006-runtime-shaders.patch": "23af4dafcb3bc0c3d3e8922cdf7959b6bbd9820bacecc6ae517e6f0b640b6ec7",
+        "0007-wayland-resize-throttle.patch": "c465e6f58826ff969eba19405c276e1e85b91480a127ba118c267086e78d8fe2"
       },
       "file_modes": {
         "Cargo.toml": "0644",

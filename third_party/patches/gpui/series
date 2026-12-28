@@ -4,3 +4,4 @@
 0004-shape-constraint.patch
 0005-macos-resize-top-left.patch
 0006-runtime-shaders.patch
+0007-wayland-resize-throttle.patch

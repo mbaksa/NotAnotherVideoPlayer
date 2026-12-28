@@ -53,6 +53,12 @@ times a second (or more on faster displays). Now (`platform/linux/wayland/window
   next-frame callbacks that ask for another frame cannot spin.
 - Hiding or showing the window forgets a pending callback (one asked for
   before hiding may never come), so showing it can start the loop again.
+- An interactive resize's configure starts a frame too (patch 0007). Its
+  throttle (one resize per frame) is lifted only by the next frame, and a
+  configure that leaves the size as it was draws nothing; with the loop
+  stopped, every later configure of the drag was dropped unacknowledged and
+  the resize froze (often under a shape constraint, which turns many drag
+  steps into the same size).
 
 Besides that, two float literals in `src/taffy.rs` are typed `f32` (a
 future-incompatibility warning that path dependencies show).

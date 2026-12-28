@@ -517,6 +517,15 @@ impl WaylandWindowStatePtr {
                     if let Some(size) = configure.size {
                         self.resize(size);
                     }
+                    // NAVP patch: the throttle is lifted by the next frame,
+                    // and a stopped frame loop (`FrameLoop`) has none unless
+                    // the resize drew; a size that didn't change (a drag kept
+                    // to a shape often gives one) draws nothing. Without a
+                    // frame every later configure of the drag was dropped
+                    // unacknowledged, and the resize froze.
+                    if configure.resizing {
+                        self.wake_frame_loop();
+                    }
                 }
             }
             let mut state = self.state.borrow_mut();

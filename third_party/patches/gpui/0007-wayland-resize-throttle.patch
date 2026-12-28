@@ -1,0 +1,50 @@
+From 1debb6fbe73387b77dbbd41976a96684f4861806 Mon Sep 17 00:00:00 2001
+From: NAVP patch inventory <patches@localhost>
+Date: Mon, 28 Dec 2026 04:11:23 +0100
+Subject: [PATCH] Wayland: start a frame for each interactive resize configure
+
+---
+ NAVP-PATCH.md                        | 6 ++++++
+ src/platform/linux/wayland/window.rs | 9 +++++++++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/NAVP-PATCH.md b/NAVP-PATCH.md
+index 36f7738..0de8096 100644
+--- a/NAVP-PATCH.md
++++ b/NAVP-PATCH.md
+@@ -53,6 +53,12 @@ times a second (or more on faster displays). Now (`platform/linux/wayland/window
+   next-frame callbacks that ask for another frame cannot spin.
+ - Hiding or showing the window forgets a pending callback (one asked for
+   before hiding may never come), so showing it can start the loop again.
++- An interactive resize's configure starts a frame too (patch 0007). Its
++  throttle (one resize per frame) is lifted only by the next frame, and a
++  configure that leaves the size as it was draws nothing; with the loop
++  stopped, every later configure of the drag was dropped unacknowledged and
++  the resize froze (often under a shape constraint, which turns many drag
++  steps into the same size).
+ 
+ Besides that, two float literals in `src/taffy.rs` are typed `f32` (a
+ future-incompatibility warning that path dependencies show).
+diff --git a/src/platform/linux/wayland/window.rs b/src/platform/linux/wayland/window.rs
+index b9e1640..4829372 100644
+--- a/src/platform/linux/wayland/window.rs
++++ b/src/platform/linux/wayland/window.rs
+@@ -517,6 +517,15 @@ impl WaylandWindowStatePtr {
+                     if let Some(size) = configure.size {
+                         self.resize(size);
+                     }
++                    // NAVP patch: the throttle is lifted by the next frame,
++                    // and a stopped frame loop (`FrameLoop`) has none unless
++                    // the resize drew; a size that didn't change (a drag kept
++                    // to a shape often gives one) draws nothing. Without a
++                    // frame every later configure of the drag was dropped
++                    // unacknowledged, and the resize froze.
++                    if configure.resizing {
++                        self.wake_frame_loop();
++                    }
+                 }
+             }
+             let mut state = self.state.borrow_mut();
+-- 
+2.98.0
+
