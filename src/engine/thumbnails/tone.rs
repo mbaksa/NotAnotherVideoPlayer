@@ -20,6 +20,8 @@ const DEAD_ZONE: f32 = 2.0;
 /// Orange as skin and warm light are graded towards, in (Cb, Cr) of 8-bit
 /// BT.709 (B − Y, R − Y), normalised; teal is roughly its opposite.
 const ORANGE: [f32; 2] = [-0.77, 0.64];
+/// How far along `ORANGE` a single pixel may stray from grey by noise.
+const PIXEL_NOISE: f32 = 3.0;
 
 /// A frame's colour away from grey, summed per level of luma, so its bands
 /// can be cut at fixed levels (what is shown) or at the frame's own thirds
@@ -30,11 +32,15 @@ pub(crate) struct ToneBands {
     /// Sums of B − Y and R − Y.
     chroma: [[f64; 2]; 256],
     pixels: u64,
+    /// Sums of how orange and how teal the usable pixels are (along
+    /// `ORANGE`, less `PIXEL_NOISE`).
+    orange: f64,
+    teal: f64,
 }
 
 impl Default for ToneBands {
     fn default() -> Self {
-        Self { count: [0; 256], chroma: [[0.0; 2]; 256], pixels: 0 }
+        Self { count: [0; 256], chroma: [[0.0; 2]; 256], pixels: 0, orange: 0.0, teal: 0.0 }
     }
 }
 
@@ -54,6 +60,18 @@ impl ToneBands {
         self.count[level] += 1;
         self.chroma[level][0] += f64::from(rgb[2] - y);
         self.chroma[level][1] += f64::from(rgb[0] - y);
+        let (cb, cr) = (rgb[2] - y, rgb[0] - y);
+        let along = cb * ORANGE[0] + cr * ORANGE[1];
+        // Counted as much as its hue is near the axis (× cos): lavender or
+        // green are not teal or orange.
+        let length = cb.hypot(cr);
+        let near = if length > 0.0 { along.abs() / length } else { 0.0 };
+        let amount = f64::from((along.abs() * near - PIXEL_NOISE).max(0.0));
+        if along > 0.0 {
+            self.orange += amount;
+        } else {
+            self.teal += amount;
+        }
     }
 
     /// The mean (B − Y, R − Y) of the levels in `levels`, if enough of the
@@ -84,15 +102,25 @@ impl ToneBands {
         (0..height).map(|y| colors[(y * BANDS / height.max(1)).min(BANDS - 1)]).collect()
     }
 
-    /// How much warmer (more orange) the frame's lighter parts are than its
-    /// darker ones, 0–255 (0 also when they are cooler): its usable pixels
-    /// cut into thirds by their own luma, the largest step up in warmth from
-    /// a darker third to a lighter one. So a dark frame (faces in its
-    /// midtones over teal shadows, no highlights) counts as much as a bright one.
+    /// How strongly the frame has the orange and teal look, 0–255: the more
+    /// of two measures. Orange and teal side by side at any brightness (warm
+    /// faces and walls next to teal walls and clothes): how orange and how
+    /// teal the frame is on average, their geometric mean, so a frame needs
+    /// both (all warm or all cool is 0). And split toning: its usable pixels
+    /// cut into thirds by their own luma, a lighter third orange over a
+    /// darker one teal (the weaker of the two), so a dark frame with warm
+    /// midtones over teal shadows counts too.
     pub(crate) fn orange_teal(&self) -> u8 {
+        let usable: u64 = self.count.iter().sum();
+        let side_by_side =
+            if usable == 0 { 0.0 } else { (self.orange * self.teal).sqrt() as f32 / usable as f32 * 60.0 };
+        side_by_side.max(self.toned_orange_teal()).clamp(0.0, 255.0).round() as u8
+    }
+
+    fn toned_orange_teal(&self) -> f32 {
         let total: u64 = self.count.iter().sum();
         if total == 0 {
-            return 0;
+            return 0.0;
         }
         let mut edges = vec![0usize];
         let mut seen = 0;
@@ -111,11 +139,13 @@ impl ToneBands {
         for (i, dark) in along.iter().enumerate() {
             for light in &along[i + 1..] {
                 if let (Some(dark), Some(light)) = (dark, light) {
-                    split = split.max(light - dark);
+                    // Both ends must lean their way: warm over neutral is no
+                    // orange and teal.
+                    split = split.max(2.0 * light.min(-dark));
                 }
             }
         }
-        (split * 5.0).clamp(0.0, 255.0).round() as u8
+        split * 5.0
     }
 
     /// The colour the midtones lean to, strengthened, on a mid grey.
@@ -192,6 +222,12 @@ mod tests {
         // A dark frame: warm faces in the midtones, teal shadows, no highlights.
         let dark = frame(&[([15, 35, 40], 20), ([30, 55, 62], 20), ([120, 85, 60], 20)]);
         assert!(dark.orange_teal() > 100, "{}", dark.orange_teal());
+        // Orange and teal side by side at the same brightness.
+        let side = frame(&[([170, 140, 115], 30), ([110, 150, 150], 15), ([140, 140, 140], 55)]);
+        assert!(side.orange_teal() > 100, "{}", side.orange_teal());
+        // All warm: no teal, no orange and teal.
+        let warm = frame(&[([170, 140, 115], 30), ([140, 140, 140], 70)]);
+        assert_eq!(warm.orange_teal(), 0);
     }
 
     #[test]

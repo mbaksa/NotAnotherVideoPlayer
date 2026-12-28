@@ -265,8 +265,9 @@ const SOURCE_REVISION: u32 = 1;
 /// so the other modes' files stay valid.
 fn source_revision(mode: crate::settings::TimelineVisualization) -> u32 {
     match mode {
-        // Thirds of the frame's own luma (was fixed bands).
-        crate::settings::TimelineVisualization::OrangeTeal => SOURCE_REVISION + 1,
+        // 2: thirds of the frame's own luma (was fixed bands); 3: also orange
+        // and teal side by side.
+        crate::settings::TimelineVisualization::OrangeTeal => SOURCE_REVISION + 2,
         _ => SOURCE_REVISION,
     }
 }

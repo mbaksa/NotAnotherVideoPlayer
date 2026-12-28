@@ -45,8 +45,8 @@ fn description(mode: V) -> &'static str {
              Strengthened so a grade shows: split toning, orange and teal, a tint in the shadows."
         }
         V::OrangeTeal => {
-            "Show how much warmer the lighter parts of each sampled frame are than its darker ones:\n\
-             the orange and teal look, also in dark frames."
+            "Show how strongly each sampled frame has the orange and teal look:\n\
+             orange next to teal, or lighter parts warmer than darker ones."
         }
         V::ColorCast => "Show the color the midtones lean to, strengthened. Gray means neutral.",
     }
