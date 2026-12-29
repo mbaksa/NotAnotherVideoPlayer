@@ -487,7 +487,8 @@ impl PlayerView {
         if let Some(shield) = self.drag_shield(window, cx) {
             root = root.child(shield);
         }
-        root.into_any_element()
+        root.capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, _, cx| this.shuttle_key_up(ev, cx)))
+            .into_any_element()
     }
 
     /// While a panel's or bar's edge is dragged (`Drag::shield`), a layer

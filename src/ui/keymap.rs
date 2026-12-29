@@ -44,9 +44,9 @@ commands! {
     "Playback" => [
         TogglePause, "Play / pause", ["space", "p"];
         PlayBackward, "Play backward at 1× / pause", ["shift-space"];
-        ShuttleForward, "Play forward (again: faster; with K held: next frame)", ["l"];
-        ShuttleBackward, "Play backward (again: faster; with K held: previous frame)", ["j"];
-        ShuttlePause, "Stop (hold for frame steps with J / L)", ["k"];
+        ShuttleForward, "Play forward (again: faster; with K held: next frame, held: slow motion)", ["l"];
+        ShuttleBackward, "Play backward (again: faster; with K held: previous frame, held: slow motion)", ["j"];
+        ShuttlePause, "Stop (held: J / L step a frame, or held too play slowly)", ["k"];
         ShuttleFaster, "One speed step up: −4× … −0.25×, stop, 0.25× … 4×", ["shift-l"];
         ShuttleSlower, "One speed step down: 4× … 0.25×, stop, −0.25× … −4×", ["shift-j"];
         Stop, "Stop", ["secondary-."];

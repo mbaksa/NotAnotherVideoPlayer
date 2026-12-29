@@ -1205,6 +1205,14 @@ impl PlayerView {
         // can act on it.
         let me = cx.entity().downgrade();
         let wid = window.window_handle().window_id();
+        // J/K/L see every key go down before its command does (in any of
+        // NAVP's windows): K held, and keys repeating.
+        let shuttle_keys = cx.entity().downgrade();
+        subs.push(cx.intercept_keystrokes(move |ev, _, cx| {
+            if let Some(me) = shuttle_keys.upgrade() {
+                me.update(cx, |v, _| v.shuttle_key_down(&ev.keystroke));
+            }
+        }));
         subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
             if window.window_handle().window_id() != wid || super::keymap::is_modifier_only(&ev.keystroke) {
                 return;
@@ -1287,11 +1295,16 @@ impl PlayerView {
             let ks = ev.keystroke.clone();
             me.update(cx, |v, cx| v.capture_keystroke(&ks, cx));
         }));
-        subs.push(cx.observe_window_activation(window, |v, window, _| {
+        subs.push(cx.observe_window_activation(window, |v, window, cx| {
             if !window.is_window_active() {
                 v.deactivated_at = Some(Instant::now());
-                // Keys let go elsewhere never send their key-up here.
-                v.shuttle_k_released();
+                // Keys let go in another program never send their key-up
+                // here (NAVP's playlist window sends them on).
+                if cx.active_window().is_none() {
+                    log::debug!("shuttle: NAVP lost the keyboard; keys held are forgotten");
+                    v.shuttle_k_released();
+                    v.shuttle_keys_forgotten();
+                }
             }
         }));
         subs.push(cx.observe_window_appearance(window, |v, window, cx| {
@@ -10956,7 +10969,7 @@ impl PlayerView {
             SequenceAudio8 => |this, _w, cx| this.sequence_audio_key(7, cx),
             SequenceAudio9 => |this, _w, cx| this.sequence_audio_key(8, cx),
         )
-        .on_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, _, _| this.shuttle_key_up(ev)))
+        .capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, _, cx| this.shuttle_key_up(ev, cx)))
     }
 
     pub fn export_playlist(&mut self, _window: &mut Window, cx: &mut Context<Self>) {

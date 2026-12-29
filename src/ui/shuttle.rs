@@ -1,7 +1,8 @@
 //! J/K/L as in editing programs: L plays forward, J backward, each press
 //! again faster (1×, 2×, 4×); K stops. With K held, a press of J or L steps
-//! one frame, and holding it moves frame by frame. Works for files and for
-//! whole sequences (every camera together).
+//! one frame, and holding it plays slowly that way (`SLOW`) until J, L or K
+//! is let go. Works for files and for whole sequences (every camera
+//! together).
 //!
 //! Backward play is silent. A file plays backward in the engine
 //! (`Player::set_reverse`): it decodes stretches ahead and shows their
@@ -30,6 +31,9 @@ fn fine_step(now: f64, up: bool) -> f64 {
     }
 }
 
+/// K held with J or L held: slow motion that way.
+const SLOW: f64 = 0.25;
+
 /// K is taken as held for J and L only after this long: typed quickly,
 /// the next key goes down before K is up.
 const K_ROLLOVER: Duration = Duration::from_millis(250);
@@ -57,6 +61,15 @@ pub(super) struct Shuttle {
     back_asked: Option<Instant>,
     /// The keys K's command is on (to see them go up).
     k_keys: Vec<String>,
+    /// The key going down now is its key repeating (held), not a press.
+    repeating: bool,
+    /// Keys down (no key-up seen yet), and when each last went down.
+    down: Vec<(String, Instant)>,
+    /// K and J or L held: playing slowly, forward (`true`) or backward.
+    slow: Option<bool>,
+    /// Slow motion ended while J or L was still held: its repeats are no
+    /// presses (they would start fast play).
+    ignore_repeats: bool,
     /// Backward play: where it started (timeline or file time) and when.
     back_from: Option<(f64, Instant)>,
     /// The last place backward play went to.
@@ -160,7 +173,19 @@ impl PlayerView {
         }
         if held {
             self.shuttle.k_last = Some(Instant::now());
-            return self.step_frame(forward, cx);
+            if !self.shuttle.repeating {
+                return self.step_frame(forward, cx);
+            }
+            // Held: slow motion that way, until a key goes up.
+            if self.shuttle.slow != Some(forward) {
+                log::debug!("shuttle: K with {} held: slow motion", if forward { "L" } else { "J" });
+                self.shuttle.slow = Some(forward);
+                self.shuttle_go(if forward { SLOW } else { -SLOW }, cx);
+            }
+            return;
+        }
+        if self.shuttle.repeating && (self.shuttle.ignore_repeats || self.shuttle.slow.is_some()) {
+            return;
         }
         // Already going that way (forward also when started by Space or
         // Play): the next rate above the speed it goes at, the fine ones
@@ -347,12 +372,71 @@ impl PlayerView {
         self.shuttle.k_down = None;
     }
 
-    pub(super) fn shuttle_key_up(&mut self, ev: &KeyUpEvent) {
+    /// Every key going down, before its command: whether it repeats (it
+    /// went down before and its key-up hasn't come), and K itself (held is
+    /// known from its key, whatever its command does).
+    pub(super) fn shuttle_key_down(&mut self, k: &gpui::Keystroke) {
+        let now = Instant::now();
+        let down = &mut self.shuttle.down;
+        // A key-up missed (let go in another program) mustn't make the next
+        // press a repeat: repeats come well within a second.
+        down.retain(|(_, at)| at.elapsed() < Duration::from_secs(1));
+        let repeating = match down.iter_mut().find(|(key, _)| *key == k.key) {
+            Some((_, at)) => {
+                *at = now;
+                true
+            }
+            None => {
+                down.push((k.key.clone(), now));
+                false
+            }
+        };
+        if matches!(k.key.as_str(), "j" | "k" | "l") || self.shuttle.k_held {
+            log::debug!(
+                "shuttle: {:?} down{} (K held: {})",
+                k.key,
+                if repeating { " again" } else { "" },
+                self.shuttle.k_held
+            );
+        }
+        self.shuttle.repeating = repeating;
+        if !repeating {
+            self.shuttle.ignore_repeats = false;
+        }
+        let plain = !(k.modifiers.control || k.modifiers.alt || k.modifiers.platform || k.modifiers.shift);
+        if plain && super::keymap::keys_of(&super::actions::ShuttlePause).contains(&k.key) {
+            if !self.shuttle.k_held {
+                self.shuttle.k_down = Some(Instant::now());
+            }
+            self.shuttle.k_held = true;
+            self.shuttle.k_last = Some(Instant::now());
+        }
+    }
+
+    /// The window lost the keyboard: the keys held may go up elsewhere.
+    pub(super) fn shuttle_keys_forgotten(&mut self) {
+        self.shuttle.down.clear();
+    }
+
+    pub(super) fn shuttle_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        self.shuttle.down.retain(|(key, _)| *key != ev.keystroke.key);
         if self.shuttle.k_held {
             log::debug!("shuttle: key up {:?} (K held on {:?})", ev.keystroke.key, self.shuttle.k_keys);
         }
-        if self.shuttle.k_keys.contains(&ev.keystroke.key) {
+        let key = &ev.keystroke.key;
+        let k = self.shuttle.k_keys.contains(key);
+        if k {
             self.shuttle_k_released();
+        }
+        // Slow motion lasts while K and J or L are held.
+        if self.shuttle.slow.is_some()
+            && (k
+                || super::keymap::keys_of(&super::actions::ShuttleForward).contains(key)
+                || super::keymap::keys_of(&super::actions::ShuttleBackward).contains(key))
+        {
+            self.shuttle.slow = None;
+            self.shuttle.ignore_repeats = true;
+            self.shuttle_go(0.0, cx);
         }
     }
 
