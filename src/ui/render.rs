@@ -1993,6 +1993,25 @@ impl PlayerView {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         window.focus(&this.focus);
                         let f = frac_in(b3.get(), ev.position, false);
+                        // A double click on a marker: its settings (the first
+                        // click brought the playhead there).
+                        if ev.click_count == 2 {
+                            let width = f32::from(b3.get().size.width).max(1.);
+                            let dur = this.player.duration();
+                            let at = this.bar_time(f as f64);
+                            let slack = 4.0 / width as f64 * dur;
+                            let hit = this
+                                .file_markers()
+                                .iter()
+                                .filter(|m| at >= m.start - slack && at <= m.start + m.duration.max(0.0) + slack)
+                                .min_by(|a, b| (a.start - at).abs().total_cmp(&(b.start - at).abs()))
+                                .map(|m| m.start);
+                            if let Some(start) = hit {
+                                this.show_dialog(super::dialogs::Dialog::MarkerEdit(start), window, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
                         this.scrub_start(f, cx);
                         let on_change: SliderFn = Rc::new(|this, f, _, cx| this.scrub_move(f, cx));
                         let on_release: SliderFn = Rc::new(|this, f, _, cx| this.scrub_end(f, cx));

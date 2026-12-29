@@ -3969,6 +3969,23 @@ impl PlayerView {
                             return;
                         }
                     }
+                    // A double click on a marker: its settings. A camera's
+                    // detections are its log, not the user's to change.
+                    if ev.click_count == 2
+                        && let Some((i, _)) = this.sequence_marker_at(ev.position)
+                        && let Some(marker) = this.sequence.as_ref().and_then(|s| s.model.markers.get(i)).cloned()
+                    {
+                        if let Some(seq) = this.sequence.as_mut() {
+                            seq.scrub = None;
+                        }
+                        if crate::sequence::EVENT_KINDS.iter().any(|(k, _)| marker.kind() == *k) {
+                            this.osd("A camera's detections can't be edited", cx);
+                        } else {
+                            this.show_dialog(super::dialogs::Dialog::MarkerEdit(marker.start), window, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
                     if let Some(index) = this.program_cut_at(ev.position) {
                         if let Some(time) = this.sequence_time_at(ev.position.x) {
                             this.program_drag(index, time, false, cx);
