@@ -64,6 +64,8 @@ pub enum Dialog {
     NewName,
     /// A new name for playlist item's file, one of NAVP's own (`renaming.rs`).
     RenameFile(u64),
+    /// A new sync group's name, or a group renamed (`PlayerView::sync_group_edit`).
+    SyncGroupName,
     About,
     SubtitleFontLicense,
     License,
@@ -246,6 +248,12 @@ impl PlayerView {
                 input.update(cx, |i, cx| i.set_text(stem, cx));
                 window.focus(&input.focus_handle(cx));
             }
+            Dialog::SyncGroupName => {
+                let input = self.input("sync_group_name", "Group name", window, cx);
+                let name = self.sync_group_edit_name(cx);
+                input.update(cx, |i, cx| i.set_text(name, cx));
+                window.focus(&input.focus_handle(cx));
+            }
             Dialog::NewName => {
                 let input = self.input("new_name", "Name", window, cx);
                 let name = self.pending_new.as_ref().map(|t| t.default_name()).unwrap_or_default();
@@ -426,6 +434,7 @@ impl PlayerView {
                     self.rename_file(id, &text, window, cx);
                 }
             }
+            "sync_group_name" => self.sync_group_named(&text, window, cx),
             "new_name" => {
                 self.close_dialog(window, cx);
                 self.named_new(text, window, cx);
@@ -3959,6 +3968,32 @@ impl PlayerView {
                     )
                     .into_any_element();
                 self.modal("Rename file", 420., body, Some(footer), cx)
+            }
+            Dialog::SyncGroupName => {
+                let new = matches!(self.sync_group_edit, Some(super::playlist_groups::SyncGroupEdit::New(_)));
+                let note = if new {
+                    "The selected recordings go on a track of their own when they are synchronized."
+                } else {
+                    "The track's name when these recordings are synchronized. Leave it empty for the camera's own name."
+                };
+                let body = div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_size(px(13.)).text_color(t.text_dim).child(note))
+                    .child(self.input_box_width("sync_group_name", 380.))
+                    .into_any_element();
+                let footer = self
+                    .text_button(
+                        "sync-group-ok",
+                        if new { "Make" } else { "Rename" },
+                        true,
+                        |this, _, w, cx| this.on_input_submit("sync_group_name", w, cx),
+                        cx,
+                    )
+                    .into_any_element();
+                self.modal(if new { "New sync group" } else { "Rename sync group" }, 420., body, Some(footer), cx)
             }
             Dialog::NewName => {
                 let title = self.pending_new.as_ref().map_or("Name", |t| t.title());

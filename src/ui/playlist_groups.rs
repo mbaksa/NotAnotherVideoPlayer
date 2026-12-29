@@ -10,13 +10,19 @@
 //! item) goes by the items shown (`visible_playlist_indices`), and
 //! `playlist_list_row` turns an item's place into its row.
 
+use super::dialogs::Dialog;
+use super::menu::MenuItem;
 use super::player::PlayerView;
+use super::render::PlaylistDrag;
 use crate::engine::MediaSource;
 use crate::icons::Icon;
 use crate::playlist::PlaylistItem;
+use crate::playlist::collections::{PlaylistItemId, SyncGroups};
 use crate::settings::PlaylistGroup;
-use gpui::{AnyElement, ClickEvent, Context, SharedString, div, prelude::*, px, relative};
-use std::collections::HashMap;
+use gpui::{
+    AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*, px, relative,
+};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// A row of the grouped playlist.
@@ -31,6 +37,10 @@ pub(super) enum PlRow {
 pub(super) struct GroupHeader {
     /// What folding remembers it by (`fold_key`).
     pub key: String,
+    /// The group's own key (a sync track's, for moving items to it).
+    pub group: String,
+    /// Sync tracks, which the user may change.
+    pub editable: bool,
     pub label: String,
     /// A second, dimmer part (a folder's path).
     pub detail: Option<String>,
@@ -69,8 +79,8 @@ impl PlayerView {
         }
         let mut groups: Vec<(GroupOf, Vec<usize>)> = Vec::new();
         let mut at: HashMap<String, usize> = HashMap::new();
-        for i in base {
-            let group = self.group_of(&self.playlist.items[i], mode);
+        let of = self.groups_of(&base, mode);
+        for (i, group) in base.into_iter().zip(of) {
             match at.get(&group.key) {
                 Some(&g) => groups[g].1.push(i),
                 None => {
@@ -89,6 +99,8 @@ impl PlayerView {
                 items.iter().filter_map(|&i| self.playlist.items[i].duration).filter(|d| d.is_finite()).sum();
             rows.push(PlRow::Header(GroupHeader {
                 key,
+                group: group.key.clone(),
+                editable: mode == PlaylistGroup::SyncTracks,
                 label: group.label,
                 detail: group.detail,
                 count: items.len(),
@@ -195,7 +207,322 @@ impl PlayerView {
                     this.toggle_playlist_group_fold(&key, cx);
                 }
             }))
+            .when(header.editable, |d| {
+                let group = header.group.clone();
+                let dropped = header.group.clone();
+                d.drag_over::<PlaylistDrag>(move |s, _, _, _| s.bg(t.accent_soft))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            let items = this.sync_group_menu(&group, cx);
+                            this.open_menu(items, ev.position, None, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_drop(cx.listener(move |this, drag: &PlaylistDrag, _, cx| {
+                        this.playlist_dragging = false;
+                        this.pl_drop = None;
+                        this.move_to_sync_group(&drag.ids, &dropped, cx);
+                        cx.stop_propagation();
+                    }))
+            })
             .into_any_element()
+    }
+
+    /// A sync group header's right-click menu.
+    fn sync_group_menu(&self, key: &str, cx: &gpui::App) -> Vec<MenuItem> {
+        let rename = key.to_owned();
+        let dissolve = key.to_owned();
+        let user = key.starts_with(USER);
+        let changed = user || self.sync_groups().names.contains_key(key) || {
+            let chosen = self.sync_groups();
+            self.sync_group_items(key)
+                .iter()
+                .filter_map(|id| self.playlist.items.iter().find(|item| item.id == *id))
+                .any(|item| chosen.items.contains_key(&item.persistent_id))
+        };
+        let others: Vec<MenuItem> = self
+            .sync_group_choices(cx)
+            .into_iter()
+            .filter(|(other, _)| other != key)
+            .map(|(into, name)| {
+                let from = key.to_owned();
+                MenuItem::action(name, move |this, _, cx| this.merge_sync_groups(&from, &into, cx))
+            })
+            .collect();
+        let mut menu = vec![
+            MenuItem::action("Rename group…", move |this, w, cx| {
+                this.ask_sync_group_name(SyncGroupEdit::Rename(rename.clone()), w, cx)
+            }),
+            MenuItem::submenu("Merge into", others.clone()).enabled(!others.is_empty()),
+            MenuItem::Separator,
+            MenuItem::action(if user { "Remove group" } else { "Back to automatic grouping" }, move |this, _, cx| {
+                this.dissolve_sync_group(&dissolve, cx)
+            })
+            .enabled(changed),
+        ];
+        let select = key.to_owned();
+        menu.insert(
+            0,
+            MenuItem::action("Select its items", move |this, _, cx| {
+                let ids = this.sync_group_items(&select);
+                this.playlist_selection.clear();
+                for id in ids {
+                    if let Some(index) = this.playlist.items.iter().position(|item| item.id == id) {
+                        this.playlist_selection.click(&this.playlist.items, index, true, false);
+                    }
+                }
+                cx.notify();
+            }),
+        );
+        menu
+    }
+
+    /// The playlist item menu's way to sync groups (while grouped by them).
+    pub(super) fn sync_group_item_menu(&self, ids: &[u64], cx: &gpui::App) -> Option<MenuItem> {
+        if self.settings.playlist_group != PlaylistGroup::SyncTracks {
+            return None;
+        }
+        let mut items: Vec<MenuItem> = self
+            .sync_group_choices(cx)
+            .into_iter()
+            .map(|(key, name)| {
+                let ids = ids.to_vec();
+                MenuItem::action(name, move |this, _, cx| this.move_to_sync_group(&ids, &key, cx))
+            })
+            .collect();
+        items.push(MenuItem::Separator);
+        let new = ids.to_vec();
+        items.push(MenuItem::action("New group…", move |this, w, cx| {
+            this.ask_sync_group_name(SyncGroupEdit::New(new.clone()), w, cx)
+        }));
+        let reset = ids.to_vec();
+        let chosen = self.sync_groups();
+        let moved = self
+            .playlist
+            .items
+            .iter()
+            .any(|item| ids.contains(&item.id) && chosen.items.contains_key(&item.persistent_id));
+        items.push(
+            MenuItem::action("Back to its camera's group", move |this, _, cx| this.reset_sync_group_of(&reset, cx))
+                .enabled(moved),
+        );
+        Some(MenuItem::submenu("Move to sync group", items))
+    }
+
+    /// The groups of the items at `indices`: as worked out, and for sync
+    /// tracks as the user changed them.
+    fn groups_of(&self, indices: &[usize], mode: PlaylistGroup) -> Vec<GroupOf> {
+        let mut groups: Vec<_> = indices.iter().map(|&i| self.group_of(&self.playlist.items[i], mode)).collect();
+        if mode != PlaylistGroup::SyncTracks {
+            return groups;
+        }
+        let chosen = self.sync_groups();
+        if chosen.is_empty() {
+            return groups;
+        }
+        // A camera's own name, for items moved to its group.
+        let mut names: HashMap<String, String> =
+            groups.iter().map(|group| (group.key.clone(), group.label.clone())).collect();
+        names.extend(chosen.names.iter().map(|(key, name)| (key.clone(), name.clone())));
+        for (&i, group) in indices.iter().zip(groups.iter_mut()) {
+            if let Some(key) = chosen.items.get(&self.playlist.items[i].persistent_id) {
+                group.key = key.clone();
+                group.detail = None;
+            }
+            if let Some(name) = chosen.names.get(&group.key).or_else(|| names.get(&group.key)) {
+                group.label = name.clone();
+            }
+            if group.key.starts_with(USER) || chosen.names.contains_key(&group.key) {
+                // Cameras first, then sound recorders, as on the timeline.
+                let sound = group.key.starts_with("audio:");
+                group.order = format!("{}{}", u8::from(sound), group.label.to_lowercase());
+            }
+        }
+        groups
+    }
+
+    /// The sync groups the user chose for the playlist playing (a temporary
+    /// session keeps them until it ends).
+    pub(super) fn sync_groups(&self) -> SyncGroups {
+        match self.play_modes_owner() {
+            Some(id) => self.playlist_library.playlist_place(id).map(|p| p.sync_groups.clone()).unwrap_or_default(),
+            None => self.temporary_sync_groups.clone(),
+        }
+    }
+
+    fn change_sync_groups(&mut self, change: impl FnOnce(&mut SyncGroups), cx: &mut Context<Self>) {
+        let present: HashSet<PlaylistItemId> = self.playlist.items.iter().map(|item| item.persistent_id).collect();
+        let tidy = move |groups: &mut SyncGroups| {
+            change(groups);
+            // Items no longer in the playlist, and names of groups now empty.
+            groups.items.retain(|id, _| present.contains(id));
+            let used: HashSet<String> = groups.items.values().cloned().collect();
+            groups.names.retain(|key, _| !key.starts_with(USER) || used.contains(key));
+        };
+        match self.play_modes_owner() {
+            Some(id) => {
+                if let Err(err) = self.playlist_library.set_playlist_place(id, |p| tidy(&mut p.sync_groups)) {
+                    log::warn!("could not keep the sync groups with the playlist: {err}");
+                    self.osd("Could not save the sync groups", cx);
+                }
+            }
+            None => tidy(&mut self.temporary_sync_groups),
+        }
+        cx.notify();
+    }
+
+    /// Puts items `ids` in sync group `key` (back to automatic where that is
+    /// their camera's own).
+    pub(super) fn move_to_sync_group(&mut self, ids: &[u64], key: &str, cx: &mut Context<Self>) {
+        let moves: Vec<(PlaylistItemId, bool)> = self
+            .playlist
+            .items
+            .iter()
+            .filter(|item| ids.contains(&item.id))
+            .map(|item| (item.persistent_id, self.group_of(item, PlaylistGroup::SyncTracks).key == key))
+            .collect();
+        let key = key.to_owned();
+        self.change_sync_groups(
+            move |groups| {
+                for (id, own) in moves {
+                    if own {
+                        groups.items.remove(&id);
+                    } else {
+                        groups.items.insert(id, key.clone());
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Items `ids` back in their camera's group.
+    pub(super) fn reset_sync_group_of(&mut self, ids: &[u64], cx: &mut Context<Self>) {
+        let pids: Vec<_> =
+            self.playlist.items.iter().filter(|item| ids.contains(&item.id)).map(|item| item.persistent_id).collect();
+        self.change_sync_groups(move |groups| pids.iter().for_each(|id| drop(groups.items.remove(id))), cx);
+    }
+
+    /// The items in sync group `key` now.
+    pub(super) fn sync_group_items(&self, key: &str) -> Vec<u64> {
+        let all: Vec<usize> = (0..self.playlist.items.len()).collect();
+        let groups = self.groups_of(&all, PlaylistGroup::SyncTracks);
+        all.into_iter()
+            .zip(groups)
+            .filter(|(_, group)| group.key == key)
+            .map(|(i, _)| self.playlist.items[i].id)
+            .collect()
+    }
+
+    /// The sync groups shown, as (key, name), for moving items to one.
+    pub(super) fn sync_group_choices(&self, cx: &gpui::App) -> Vec<(String, String)> {
+        self.playlist_rows(cx)
+            .into_iter()
+            .filter_map(|row| match row {
+                PlRow::Header(header) if header.editable => Some((header.group, header.label)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn merge_sync_groups(&mut self, from: &str, into: &str, cx: &mut Context<Self>) {
+        let ids = self.sync_group_items(from);
+        self.move_to_sync_group(&ids, into, cx);
+        let from = from.to_owned();
+        self.change_sync_groups(move |groups| drop(groups.names.remove(&from)), cx);
+    }
+
+    /// Every item of sync group `key` back with its camera, and its name gone.
+    pub(super) fn dissolve_sync_group(&mut self, key: &str, cx: &mut Context<Self>) {
+        let ids = self.sync_group_items(key);
+        self.reset_sync_group_of(&ids, cx);
+        let key = key.to_owned();
+        self.change_sync_groups(move |groups| drop(groups.names.remove(&key)), cx);
+    }
+
+    pub(super) fn ask_sync_group_name(&mut self, edit: SyncGroupEdit, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_group_edit = Some(edit);
+        self.show_dialog(Dialog::SyncGroupName, window, cx);
+    }
+
+    /// The name the dialog starts with.
+    pub(super) fn sync_group_edit_name(&self, cx: &gpui::App) -> String {
+        match &self.sync_group_edit {
+            Some(SyncGroupEdit::Rename(key)) => self
+                .sync_group_choices(cx)
+                .into_iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, name)| name)
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    /// The dialog's name typed: a new group of the items, or a group renamed
+    /// (empty: its camera's name again).
+    pub(super) fn sync_group_named(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = name.trim().to_owned();
+        match self.sync_group_edit.take() {
+            Some(SyncGroupEdit::New(ids)) => {
+                if name.is_empty() {
+                    return self.osd("Type a name", cx);
+                }
+                let key = format!("{USER}{}", uuid::Uuid::new_v4());
+                let items: Vec<PlaylistItemId> = self
+                    .playlist
+                    .items
+                    .iter()
+                    .filter(|item| ids.contains(&item.id))
+                    .map(|item| item.persistent_id)
+                    .collect();
+                self.change_sync_groups(
+                    move |groups| {
+                        for id in items {
+                            groups.items.insert(id, key.clone());
+                        }
+                        groups.names.insert(key, name);
+                    },
+                    cx,
+                );
+            }
+            Some(SyncGroupEdit::Rename(key)) => self.change_sync_groups(
+                move |groups| {
+                    if name.is_empty() && !key.starts_with(USER) {
+                        groups.names.remove(&key);
+                    } else if !name.is_empty() {
+                        groups.names.insert(key, name);
+                    }
+                },
+                cx,
+            ),
+            None => {}
+        }
+        self.close_dialog(window, cx);
+    }
+
+    /// The tracks synchronizing the items `ids` puts them on where the user
+    /// chose (`ExportOptions::tracks`).
+    pub(super) fn chosen_sync_tracks(&self, ids: &[u64]) -> HashMap<std::path::PathBuf, (String, String)> {
+        let chosen = self.sync_groups();
+        if chosen.is_empty() {
+            return HashMap::new();
+        }
+        let indices: Vec<usize> = (0..self.playlist.items.len()).collect();
+        let groups = self.groups_of(&indices, PlaylistGroup::SyncTracks);
+        self.playlist
+            .items
+            .iter()
+            .zip(groups)
+            .filter(|(item, group)| {
+                ids.contains(&item.id)
+                    && (chosen.items.contains_key(&item.persistent_id) || chosen.names.contains_key(&group.key))
+            })
+            .filter_map(|(item, group)| match &item.source {
+                MediaSource::File(path) => Some((path.clone(), (group.key, group.label))),
+                _ => None,
+            })
+            .collect()
     }
 
     fn group_of(&self, item: &PlaylistItem, mode: PlaylistGroup) -> GroupOf {
@@ -209,6 +536,17 @@ impl PlayerView {
         }
         group
     }
+}
+
+/// The start of the keys of groups the user made.
+const USER: &str = "user:";
+
+/// What the sync group name dialog is for.
+#[derive(Clone, Debug)]
+pub(super) enum SyncGroupEdit {
+    /// A new group of these items.
+    New(Vec<u64>),
+    Rename(String),
 }
 
 /// What folding remembers a group by.

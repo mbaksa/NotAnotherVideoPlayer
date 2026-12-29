@@ -5669,6 +5669,7 @@ impl Library {
             live: None,
             play_children: None,
             play_modes: Default::default(),
+            sync_groups: Default::default(),
         };
         slot.place.write(&mut manifest);
         let mut updated = storage.collection.clone();
@@ -10381,6 +10382,7 @@ impl Library {
                 live: slot.place.live.clone(),
                 play_children: slot.place.play_children,
                 play_modes: slot.place.play_modes,
+                sync_groups: slot.place.sync_groups.clone(),
             };
             let store = PlaylistStore::new(&storage.paths, storage.collection.id, slot.id);
             if let Some(loaded) = &mut slot.stored {
@@ -10787,6 +10789,33 @@ mod tests {
         assert_eq!(modes, PlayModes { repeat: Some(RepeatMode::All), shuffle: None, loop_file: Some(true) });
         // The others keep the general ones.
         assert!(library.playlist_place(first).unwrap().play_modes.is_inherited());
+        drop(library);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_playlists_sync_groups_are_kept_with_it() {
+        use super::super::collections::{PlaylistItemId, PlaylistPlace};
+        let root = std::env::temp_dir().join(format!("navp-sync-groups-{}", uuid::Uuid::new_v4()));
+        let mut library = Library::open(&root).unwrap();
+        let first = library.active_playlist_id().unwrap();
+        let concert = library
+            .create_inactive("Concert", PlaylistPlace::default(), vec![MediaSource::File(root.join("C0001.MP4"))])
+            .unwrap();
+        let item = PlaylistItemId::new();
+        library
+            .set_playlist_place(concert, |p| {
+                p.sync_groups.items.insert(item, "user:gimbal".into());
+                p.sync_groups.names.insert("user:gimbal".into(), "Gimbal".into());
+            })
+            .unwrap();
+        library.flush().unwrap();
+        drop(library);
+        let library = Library::open(&root).unwrap();
+        let groups = &library.playlist_place(concert).unwrap().sync_groups;
+        assert_eq!(groups.items.get(&item).map(String::as_str), Some("user:gimbal"));
+        assert_eq!(groups.names.get("user:gimbal").map(String::as_str), Some("Gimbal"));
+        assert!(library.playlist_place(first).unwrap().sync_groups.is_empty());
         drop(library);
         let _ = std::fs::remove_dir_all(&root);
     }

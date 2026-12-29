@@ -2839,6 +2839,10 @@ impl PlayerView {
         let current = self.playlist.current;
         let drop_at = self.pl_drop;
         let can_reorder = self.playlist_can_reorder(cx);
+        // Grouped by sync tracks, items are dragged onto another group's header.
+        let can_drag = can_reorder
+            || (self.settings.playlist_group == crate::settings::PlaylistGroup::SyncTracks
+                && self.playlist_library.writable);
         let list = gpui::uniform_list(
             "playlist-items",
             row_count,
@@ -3463,7 +3467,7 @@ impl PlayerView {
                             }))
                             .when(dragging && drop_at == Some(i), |d| d.child(marker(true)))
                             .when(dragging && i + 1 == count && drop_at == Some(count), |d| d.child(marker(false)))
-                            .when(can_reorder, |d| {
+                            .when(can_drag, |d| {
                                 d.on_drag(drag_value, move |d, _, _, cx| {
                                     let title = d.title.clone();
                                     cx.new(|_| PlaylistDragPreview { title, theme: t })
@@ -4888,6 +4892,7 @@ impl PlayerView {
             }
         }));
         v.extend(self.interpret_footage_item(&ids));
+        v.extend(self.sync_group_item_menu(&ids, cx));
         let can_representative = self.playlist.items.iter().any(|it| {
             ids.contains(&it.id)
                 && matches!(it.source, MediaSource::File(_))

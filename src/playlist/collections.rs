@@ -22,7 +22,7 @@ pub(crate) mod watch;
 
 use crate::engine::MediaSource;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
@@ -215,6 +215,8 @@ pub(crate) struct PlaylistPlace {
     pub play_children: Option<bool>,
     /// Its own repeat, shuffle and loop file, once changed while it plays.
     pub play_modes: PlayModes,
+    /// Sync tracks the user chose for its items (`ui/playlist_groups.rs`).
+    pub sync_groups: SyncGroups,
 }
 
 impl PlaylistPlace {
@@ -224,6 +226,7 @@ impl PlaylistPlace {
             live: manifest.live.clone(),
             play_children: manifest.play_children,
             play_modes: manifest.play_modes,
+            sync_groups: manifest.sync_groups.clone(),
         }
     }
 
@@ -232,6 +235,7 @@ impl PlaylistPlace {
         manifest.live = self.live.clone();
         manifest.play_children = self.play_children;
         manifest.play_modes = self.play_modes;
+        manifest.sync_groups = self.sync_groups.clone();
     }
 }
 
@@ -247,6 +251,25 @@ pub(crate) struct PlayModes {
     pub shuffle: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_file: Option<bool>,
+}
+
+/// The tracks synchronizing puts a playlist's items on, where the user
+/// changed them: an item moved to another group (a camera's or one of their
+/// own), and groups given a name. The rest go by camera, as worked out.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SyncGroups {
+    /// Item → the key of its group.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub items: HashMap<PlaylistItemId, String>,
+    /// Group key → the name the user gave it.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub names: HashMap<String, String>,
+}
+
+impl SyncGroups {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.names.is_empty()
+    }
 }
 
 impl PlayModes {
@@ -284,6 +307,8 @@ pub(crate) struct PlaylistManifest {
     pub play_children: Option<bool>,
     #[serde(default, skip_serializing_if = "PlayModes::is_inherited")]
     pub play_modes: PlayModes,
+    #[serde(default, skip_serializing_if = "SyncGroups::is_empty")]
+    pub sync_groups: SyncGroups,
 }
 
 fn default_playlist_autosave() -> bool {
@@ -308,6 +333,7 @@ impl PlaylistManifest {
             live: None,
             play_children: None,
             play_modes: PlayModes::default(),
+            sync_groups: SyncGroups::default(),
         }
     }
 

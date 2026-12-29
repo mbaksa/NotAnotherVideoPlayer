@@ -355,6 +355,7 @@ impl PlayerView {
                         }),
                         play_children: None,
                         play_modes: Default::default(),
+                        sync_groups: Default::default(),
                     };
                     match self.playlist_library.create_inactive(&name, place, sources) {
                         Ok(id) => id,

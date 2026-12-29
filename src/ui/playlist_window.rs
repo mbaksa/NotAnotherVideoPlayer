@@ -103,6 +103,8 @@ impl Dialog {
                 | Dialog::DeleteCollection
                 | Dialog::SwitchCollectionDrafts(..)
                 | Dialog::EditPlaylistItemTitle(_)
+                | Dialog::RenameFile(_)
+                | Dialog::SyncGroupName
                 | Dialog::DuplicatePlaylist
                 | Dialog::DuplicateInactivePlaylist(..)
                 | Dialog::DeletePlaylist

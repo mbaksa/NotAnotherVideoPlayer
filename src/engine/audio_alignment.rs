@@ -90,6 +90,9 @@ pub(crate) struct ExportOptions {
     pub colors: Colors,
     /// Begin clip names with "*" (approximate) or "x" (not synchronized).
     pub mark_names: bool,
+    /// Tracks the user chose (the playlist's sync groups): a recording's
+    /// path, as given, → its track's key and name, instead of its camera's.
+    pub tracks: HashMap<PathBuf, (String, String)>,
 }
 
 impl Default for ExportOptions {
@@ -98,6 +101,7 @@ impl Default for ExportOptions {
             report: true,
             colors: Colors { synced: None, approximate: Some(ClipColor::Orange), unmatched: Some(ClipColor::Violet) },
             mark_names: true,
+            tracks: HashMap::new(),
         }
     }
 }
@@ -281,9 +285,15 @@ pub(crate) fn synchronize_to_otio(
     let total = paths.len();
     for (n, path) in paths.into_iter().enumerate() {
         events(SyncEvent::Reading(n, total));
+        let chosen = options.tracks.get(&path).cloned();
         let path = path.canonicalize().with_context(|| format!("Could not open {}", path.display()))?;
         if seen.insert(path.clone()) {
-            sources.push(probe_source(path, cfg)?);
+            let mut source = probe_source(path, cfg)?;
+            if let Some((group, label)) = chosen {
+                source.group = group;
+                source.label = label;
+            }
+            sources.push(source);
         }
     }
     anyhow::ensure!(sources.len() >= 2, "Select at least two distinct local recordings");

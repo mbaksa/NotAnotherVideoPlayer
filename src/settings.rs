@@ -1453,6 +1453,7 @@ impl Settings {
                 unmatched: self.sync_color_unmatched,
             },
             mark_names: self.sync_mark_names,
+            tracks: Default::default(),
         }
     }
 

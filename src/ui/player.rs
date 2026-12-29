@@ -819,6 +819,10 @@ pub struct PlayerView {
     pub(super) pending_new: Option<super::naming::NewThing>,
     /// Items' playlist groups, remembered (`playlist_groups.rs`).
     pub(super) playlist_group_memo: super::playlist_groups::GroupMemo,
+    /// A temporary session's sync groups (a saved playlist keeps its own).
+    pub(super) temporary_sync_groups: crate::playlist::collections::SyncGroups,
+    /// What the sync group name dialog is for.
+    pub(super) sync_group_edit: Option<super::playlist_groups::SyncGroupEdit>,
     /// The program is choosing the camera (no message, recording untouched).
     pub(super) program_switching: bool,
     /// The Resolve node setting last applied (`apply_settings`).
@@ -1446,6 +1450,8 @@ impl PlayerView {
             last_subclip: None,
             pending_new: None,
             playlist_group_memo: Default::default(),
+            temporary_sync_groups: Default::default(),
+            sync_group_edit: None,
             program_switching: false,
             resolve_last_node_written: true,
             media_overrides: {
@@ -2932,7 +2938,8 @@ impl PlayerView {
             name.unwrap_or_else(|| if by_names { "Camera sequence" } else { "Synchronized sequence" }.to_owned());
         let config = self.settings.engine_config();
         let cache = self.settings.thumbnail_cache_dir();
-        let options = self.settings.sync_export_options();
+        let mut options = self.settings.sync_export_options();
+        options.tracks = self.chosen_sync_tracks(&ids);
         self.sequence_export_running = true;
         // In the control bar's ring from the click on, saying what it does.
         let count = paths.len();
@@ -10427,7 +10434,7 @@ impl PlayerView {
 
     /// The playlist playing, if it keeps play modes of its own: a saved one,
     /// not a temporary session.
-    fn play_modes_owner(&self) -> Option<crate::playlist::collections::PlaylistId> {
+    pub(super) fn play_modes_owner(&self) -> Option<crate::playlist::collections::PlaylistId> {
         if self.playlist_library.is_temporary() { None } else { self.playlist_library.active_playlist_id() }
     }
 
