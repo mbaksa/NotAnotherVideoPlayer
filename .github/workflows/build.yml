@@ -213,12 +213,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The release's description: .github/release-notes/<tag>.md, written by hand.
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: .github/release-notes }
       - uses: actions/download-artifact@v8
         with: { path: artifacts, merge-multiple: true }
       - uses: softprops/action-gh-release@v3
         with:
           files: artifacts/**/*
-          generate_release_notes: true
+          body_path: .github/release-notes/${{ github.ref_name }}.md
+          # 0.x versions are early development.
+          prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
 
   # Adds the macOS downloads to the published release once they are built. If a
   # Mac wasn't available, "Re-run failed jobs" builds and adds what is missing,
