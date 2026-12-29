@@ -31,12 +31,52 @@ impl Render for Tooltip {
             .text_color(self.theme.text)
             .text_size(px(12.))
             .shadow_md();
-        if self.text.contains('\n') {
-            tooltip.flex().flex_col().children(self.text.split('\n').map(|line| div().child(line.to_owned())))
+        let lines = wrap_hint(&self.text);
+        if lines.len() > 1 {
+            tooltip.flex().flex_col().children(lines.into_iter().map(|line| div().child(line)))
         } else {
             tooltip.child(self.text.clone())
         }
     }
+}
+
+/// A hint's lines: its own (`\n`), each too long for one line broken in
+/// two or three of even length, at " · " where it has one, else between
+/// words.
+pub fn wrap_hint(text: &str) -> Vec<String> {
+    const LINE: usize = 64;
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        if line.chars().count() <= LINE {
+            out.push(line.to_owned());
+            continue;
+        }
+        // Its parts, if it says several things.
+        let parts: Vec<&str> = line.split(" · ").collect();
+        for part in parts {
+            let len = part.chars().count();
+            if len <= LINE {
+                out.push(part.to_owned());
+                continue;
+            }
+            let rows = len.div_ceil(LINE);
+            let width = len.div_ceil(rows);
+            let mut row = String::new();
+            for word in part.split(' ') {
+                if !row.is_empty() && row.chars().count() + 1 + word.chars().count() > width + 6 {
+                    out.push(std::mem::take(&mut row));
+                }
+                if !row.is_empty() {
+                    row.push(' ');
+                }
+                row.push_str(word);
+            }
+            if !row.is_empty() {
+                out.push(row);
+            }
+        }
+    }
+    out
 }
 
 pub fn tooltip(text: impl Into<SharedString>, theme: Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
@@ -298,5 +338,30 @@ mod tests {
         assert_eq!(parse_time("90"), Some(90.0));
         assert_eq!(parse_time("1h2m5s"), Some(3725.0));
         assert_eq!(parse_time("abc"), None);
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::wrap_hint;
+
+    #[test]
+    fn long_hints_break_into_even_lines() {
+        assert_eq!(wrap_hint("Skip gaps (G): on"), vec!["Skip gaps (G): on"]);
+        assert_eq!(wrap_hint("a\nb"), vec!["a", "b"]);
+        let long =
+            "All cameras: show every camera at once (W) · click a picture to choose it, double-click to show it alone";
+        assert_eq!(
+            wrap_hint(long),
+            vec![
+                "All cameras: show every camera at once (W)",
+                "click a picture to choose it, double-click to show it alone"
+            ]
+        );
+        let words = "Which stream of the cameras plays: the main one, or the smaller copy, which is easier to decode";
+        let lines = wrap_hint(words);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|l| l.chars().count() <= 64), "{lines:?}");
+        assert_eq!(lines.join(" "), words);
     }
 }

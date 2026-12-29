@@ -3357,9 +3357,7 @@ impl PlayerView {
                         .hover(|s| s.bg(t.hover))
                         .child(label)
                         .tooltip(tooltip(
-                            format!(
-                                "{what} · which stream of the cameras plays: the main one, or the smaller copy (easier to decode)"
-                            ),
+                            format!("{what}\nWhich stream plays: the main one, or a smaller copy (easier to decode)"),
                             t,
                         ))
                         .on_mouse_down(
@@ -3420,15 +3418,7 @@ impl PlayerView {
                         px(14.),
                         if hidden { t.text_dim.opacity(0.6) } else { t.text },
                     ))
-                    .tooltip(tooltip(
-                        if hidden {
-                            "Picture under the pointer, over the timeline: hidden"
-                        } else {
-                            "Picture under the pointer, over the timeline: shown"
-                        }
-                        .to_owned(),
-                        t,
-                    ))
+                    .tooltip(tooltip("Picture on hover".to_owned(), t))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
@@ -3856,6 +3846,9 @@ impl PlayerView {
         let hover_thumb = hover_thumb.filter(|_| hover_sound.is_none()).map(|(at, camera, _)| (at, camera));
         // Kinetic scrolling: the timeline dragged by hand or gliding on.
         let scrolling = seq.gliding.is_some() || seq.pan.is_some_and(|p| p.3);
+        // Not while scrolling: no card either, the time alone.
+        let bare =
+            scrolling && self.settings.sequence_hover_picture == crate::settings::HoverPicture::NotWhileScrolling;
         let picture = match self.settings.sequence_hover_picture {
             crate::settings::HoverPicture::Show => true,
             crate::settings::HoverPicture::NotWhileScrolling => !scrolling,
@@ -3896,7 +3889,7 @@ impl PlayerView {
             // same box, so it stands exactly where it does in the card.
             let w = 192f32;
             let card_left = (x - w / 2. - 2.).clamp(0., (lanes_w - w - 4.).max(0.));
-            let card = hover_thumb.is_some() || hover_wave.is_some() || clip_info.is_some();
+            let card = !bare && (hover_thumb.is_some() || hover_wave.is_some() || clip_info.is_some());
             div()
                 .absolute()
                 .top_0()
@@ -5443,10 +5436,8 @@ const LEGEND_SLIDE: Duration = Duration::from_millis(160);
 /// A stream quality's short label in the timeline's header, and what it means.
 fn quality_label(quality: StreamQuality) -> (&'static str, &'static str) {
     match quality {
-        StreamQuality::High => ("HQ", "High quality: the main stream"),
-        StreamQuality::Grid => {
-            ("AQ", "Adaptive quality: the main stream for the chosen camera, the smaller copy for the grid's others")
-        }
-        StreamQuality::Low => ("LQ", "Low quality: the smaller copy"),
+        StreamQuality::High => ("HQ", "High quality: main stream"),
+        StreamQuality::Grid => ("AQ", "Adaptive quality: smaller copy in grid"),
+        StreamQuality::Low => ("LQ", "Low quality: smaller copy"),
     }
 }
