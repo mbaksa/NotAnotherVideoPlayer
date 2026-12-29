@@ -110,47 +110,61 @@ impl Rasterizer {
         right = right.saturating_add(pad).min(aw);
         let out_w = right - left;
         let out_h = ah;
-        let radius = (font_size * scale / 16.0).max(1.2 * scale).round().max(1.0) as i32;
-        let stroke = outline;
-        let mut outline = vec![0u8; out_w as usize * out_h as usize];
-        for y in (0..ah as i32).filter(|_| stroke) {
-            for x in left as i32..right as i32 {
-                let a = alpha[y as usize * aw as usize + x as usize];
-                if a == 0 {
-                    continue;
-                }
-                for oy in -radius..=radius {
-                    for ox in -radius..=radius {
-                        if ox * ox + oy * oy > radius * radius {
-                            continue;
-                        }
-                        let xx = x + ox;
-                        let yy = y + oy;
-                        if xx < left as i32 || xx >= right as i32 || yy < 0 || yy >= ah as i32 {
-                            continue;
-                        }
-                        let i = yy as usize * out_w as usize + (xx as u32 - left) as usize;
-                        outline[i] = outline[i].max(a);
-                    }
-                }
-            }
+        let radius = (font_size * scale / 16.0).max(1.2 * scale).round().max(1.0) as usize;
+        let mut fill = Vec::with_capacity(out_w as usize * out_h as usize);
+        for row in alpha.chunks_exact(aw as usize) {
+            fill.extend_from_slice(&row[left as usize..right as usize]);
         }
-        let mut rgba = vec![0u8; out_w as usize * out_h as usize * 4];
-        for y in 0..out_h {
-            for x in 0..out_w {
-                let i = y as usize * out_w as usize + x as usize;
-                let fill = alpha[y as usize * aw as usize + (left + x) as usize] as f32 / 255.0;
-                let stroke = (outline[i] as f32 / 255.0) * 0.9;
-                let a = fill + stroke * (1.0 - fill);
-                let intensity = if a > 0.0 { (fill / a * 255.0).round() as u8 } else { 0 };
-                rgba[i * 4] = intensity;
-                rgba[i * 4 + 1] = intensity;
-                rgba[i * 4 + 2] = intensity;
-                rgba[i * 4 + 3] = (a * 255.0).round() as u8;
+        let outline = if outline { dilate(&fill, out_w as usize, radius) } else { vec![0; fill.len()] };
+        let mut rgba = Vec::with_capacity(fill.len() * 4);
+        for (fill, outline) in fill.into_iter().zip(outline) {
+            if fill == 0 && outline == 0 {
+                rgba.extend([0; 4]);
+                continue;
             }
+            let fill = fill as f32 / 255.0;
+            let stroke = (outline as f32 / 255.0) * 0.9;
+            let a = fill + stroke * (1.0 - fill);
+            let intensity = if a > 0.0 { (fill / a * 255.0).round() as u8 } else { 0 };
+            rgba.extend([intensity, intensity, intensity, (a * 255.0).round() as u8]);
         }
         Some((rgba, out_w, out_h))
     }
+}
+
+/// Grows `mask` (rows of `width`) by a disc of `radius`: each pixel becomes
+/// the strongest one within that distance. (From MavPlayer 0.5.1: 1.5 to 5
+/// times faster than stamping a disc around every pixel of the glyphs.)
+fn dilate(mask: &[u8], width: usize, radius: usize) -> Vec<u8> {
+    let height = mask.len() / width;
+    // How far the disc reaches to either side, for each row above and below.
+    let reach: Vec<usize> = (0..=radius).map(|dy| (radius * radius - dy * dy).isqrt()).collect();
+    let mut out = mask.to_vec();
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x;
+            let a = mask[i];
+            // Inside a glyph there is nothing to do: whatever this pixel's
+            // disc covers, that of one nearer to the edge covers as well.
+            let inside = a == 255
+                && x > 0
+                && x + 1 < width
+                && y > 0
+                && y + 1 < height
+                && [i - 1, i + 1, i - width, i + width].iter().all(|&n| mask[n] == 255);
+            if a == 0 || inside {
+                continue;
+            }
+            for row in y.saturating_sub(radius)..(y + radius + 1).min(height) {
+                let side = reach[row.abs_diff(y)];
+                let (from, to) = (x.saturating_sub(side), (x + side + 1).min(width));
+                for out in &mut out[row * width + from..row * width + to] {
+                    *out = (*out).max(a);
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn padding(font: f32, scale: f32) -> u32 {
@@ -196,4 +210,34 @@ pub fn render_line_rgba(
     outline: bool,
 ) -> Option<(Vec<u8>, u32, u32)> {
     RASTERIZER.with(|r| r.borrow_mut().render(text, family, weight, font, width, 1.0, outline))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dilate;
+
+    #[test]
+    fn dilating_takes_the_strongest_pixel_in_reach() {
+        let (width, height) = (41usize, 23usize);
+        // Blobs with soft edges, some touching the border, and a speck.
+        let mask: Vec<u8> = (0..width * height)
+            .map(|i| {
+                let (x, y) = ((i % width) as f32, (i / width) as f32);
+                let blob = |cx: f32, cy: f32, r: f32| (r - (x - cx).hypot(y - cy)).clamp(0.0, 1.0);
+                (blob(9.0, 9.0, 7.5).max(blob(39.0, 20.0, 6.2)).max(blob(24.0, 3.0, 0.6)) * 255.0) as u8
+            })
+            .collect();
+        for radius in [1, 2, 5, 9] {
+            let expected: Vec<u8> = (0..width * height)
+                .map(|i| {
+                    let near = |j: &usize| {
+                        let (dx, dy) = ((i % width).abs_diff(j % width), (i / width).abs_diff(j / width));
+                        dx * dx + dy * dy <= radius * radius
+                    };
+                    (0..width * height).filter(near).map(|j| mask[j]).max().unwrap_or(0)
+                })
+                .collect();
+            assert_eq!(dilate(&mask, width, radius), expected, "radius {radius}");
+        }
+    }
 }
