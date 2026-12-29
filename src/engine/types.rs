@@ -382,6 +382,12 @@ pub struct CameraMetadata {
     /// cameras of one model apart, wherever their cards were copied.
     #[serde(default)]
     pub serial: Option<String>,
+    /// The timecode at the clip's first frame, `HH:MM:SS:FF` (`;` before
+    /// the frames when drop-frame), from Sony's `LtcChangeTable`: XDCAM
+    /// clips have no timecode track in their MP4, and editors take it from
+    /// here.
+    #[serde(default)]
+    pub timecode: Option<String>,
     #[serde(default)]
     pub embedded: bool,
     pub source: PathBuf,

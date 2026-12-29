@@ -61,12 +61,12 @@ struct VideoFormat {
 impl Metadata {
     fn refresh_camera(&mut self, path: &Path) -> bool {
         let stamps = super::camera_metadata::candidates(path);
-        // Version 2: the camera's serial number.
-        if self.camera_reader_version == 2 && self.camera_sidecars.as_ref() == Some(&stamps) {
+        // Version 2: the camera's serial number; 3: its timecode.
+        if self.camera_reader_version == 3 && self.camera_sidecars.as_ref() == Some(&stamps) {
             return false;
         }
         self.info.camera = super::camera_metadata::read_for_media(path, &stamps);
-        self.camera_reader_version = 2;
+        self.camera_reader_version = 3;
         self.camera_sidecars = Some(stamps);
         true
     }
@@ -142,6 +142,9 @@ pub(crate) fn sequence_media(path: &Path, cfg: &EngineConfig) -> Option<(ProbeRe
     let (mut metadata, timecode) = read_media(&source, cfg, true)?;
     metadata.refresh_camera(path);
     let info = metadata.info.clone();
+    // XDCAM clips have no timecode track, but the camera's metadata has it,
+    // and editors (Resolve) find the clip by it.
+    let timecode = timecode.or_else(|| info.camera.as_ref().and_then(|camera| camera.timecode.clone()));
     Some((metadata.result(cfg, true), info, timecode))
 }
 

@@ -178,6 +178,39 @@ pub(super) fn read_for_media(path: &Path, stamps: &[SidecarStamp]) -> Option<Cam
     read_sony_metadata(path).ok().flatten().or_else(|| read(stamps))
 }
 
+/// The first frame's timecode in Sony's `LtcChangeTable`: `value` is the
+/// SMPTE time as BCD bytes, frames first (`19415908` is 08:59:41:19), with
+/// the drop-frame flag in the frames byte. `halfStep`: the rate is twice
+/// `tcFps` (50p, 59.94p), the timecode counting its frames at that rate.
+fn first_timecode(root: &roxmltree::Node) -> Option<String> {
+    let table = root.descendants().find(|n| n.is_element() && n.tag_name().name() == "LtcChangeTable")?;
+    let first = table
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == "LtcChange" && n.attribute("frameCount") == Some("0"))?;
+    let value = first.attribute("value")?.trim();
+    if value.len() != 8 || !value.is_ascii() {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&value[2 * i..2 * i + 2], 16).ok();
+    let bcd = |b: u8| -> Option<u32> {
+        let (tens, ones) = (u32::from(b >> 4), u32::from(b & 0xf));
+        (ones < 10).then_some(tens * 10 + ones)
+    };
+    let (frames, seconds, minutes, hours) = (byte(0)?, byte(1)?, byte(2)?, byte(3)?);
+    let drop = frames & 0x40 != 0;
+    let mut frame = bcd(frames & 0x3f)?;
+    let (seconds, minutes, hours) = (bcd(seconds & 0x7f)?, bcd(minutes & 0x7f)?, bcd(hours & 0x3f)?);
+    let rate: u32 = table.attribute("tcFps").and_then(|r| r.trim().parse().ok())?;
+    if table.attribute("halfStep") == Some("true") {
+        frame *= 2;
+    }
+    let rate = if table.attribute("halfStep") == Some("true") { rate * 2 } else { rate };
+    if frame >= rate || seconds >= 60 || minutes >= 60 || hours >= 24 {
+        return None;
+    }
+    Some(format!("{hours:02}:{minutes:02}:{seconds:02}{}{frame:02}", if drop { ';' } else { ':' }))
+}
+
 fn parse(xml: &str, path: &Path) -> Option<CameraMetadata> {
     let doc = roxmltree::Document::parse(xml).ok()?;
     let root = doc.root_element();
@@ -209,6 +242,7 @@ fn parse(xml: &str, path: &Path) -> Option<CameraMetadata> {
         manufacturer: clean(manufacturer),
         model: device.attribute("modelName").and_then(clean),
         serial: device.attribute("serialNo").and_then(clean),
+        timecode: first_timecode(&root),
         capture_gamma: value("CaptureGammaEquation"),
         capture_gamut: value("CaptureColorPrimaries"),
         coding_equations: value("CodingEquations"),
@@ -291,6 +325,27 @@ mod tests {
         assert_eq!(camera.model.as_deref(), Some("ILCE-7M4"));
         assert_eq!(camera.capture_gamma.as_deref(), Some("s-log3-cine"));
         assert_eq!(camera.capture_gamut.as_deref(), Some("s-gamut3-cine"));
+    }
+
+    #[test]
+    fn xdcam_timecode_from_the_ltc_table() {
+        let xml = |table: &str| {
+            format!(
+                r#"<NonRealTimeMeta><Device manufacturer="Sony" modelName="PXW-X200" serialNo="0421179"/>{table}</NonRealTimeMeta>"#
+            )
+        };
+        let read = |table: &str| parse(&xml(table), Path::new("/x/C0001M01.XML")).unwrap();
+        let meta = read(
+            r#"<LtcChangeTable tcFps="25" halfStep="false"><LtcChange frameCount="0" value="19415908" status="increment"/><LtcChange frameCount="1283" value="02330009" status="end"/></LtcChangeTable>"#,
+        );
+        assert_eq!(meta.timecode.as_deref(), Some("08:59:41:19"));
+        assert_eq!(meta.serial.as_deref(), Some("0421179"));
+        // Drop-frame: the flag in the frames byte.
+        let drop = read(
+            r#"<LtcChangeTable tcFps="30" halfStep="false"><LtcChange frameCount="0" value="42000010" status="increment"/></LtcChangeTable>"#,
+        );
+        assert_eq!(drop.timecode.as_deref(), Some("10:00:00;02"));
+        assert!(read("").timecode.is_none());
     }
 
     #[test]
