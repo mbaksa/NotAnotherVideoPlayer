@@ -43,6 +43,16 @@ pub(super) fn camera_color(index: usize) -> u32 {
 
 /// The height above the cameras' rows: ruler, markers and, for sequences
 /// that can have one, the program.
+/// A time's x in the lanes, on the screen's pixel grid: every time is
+/// rounded on one grid fixed to the timeline, and the view's start too, so
+/// the whole timeline moves by whole pixels together (clips' edges and the
+/// gaps between them don't flicker by a pixel as it scrolls).
+fn pixel_x(time: f64, (a, span): (f64, f64), width: f32, scale: f32) -> f32 {
+    let scale = f64::from(scale.max(1.));
+    let k = f64::from(width) * scale / span.max(1e-3);
+    (((time * k).round() - (a * k).round()) / scale) as f32
+}
+
 fn lanes_top(seq: &SequencePlayback) -> f32 {
     RULER_H + MARKER_H + if seq.source.is_some() { PROGRAM_H } else { 0. }
 }
@@ -459,6 +469,8 @@ pub(super) struct SequencePlayback {
     /// only when the playhead moves (not when it stands outside the view).
     followed: Option<f64>,
     lanes: Rc<Cell<Bounds<Pixels>>>,
+    /// The window's scale factor when the lanes were last laid out.
+    pixel_scale: Rc<Cell<f32>>,
     /// The time under the pointer while the timeline is pressed.
     scrub: Option<f64>,
     /// Dragging the scroll bar's thumb: where the press was (x) and the view's start then.
@@ -479,8 +491,10 @@ pub(super) struct SequencePlayback {
     /// and whether it moved yet (a left press that doesn't is a click: a
     /// jump there).
     pan: Option<(f32, Instant, f64, bool)>,
-    /// Bumped by anything that ends a glide.
-    glide: u64,
+    /// Gliding after a drag: its speed (seconds of timeline a second), when
+    /// it last moved, and the view it left (anything else moving the view
+    /// ends it). Moved a step each frame the screen draws.
+    gliding: Option<(f64, Instant, (f64, f64))>,
     /// A jump while playing: everything waits, paused, from then until each
     /// camera shows its picture there, and then starts at once. Otherwise the
     /// timeline runs on while a slow file (software 4K) opens, and its
@@ -564,6 +578,7 @@ impl SequencePlayback {
             followed: None,
             panned: None,
             lanes: Rc::new(Cell::new(Bounds::default())),
+            pixel_scale: Rc::new(Cell::new(1.)),
             scrub: None,
             bar_drag: None,
             hover_marker: None,
@@ -572,7 +587,7 @@ impl SequencePlayback {
             lane_scroll: 0.0,
             vbar_drag: None,
             pan: None,
-            glide: 0,
+            gliding: None,
             hold: None,
             backward: false,
             thumbs: Thumbs::default(),
@@ -1172,7 +1187,8 @@ impl PlayerView {
         let ui_wake = self.player.ui_waker();
         let Some(seq) = self.sequence.as_mut() else { return tiles };
         let span = (b - a).max(1e-3);
-        let x_of = |time: f64| ((time - a) / span) as f32 * width;
+        let scale = seq.pixel_scale.get();
+        let x_of = |time: f64| pixel_x(time, (a, span), width, scale);
         let inner = lane - 6. - 2. * TILE_FRAME;
         // Device pixels, for a sharp picture on screens up to twice as dense.
         let height = (inner * 2.).round() as u32;
@@ -1204,7 +1220,8 @@ impl PlayerView {
                 }
                 // The pictures' shape, as the file's say (16:9 until one is read).
                 let shape = seq.thumbs.shapes.get(&clip.path).copied().unwrap_or(16. / 9.);
-                let w = inner * shape;
+                // Whole pixels wide, so pictures along a clip don't shimmer.
+                let w = ((inner * shape * scale).round() / scale).max(1.);
                 let time_at = |x: f32| clip.file_time((a + (x / width) as f64 * span).clamp(clip.start, clip.end()));
                 // The places: (left edge, the moment wanted).
                 let mut places: Vec<(f32, f64)> = Vec::new();
@@ -1807,44 +1824,42 @@ impl PlayerView {
     }
 
     /// The middle button let go: the timeline glides on and slows down.
-    fn sequence_pan_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sequence_pan_release(&mut self, cx: &mut Context<Self>) {
         let Some(seq) = self.sequence.as_mut() else { return };
-        let Some((_, last, mut speed, _)) = seq.pan.take() else { return };
+        let Some((_, last, speed, _)) = seq.pan.take() else { return };
         // Held still before letting go: no glide.
         if last.elapsed() > Duration::from_millis(100) || speed == 0.0 {
             return;
         }
-        let glide = seq.glide;
-        cx.spawn_in(window, async move |this, cx| {
-            let mut last = Instant::now();
-            loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
-                let dt = last.elapsed().as_secs_f64().min(0.05);
-                last = Instant::now();
-                speed *= (-3.0 * dt).exp();
-                let going = this.update(cx, |v, cx| {
-                    let Some(seq) = v.sequence.as_mut() else { return false };
-                    let (a, b) = seq.view;
-                    // Stops when it barely moves (2% of the view a second),
-                    // at the timeline's ends, or when anything else moves it.
-                    if seq.glide != glide || speed.abs() < (b - a) * 0.02 {
-                        return false;
-                    }
-                    let view = seq.clamp_view((a + speed * dt, b + speed * dt));
-                    if (view.0 - a).abs() < 1e-9 {
-                        return false;
-                    }
-                    seq.view = view;
-                    seq.panned = Some(Instant::now());
-                    cx.notify();
-                    true
-                });
-                if !matches!(going, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
+        seq.gliding = Some((speed, Instant::now(), seq.view));
+        cx.notify();
+    }
+
+    /// A glide's step for this frame, by the time since the last one (each
+    /// frame drawn moves it once: an even glide, the whole timeline at once).
+    /// Whether it goes on.
+    fn sequence_glide_step(&mut self) -> bool {
+        let Some(seq) = self.sequence.as_mut() else { return false };
+        let Some((mut speed, last, left)) = seq.gliding.take() else { return false };
+        let (a, b) = seq.view;
+        // Something else moved it, or a press: it ends.
+        if (a, b) != left || seq.pan.is_some() {
+            return false;
+        }
+        let dt = last.elapsed().as_secs_f64().min(0.05);
+        speed *= (-3.0 * dt).exp();
+        // Stops when it barely moves (2% of the view a second) or at an end.
+        if speed.abs() < (b - a) * 0.02 {
+            return false;
+        }
+        let view = seq.clamp_view((a + speed * dt, b + speed * dt));
+        if (view.0 - a).abs() < 1e-12 && dt > 0.0 {
+            return false;
+        }
+        seq.view = view;
+        seq.panned = Some(Instant::now());
+        seq.gliding = Some((speed, Instant::now(), view));
+        true
     }
 
     fn sequence_scroll_max(seq: &SequencePlayback, lane: f32) -> f32 {
@@ -3049,6 +3064,7 @@ impl PlayerView {
         let t = if overlay { super::theme::overlay_theme(&self.theme) } else { self.theme };
         let position = self.sequence_position().unwrap_or(0.0);
         let paused = self.sequence_paused();
+        let gliding = self.sequence_glide_step();
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         let model = seq.model.clone();
         let playhead = seq.scrub.unwrap_or(position);
@@ -3059,6 +3075,8 @@ impl PlayerView {
         let top = lanes_top(seq);
         let lanes_h = top + rows_h;
         let lane_bounds = seq.lanes.clone();
+        let pixel_scale = seq.pixel_scale.clone();
+        let glide_view = cx.entity().downgrade();
         let width = f32::from(lane_bounds.get().size.width).max(100.);
         let date = model.date_label(playhead);
         let header = div()
@@ -3421,7 +3439,7 @@ impl PlayerView {
         let mut x_at = first;
         let mut count = 0;
         while x_at <= b && count < 60 {
-            let x = ((x_at - a) / span) as f32 * width;
+            let x = pixel_x(x_at, (a, span), width, seq.pixel_scale.get());
             let label = model.clock_label(x_at);
             let label = if step >= 60.0 { label[..5].to_owned() } else { label };
             let midnight = model.wall_clock.is_some() && ((x_at + origin).rem_euclid(DAY)).abs() < 0.5;
@@ -3648,7 +3666,17 @@ impl PlayerView {
             analysed: self.live_sync_of(seq).filter(|live| !live.placed).map(|live| live.analysed.clone()),
         };
         let lanes_canvas = canvas(
-            move |bounds, _, _| lane_bounds.set(bounds),
+            move |bounds, window, _| {
+                lane_bounds.set(bounds);
+                pixel_scale.set(window.scale_factor());
+                // Gliding: the next step with the next frame.
+                if gliding {
+                    let weak = glide_view.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
             move |bounds, _, window, _| {
                 paint_lanes(
                     window,
@@ -3721,7 +3749,6 @@ impl PlayerView {
                     if y < lanes_top(seq) {
                         seq.scrub = Some(time);
                     } else {
-                        seq.glide = seq.glide.wrapping_add(1);
                         seq.pan = Some((f32::from(ev.position.x), Instant::now(), 0.0, false));
                     }
                     cx.notify();
@@ -3731,7 +3758,6 @@ impl PlayerView {
                 MouseButton::Middle,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     if let Some(seq) = this.sequence.as_mut() {
-                        seq.glide = seq.glide.wrapping_add(1);
                         seq.pan = Some((f32::from(ev.position.x), Instant::now(), 0.0, true));
                         cx.stop_propagation();
                     }
@@ -3739,7 +3765,7 @@ impl PlayerView {
             )
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, window, cx| this.sequence_pan_release(window, cx)),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.sequence_pan_release(cx)),
             )
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered && let Some(seq) = this.sequence.as_mut() {
@@ -3816,7 +3842,7 @@ impl PlayerView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
                     if let Some(seq) = this.sequence.as_mut()
                         && seq.vbar_drag.take().is_some()
                     {
@@ -3835,7 +3861,7 @@ impl PlayerView {
                     // A press on the lanes that didn't move: a jump there.
                     if let Some((.., moved)) = seq.pan {
                         if moved {
-                            return this.sequence_pan_release(window, cx);
+                            return this.sequence_pan_release(cx);
                         }
                         seq.pan = None;
                         if let Some(time) = time {
@@ -4219,7 +4245,8 @@ fn paint_lanes(
         return;
     }
     let span = (b - a).max(1e-3);
-    let x_of = |time: f64| ((time - a) / span) as f32 * width;
+    let scale = window.scale_factor();
+    let x_of = |time: f64| pixel_x(time, (a, span), width, scale);
     let mut rect = |x: f32, y: f32, w: f32, h: f32, color: Hsla| {
         let x0 = x.max(0.);
         let x1 = (x + w).min(width);
