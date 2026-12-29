@@ -183,23 +183,21 @@ impl PlayerView {
                     ))
                     .child(
                         div()
-                            .flex_none()
-                            .max_w(relative(0.7))
+                            .min_w_0()
+                            // Alone (no folder path beside it) it may take the row.
+                            .when(header.detail.is_some(), |d| d.flex_none().max_w(relative(0.7)))
+                            .when(header.detail.is_none(), |d| d.flex_1())
                             .truncate()
                             .text_size(px(12.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.accent)
-                            .child(header.label.clone()),
+                            .child(header.label.to_uppercase()),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(t.text_dim)
-                            .children(header.detail.clone()),
-                    )
+                    .when_some(header.detail.clone(), |d, detail| {
+                        d.child(
+                            div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(t.text_dim).child(detail),
+                        )
+                    })
                     .child(div().flex_none().text_size(px(11.)).text_color(t.text_dim).child(summary)),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
