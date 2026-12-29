@@ -1178,15 +1178,7 @@ impl PlayerView {
     ) -> Vec<LaneTile> {
         let mut tiles = Vec::new();
         let mode = self.settings.sequence_lane_thumbnails;
-        let show = self.settings.sequence_lane_thumbnails_show;
-        // Kinetic scrolling: dragged by hand or gliding on.
-        let scrolling = self.sequence.as_ref().is_some_and(|seq| seq.gliding.is_some() || seq.pan.is_some_and(|p| p.3));
-        if lane < TILE_LANE
-            || width <= 0.
-            || mode == LaneThumbnails::Off
-            || show == crate::settings::LaneThumbnailsShow::Hide
-            || (show == crate::settings::LaneThumbnailsShow::NotWhileScrolling && scrolling)
-        {
+        if lane < TILE_LANE || width <= 0. || mode == LaneThumbnails::Off {
             return tiles;
         }
         let (policy, directory) = (self.settings.thumbnail_policy(), self.settings.thumbnail_cache_dir());
@@ -2023,6 +2015,7 @@ impl PlayerView {
         use crate::settings::LaneThumbnails as L;
         let now = self.settings.sequence_lane_thumbnails;
         let items = [
+            ("Don't show", L::Off),
             ("At the clip's start and end", L::ClipEnds),
             ("At the start and end in view", L::VisibleEnds),
             ("All along the clip", L::Along),
@@ -2031,10 +2024,6 @@ impl PlayerView {
         .map(|(label, choice)| {
             M::action(label.to_string(), move |this, _, cx| {
                 this.settings.sequence_lane_thumbnails = choice;
-                // Choosing where pictures go shows them.
-                if this.settings.sequence_lane_thumbnails_show == crate::settings::LaneThumbnailsShow::Hide {
-                    this.settings.sequence_lane_thumbnails_show = crate::settings::LaneThumbnailsShow::Show;
-                }
                 this.settings.save();
                 cx.notify();
             })
@@ -2044,25 +2033,18 @@ impl PlayerView {
         self.open_menu_above(items, at, cx);
     }
 
-    /// Whether the lanes show pictures, and not while scrolling.
-    fn open_lane_thumbnails_shown_menu(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+    /// Whether the card over the timeline shows the picture under the
+    /// pointer, and not while scrolling.
+    fn open_hover_picture_menu(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         use super::menu::MenuItem as M;
-        use crate::settings::{LaneThumbnails, LaneThumbnailsShow as S};
-        let now = if self.settings.sequence_lane_thumbnails == LaneThumbnails::Off {
-            S::Hide
-        } else {
-            self.settings.sequence_lane_thumbnails_show
-        };
+        use crate::settings::HoverPicture as S;
+        let now = self.settings.sequence_hover_picture;
         let items =
             [("Show", S::Show), ("Show, except during kinetic scrolling", S::NotWhileScrolling), ("Hide", S::Hide)]
                 .into_iter()
                 .map(|(label, choice)| {
                     M::action(label.to_string(), move |this, _, cx| {
-                        this.settings.sequence_lane_thumbnails_show = choice;
-                        // "None" was a place before it was a switch.
-                        if choice != S::Hide && this.settings.sequence_lane_thumbnails == LaneThumbnails::Off {
-                            this.settings.sequence_lane_thumbnails = LaneThumbnails::Along;
-                        }
+                        this.settings.sequence_hover_picture = choice;
                         this.settings.save();
                         cx.notify();
                     })
@@ -3347,11 +3329,10 @@ impl PlayerView {
                     cx.notify();
                 },
             ))
-            // Whether the lanes show pictures.
+            // Whether the card over the timeline shows the picture under the pointer.
             .child({
                 let t = self.theme;
-                let hidden = self.settings.sequence_lane_thumbnails == crate::settings::LaneThumbnails::Off
-                    || self.settings.sequence_lane_thumbnails_show == crate::settings::LaneThumbnailsShow::Hide;
+                let hidden = self.settings.sequence_hover_picture == crate::settings::HoverPicture::Hide;
                 div()
                     .id("seq-thumbnails-shown")
                     .flex_none()
@@ -3368,15 +3349,19 @@ impl PlayerView {
                         if hidden { t.text_dim } else { t.text },
                     ))
                     .tooltip(tooltip(
-                        if hidden { "Pictures in the timeline: hidden" } else { "Pictures in the timeline: shown" }
-                            .to_owned(),
+                        if hidden {
+                            "Picture under the pointer, over the timeline: hidden"
+                        } else {
+                            "Picture under the pointer, over the timeline: shown"
+                        }
+                        .to_owned(),
                         t,
                     ))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.open_lane_thumbnails_shown_menu(ev.position, cx);
+                            this.open_hover_picture_menu(ev.position, cx);
                         }),
                     )
             })
@@ -3743,7 +3728,14 @@ impl PlayerView {
             .filter(|(_, row, on_row)| *on_row && seq.cameras.get(*row).is_some_and(|c| c.video.is_none()))
             .map(|(at, row, _)| (at, row));
         let hover_thumb = hover_thumb.filter(|_| hover_sound.is_none()).map(|(at, camera, _)| (at, camera));
-        let thumb_settings = self.settings.timeline_thumbnails.then(|| {
+        // Kinetic scrolling: the timeline dragged by hand or gliding on.
+        let scrolling = seq.gliding.is_some() || seq.pan.is_some_and(|p| p.3);
+        let picture = match self.settings.sequence_hover_picture {
+            crate::settings::HoverPicture::Show => true,
+            crate::settings::HoverPicture::NotWhileScrolling => !scrolling,
+            crate::settings::HoverPicture::Hide => false,
+        };
+        let thumb_settings = (self.settings.timeline_thumbnails && picture).then(|| {
             let policy = self.settings.thumbnail_policy();
             (policy, self.settings.thumbnail_cache_dir())
         });

@@ -293,9 +293,10 @@ pub enum LaneThumbnails {
     Along,
 }
 
-/// Whether a sequence timeline's lanes show pictures.
+/// Whether the card over a sequence's timeline, under the pointer, shows
+/// the picture there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LaneThumbnailsShow {
+pub enum HoverPicture {
     #[default]
     Show,
     /// Not while the timeline is dragged or glides on (kinetic scrolling).
@@ -999,8 +1000,9 @@ pub struct Settings {
     /// Kinds of event in the order the legend shows them, dragged there: one
     /// earlier is drawn over those after it where they overlap.
     pub event_order: Vec<String>,
-    /// Whether a sequence timeline's lanes show pictures.
-    pub sequence_lane_thumbnails_show: LaneThumbnailsShow,
+    /// Whether the card over a sequence's timeline shows the picture under
+    /// the pointer.
+    pub sequence_hover_picture: HoverPicture,
     /// Sequences play the sound of the reference recording whatever camera
     /// is on screen; off, the sound follows the picture.
     pub sequence_audio_from_reference: bool,
@@ -1289,7 +1291,7 @@ impl Default for Settings {
             sequence_skip_gaps: true,
             hidden_event_kinds: Vec::new(),
             event_order: Vec::new(),
-            sequence_lane_thumbnails_show: LaneThumbnailsShow::default(),
+            sequence_hover_picture: HoverPicture::default(),
             sequence_audio_from_reference: true,
             sequence_grid: false,
             sequence_grid_focus: false,
@@ -1863,11 +1865,6 @@ impl Settings {
         if version < 3 && !s.bar_controls.contains(&BarControl::Time) {
             let at = s.bar_controls.iter().rposition(|c| c.on_left()).map_or(0, |i| i + 1);
             s.bar_controls.insert(at, BarControl::Time);
-        }
-        // "None" pictures in the timeline became a switch of their own.
-        if s.sequence_lane_thumbnails == LaneThumbnails::Off {
-            s.sequence_lane_thumbnails = LaneThumbnails::Along;
-            s.sequence_lane_thumbnails_show = LaneThumbnailsShow::Hide;
         }
         s.config_version = CONFIG_VERSION;
         Ok(s)
