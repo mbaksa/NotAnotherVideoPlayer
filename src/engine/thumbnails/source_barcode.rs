@@ -461,7 +461,7 @@ mod tests {
             assert!(analysis.push(&a, &stop).is_err());
             let result = analysis.finish(1.0, &stop).unwrap();
             assert_eq!(result.image.dimensions(), recipe.dimensions(mode).unwrap());
-            // Colour by tone leaves black and white frames empty: no colour in them.
+            // Color by tone leaves black and white frames empty: no color in them.
             assert!(mode == Mode::ToneColors || result.image.pixels().all(|p| p[3] == 255));
             assert_eq!(result.analysis.unwrap().samples.len(), 2);
         }

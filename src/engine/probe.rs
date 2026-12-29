@@ -243,9 +243,9 @@ fn codec_label(codec: &str) -> String {
 }
 
 /// The camera metadata and whether the video is flagged full range, from the
-/// probe cache alone (`None` when the file isn't in it): what the colour
+/// probe cache alone (`None` when the file isn't in it): what the color
 /// transform needs, without opening the file again.
-pub(crate) fn cached_colour(path: &Path) -> Option<(Option<CameraMetadata>, bool)> {
+pub(crate) fn cached_color(path: &Path) -> Option<(Option<CameraMetadata>, bool)> {
     let metadata = cache::snapshot(path, &cache::directory())?;
     let full_range = metadata
         .video_formats

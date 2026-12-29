@@ -580,7 +580,7 @@ fn backdrop_choice_label(
         Backdrop::Black => "Black".to_owned(),
         Backdrop::White => "White".to_owned(),
         Backdrop::Checkerboard => "Checkerboard".to_owned(),
-        Backdrop::Color(_) => format!("Colour #{custom:06X}"),
+        Backdrop::Color(_) => format!("Color #{custom:06X}"),
     };
     match value {
         None => format!("Default ({})", name(default)),

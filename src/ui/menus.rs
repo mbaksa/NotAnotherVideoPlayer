@@ -819,7 +819,7 @@ impl PlayerView {
         levels
     }
 
-    /// The colour transform of log footage (`engine::color`) for the file
+    /// The color transform of log footage (`engine::color`) for the file
     /// playing and each level above it: inherited or set, a log curve and
     /// gamut, or a LUT file.
     pub(crate) fn color_transform_items(&self) -> Vec<M> {

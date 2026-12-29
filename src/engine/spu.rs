@@ -1,6 +1,6 @@
 //! DVD subpictures for discs played with their menus: decoding SPU packets
 //! ourselves (rather than with FFmpeg's `dvdsub`) so that menu buttons can
-//! be drawn with the highlight colours libdvdnav reports, with the palette
+//! be drawn with the highlight colors libdvdnav reports, with the palette
 //! of whichever menu or title is playing, and so forced subtitles can be
 //! told apart.
 
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 static IDS: AtomicU64 = AtomicU64::new(1 << 48);
 
-/// A decoded subpicture: 2-bit pixel codes plus the colours and contrasts
+/// A decoded subpicture: 2-bit pixel codes plus the colors and contrasts
 /// (palette indices and 0..15 opacities) its control sequence chose.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spu {
@@ -100,7 +100,7 @@ pub fn parse(buf: &[u8]) -> Option<Spu> {
                     i += 4;
                 }
                 0x07 => {
-                    // Colour/contrast changes within the picture: skipped.
+                    // Color/contrast changes within the picture: skipped.
                     i += be16(i)?;
                 }
                 0xff => break,
@@ -208,8 +208,8 @@ impl Assembler {
     }
 }
 
-/// The colours a menu button is drawn with while it is highlighted: a
-/// rectangle (inclusive) and libdvdnav's packed palette (four colour
+/// The colors a menu button is drawn with while it is highlighted: a
+/// rectangle (inclusive) and libdvdnav's packed palette (four color
 /// indices in the high 16 bits, four contrasts in the low 16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Highlight {
@@ -229,7 +229,7 @@ pub struct Overlay {
 }
 
 struct OverlayState {
-    /// RGB of the 16-colour palette.
+    /// RGB of the 16-color palette.
     clut: [[u8; 3]; 16],
     highlight: Option<Highlight>,
     canvas: (u32, u32),
@@ -428,7 +428,7 @@ mod tests {
         let dcsq2 = dcsq1 + 4 + 1 + 3 + 3 + 7 + 5 + 1;
         b.extend([0, 0, (dcsq2 >> 8) as u8, dcsq2 as u8]);
         b.push(0x00); // forced start
-        b.extend([0x03, 0x32, 0x10]); // colours: code3=3 code2=2 code1=1 code0=0
+        b.extend([0x03, 0x32, 0x10]); // colors: code3=3 code2=2 code1=1 code0=0
         b.extend([0x04, 0xff, 0xf0]); // contrast: code0 transparent
         // area x 10..13, y 20..21
         b.extend([0x05, 0x00, 0xa0, 0x0d, 0x01, 0x40, 0x15]);
@@ -466,14 +466,14 @@ mod tests {
     }
 
     #[test]
-    fn highlight_recolours_inside_the_button() {
+    fn highlight_recolors_inside_the_button() {
         let ov = Overlay::default();
         let mut clut = [0u32; 16];
         clut[1] = 0x00eb_8080; // white
         clut[5] = 0x0051_5a5a; // something else
         ov.set_clut(&clut);
         let spu = parse(&sample()).unwrap();
-        // Highlight columns 12..13: code 1 → colour 5, fully opaque.
+        // Highlight columns 12..13: code 1 → color 5, fully opaque.
         ov.set_highlight(Some(Highlight { sx: 12, sy: 0, ex: 13, ey: 100, palette: 0x0000_0050 | 0x0050_0000 }));
         let g = ov.st.lock();
         let ev = render(&g, &spu, 0.0, 1.0);

@@ -278,7 +278,7 @@ pub(super) struct Event {
 }
 
 impl Event {
-    /// Resolve marker colours.
+    /// Resolve marker colors.
     pub(super) fn color(&self) -> &'static str {
         match self.kind {
             "Person" => "Red",

@@ -8,20 +8,20 @@
 pub type Made = (std::sync::Arc<gpui::RenderImage>, (gpui::ImageId, Option<Under>));
 
 /// What is drawn beneath a transparent picture (`picture::paint_backdrop`),
-/// as the glass must see it: its two colours (`alpha::backdrop_colours`,
+/// as the glass must see it: its two colors (`alpha::backdrop_colors`,
 /// RGB) and, for a checkerboard, its squares' side in the picture's pixels
-/// (0: a plain colour). The squares start at the picture's corner.
+/// (0: a plain color). The squares start at the picture's corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Under {
-    pub colours: ([u8; 3], [u8; 3]),
+    pub colors: ([u8; 3], [u8; 3]),
     pub square: f32,
 }
 
 impl Under {
-    /// Its colour at the picture's pixel (`x`, `y`), in the picture's
+    /// Its color at the picture's pixel (`x`, `y`), in the picture's
     /// channel order (BGR).
     fn at(&self, x: u32, y: u32) -> [f32; 3] {
-        let (a, b) = self.colours;
+        let (a, b) = self.colors;
         let c = if self.square > 0. && ((x as f32 / self.square) as u32 + (y as f32 / self.square) as u32) % 2 == 1 {
             b
         } else {
@@ -58,7 +58,7 @@ pub const TOP: f32 = FADE_ROOM - ABOVE_BAR;
 pub const DARKEN: f32 = 0.7;
 /// The most it can be darkened (Preferences): fully dark would hide it.
 pub const DARKEN_MOST: f32 = 0.95;
-/// The glass's edge, as colours 0xRRGGBBAA (the last two digits are how
+/// The glass's edge, as colors 0xRRGGBBAA (the last two digits are how
 /// opaque: 00 none, ff whole): a dark line just above it, a line of light
 /// on it, and a sheen under that, fading out over `EDGE_SHEEN_HEIGHT` px.
 pub const EDGE_SHADOW: u32 = 0x00000030;
@@ -200,7 +200,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_copy_is_small_and_keeps_the_pictures_colours_where_they_were() {
+    fn the_copy_is_small_and_keeps_the_pictures_colors_where_they_were() {
         // Left half white, right half black, with a border of 2.
         let (w, h, pad) = (640u32, 360u32, 2u32);
         let stride = (w + 2 * pad) as usize;
@@ -237,13 +237,13 @@ mod tests {
             let i = (((y + PAD) * pw + x + PAD) * 4) as usize;
             [out[i], out[i + 1], out[i + 2]]
         };
-        // A plain colour (RGB 0x2040c0): the glass is that colour (in BGR).
-        let plain = Under { colours: ([0x20, 0x40, 0xc0], [0x20, 0x40, 0xc0]), square: 0. };
+        // A plain color (RGB 0x2040c0): the glass is that color (in BGR).
+        let plain = Under { colors: ([0x20, 0x40, 0xc0], [0x20, 0x40, 0xc0]), square: 0. };
         let (out, pw, _) = blurred(&pixels, w, h, 0, Some(plain)).unwrap();
         assert_eq!(at(&out, pw, 20, 10), [0xc0, 0x40, 0x20]);
         // A checkerboard of squares smaller than the copy's pixels: blurred,
         // halfway between its two greys.
-        let checker = Under { colours: ([0x99; 3], [0x66; 3]), square: 2. };
+        let checker = Under { colors: ([0x99; 3], [0x66; 3]), square: 2. };
         let (out, pw, _) = blurred(&pixels, w, h, 0, Some(checker)).unwrap();
         let grey = at(&out, pw, 20, 10)[0] as i32;
         assert!((grey - 0x80).abs() <= 3, "{grey:#x}");

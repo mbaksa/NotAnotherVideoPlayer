@@ -1626,7 +1626,7 @@ impl PlayerView {
             }
         }
         // The user's markers: a tick across the track in the marker's
-        // colour, a range marker a band above it.
+        // color, a range marker a band above it.
         if dur > 0.0 {
             for m in self.file_markers() {
                 let a = at(m.start);
@@ -2059,7 +2059,7 @@ impl PlayerView {
         let seek_row = div().flex().items_center().child(seek);
 
         let pp_icon = if self.plays_now() { Icon::Pause } else { Icon::Play };
-        // The play button of NAVP's icon (and bars in its colours to pause).
+        // The play button of NAVP's icon (and bars in its colors to pause).
         // Both are drawn, the other one fully transparent: one loaded only when
         // first shown left the button empty for a moment.
         let art = |name: &'static str, shown: bool| {
@@ -4679,7 +4679,7 @@ impl PlayerView {
         )
     }
 
-    /// Interpret Footage: the colour transform of the chosen files (not
+    /// Interpret Footage: the color transform of the chosen files (not
     /// sequences), set for each file as Video › Color Transform › This file
     /// does.
     fn interpret_footage_item(&self, ids: &[u64]) -> Option<M> {
@@ -5103,14 +5103,14 @@ fn glass_under(
     rect: Bounds<Pixels>,
 ) -> Option<super::glass::Under> {
     let backdrop = backdrop?;
-    let colours = crate::engine::alpha::backdrop_colours(backdrop);
+    let colors = crate::engine::alpha::backdrop_colors(backdrop);
     // The squares are as large on screen whatever the picture's size.
     let square = if backdrop == crate::engine::types::Backdrop::Checkerboard {
         super::picture::CHECKER_SQUARE * width as f32 / f32::from(rect.size.width).max(1.)
     } else {
         0.
     };
-    Some(super::glass::Under { colours, square })
+    Some(super::glass::Under { colors, square })
 }
 
 /// The frosted glass for `frame` (`size`: its width, height and border):
@@ -5766,7 +5766,7 @@ impl PlayerView {
                                     ))
                                 })
                                 .child(div().truncate().child(format!("{} · {name}", camera + 1)))
-                                // A colour transform (LUT) applied to its picture.
+                                // A color transform (LUT) applied to its picture.
                                 .when_some(lut, |d, label| {
                                     d.child(
                                         div()

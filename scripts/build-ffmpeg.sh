@@ -72,7 +72,7 @@ meson_build() { # dir [meson options...]
 fetch "https://code.videolan.org/videolan/dav1d/-/archive/$DAV1D_VERSION/dav1d-$DAV1D_VERSION.tar.bz2" "dav1d-$DAV1D_VERSION"
 meson_build "dav1d-$DAV1D_VERSION" -Denable_tools=false -Denable_tests=false
 
-# ── zimg: high quality scaling/colour conversion used for HDR tone mapping ───
+# ── zimg: high quality scaling/color conversion used for HDR tone mapping ───
 fetch "https://github.com/sekrit-twc/zimg/archive/refs/tags/release-$ZIMG_VERSION.tar.gz" "zimg-release-$ZIMG_VERSION"
 # Homebrew's libtool only installs g-prefixed tools.
 [ "$OS" = Darwin ] && export LIBTOOLIZE=glibtoolize

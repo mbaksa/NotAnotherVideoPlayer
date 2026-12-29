@@ -1,4 +1,4 @@
-//! Colour transforms for log footage: a camera's log curve and gamut to
+//! Color transforms for log footage: a camera's log curve and gamut to
 //! Rec.709, as a 3D LUT that `video.rs` applies with FFmpeg's `lut3d` (and
 //! NAVP's Resolve script puts on a node).
 //!
@@ -37,7 +37,7 @@ pub enum LogCurve {
     DLog,
 }
 
-/// A camera's colour primaries (all with the D65 white).
+/// A camera's color primaries (all with the D65 white).
 #[allow(clippy::enum_variant_names)] // The makers' names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -54,7 +54,7 @@ pub enum Gamut {
     Rec709,
 }
 
-/// What to do with a file's colours.
+/// What to do with a file's colors.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case")]
 pub enum ColorTransform {
@@ -369,7 +369,7 @@ pub fn resolve(
         }
     };
     let ev = stops(exposure);
-    let lut = lut_file(curve, gamut, full_range, ev, dir).map_err(|e| log::warn!("colour LUT: {e:#}")).ok()?;
+    let lut = lut_file(curve, gamut, full_range, ev, dir).map_err(|e| log::warn!("color LUT: {e:#}")).ok()?;
     let mut label = ColorTransform::Log { curve, gamut }.label();
     if ev != 0.0 {
         label.push_str(&format!(", {} EV", format_stops(ev)));
@@ -587,7 +587,7 @@ pub fn for_file(path: &Path, choice: &ColorTransform, exposure: f32, dir: &Path)
     }
     // The probe cache holds both (read when the file was added to a
     // playlist); only a file missing from it is read here.
-    if let Some((camera, full_range)) = super::probe::cached_colour(path) {
+    if let Some((camera, full_range)) = super::probe::cached_color(path) {
         return resolve(choice, camera.as_ref(), full_range, exposure, dir);
     }
     let camera = matches!(choice, ColorTransform::Auto)
@@ -736,7 +736,7 @@ pub fn thumbnail_lut(path: &Path) -> Option<std::sync::Arc<CpuLut>> {
 }
 
 /// RGBA thumbnail pixels of `path` to BGRA (as pictures are drawn), with
-/// the file's colour transform applied.
+/// the file's color transform applied.
 pub fn thumbnail_to_bgra(path: &Path, pixels: &mut [u8]) {
     if let Some(lut) = thumbnail_lut(path) {
         lut.apply_rgba(pixels);

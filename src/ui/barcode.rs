@@ -31,7 +31,7 @@ pub(super) fn cache_key(
         Mode::VisualComplexity => (7, 1),
         Mode::FrameDifference => (8, 1),
         Mode::ToneColors => (9, HEIGHT),
-        // 10: fixed bands; 12: the frame's own thirds only; 13: any colour.
+        // 10: fixed bands; 12: the frame's own thirds only; 13: any color.
         Mode::OrangeTeal => (14, 1),
         Mode::ColorCast => (11, 1),
         Mode::ColorContrast => (15, 2),
@@ -373,24 +373,24 @@ fn bar_sample_by(
         .max_by_key(|(level, _)| *level)
 }
 
-/// The rows of a barcode drawn as bars: its colour contrast's two colours,
+/// The rows of a barcode drawn as bars: its color contrast's two colors,
 /// or the one value of the others.
 pub(super) fn bar_rows(mode: Mode) -> u32 {
     if mode == Mode::ColorContrast { 2 } else { 1 }
 }
 
-/// How far apart a colour contrast's two colours are.
+/// How far apart a color contrast's two colors are.
 fn contrast_level(image: &RgbaImage, column: usize) -> Option<(u8, [Rgba<u8>; 2])> {
     let (warm, cool) = (*image.get_pixel(column as u32, 0), *image.get_pixel(column as u32, 1));
     (warm[3] != 0).then(|| ((0..3).map(|c| warm[c].abs_diff(cool[c])).max().unwrap_or(0), [warm, cool]))
 }
 
-/// How far a colour is from grey.
+/// How far a color is from grey.
 fn chroma(p: &Rgba<u8>) -> u8 {
     p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2])
 }
 
-/// Bars in the sample's colour, and how high (a colour cast: how far from
+/// Bars in the sample's color, and how high (a color cast: how far from
 /// grey; others: how bright).
 fn bar_style(mode: Mode) -> (bool, fn(&Rgba<u8>) -> u8) {
     match mode {
@@ -450,7 +450,7 @@ fn paint_bars(
     }
 }
 
-/// Colour contrast as bars: as high as its two colours are apart, the warmer
+/// Color contrast as bars: as high as its two colors are apart, the warmer
 /// one above the cooler one.
 fn paint_contrast_bars(window: &mut gpui::Window, bounds: Bounds<gpui::Pixels>, image: &RgbaImage, span: usize) {
     if image.height() < 2 {

@@ -358,14 +358,14 @@ impl Render for TimeReadout {
             .when_some(self.frames.as_ref(), |d, (now, total)| d.child(column(now, total).items_end()))
             // The frame rate: orange a little below the rate due, red far below.
             .when_some(self.fps.as_ref(), |d, (now, due, level)| {
-                let colour = match level {
+                let color = match level {
                     FpsLevel::Ok => t.text,
                     FpsLevel::Unknown => t.text_dim,
                     FpsLevel::Low => gpui::rgb(0xF5A524).into(),
                     FpsLevel::Bad => gpui::rgb(0xF2555A).into(),
                 };
-                let unit = |colour: gpui::Hsla| {
-                    div().w(px(FPS_UNIT_W)).pl(px(3.)).text_size(px(11.)).text_color(colour).child("fps")
+                let unit = |color: gpui::Hsla| {
+                    div().w(px(FPS_UNIT_W)).pl(px(3.)).text_size(px(11.)).text_color(color).child("fps")
                 };
                 d.child(
                     div()
@@ -374,7 +374,7 @@ impl Render for TimeReadout {
                         .items_end()
                         .justify_center()
                         .line_height(px(14.))
-                        .child(div().flex().child(cells(now, NOW_SIZE, colour)).child(unit(colour)))
+                        .child(div().flex().child(cells(now, NOW_SIZE, color)).child(unit(color)))
                         .child(div().flex().child(cells(due, TOTAL_SIZE, t.text_dim)).child(unit(t.text_dim))),
                 )
             })

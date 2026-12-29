@@ -273,7 +273,7 @@ pub struct SessionCtx {
     pub end_at: AtomicF64,
     /// The file's camera metadata (log curve, gamut), once the demuxer has read it.
     pub camera: Mutex<Option<CameraMetadata>>,
-    /// The colour transform the video decoder applies now (`color`).
+    /// The color transform the video decoder applies now (`color`).
     pub color: Mutex<Option<color::Resolved>>,
     /// The file played (for its own settings, `media_settings`).
     pub file: Option<std::path::PathBuf>,
@@ -1259,7 +1259,7 @@ impl Player {
         }
     }
 
-    /// The colour transform (LUT) applied to the picture now, if any.
+    /// The color transform (LUT) applied to the picture now, if any.
     pub fn color_transform(&self) -> Option<color::Resolved> {
         self.session.as_ref().and_then(|s| s.ctx.color.lock().clone())
     }

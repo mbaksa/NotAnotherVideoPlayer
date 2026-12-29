@@ -194,13 +194,13 @@ pub enum TimelineVisualization {
     Waveform,
     FilmstripWaveform,
     Bitrate,
-    /// The colour of the shadows, midtones and highlights (split toning).
+    /// The color of the shadows, midtones and highlights (split toning).
     ToneColors,
     /// How much warmer the highlights are than the shadows.
     OrangeTeal,
-    /// The colour the midtones lean to.
+    /// The color the midtones lean to.
     ColorCast,
-    /// The two colours a frame's colours differ most between, and how far.
+    /// The two colors a frame's colors differ most between, and how far.
     ColorContrast,
 }
 
@@ -226,8 +226,8 @@ impl TimelineVisualization {
         )
     }
 
-    /// Whether it can show as bars: one value per frame (and colour
-    /// contrast, its two colours' distance).
+    /// Whether it can show as bars: one value per frame (and color
+    /// contrast, its two colors' distance).
     pub fn has_bars(self) -> bool {
         self.is_single_row_barcode() || self == Self::ColorContrast
     }
@@ -488,7 +488,7 @@ impl SourceBarcodeRecipe {
         let height = match mode {
             V::BarcodeCompressed | V::DominantColors | V::LumaRange | V::ToneColors => self.height.pixels(),
             mode if mode.is_single_row_barcode() => 1,
-            // Its two colours.
+            // Its two colors.
             V::ColorContrast => 2,
             _ => return None,
         };
@@ -970,7 +970,7 @@ pub struct Settings {
     /// shooting S-Log3 +1.7 EV over; −1.7 brings it back). Levels can set
     /// their own, like the transform.
     pub log_exposure: f32,
-    /// The Resolve script puts the colour transform on the first node, or
+    /// The Resolve script puts the color transform on the first node, or
     /// on the last one (after the grade, where it belongs).
     pub resolve_transform_last_node: bool,
     pub applause_min: f64,
@@ -1014,7 +1014,7 @@ pub struct Settings {
     pub image_sequence_memory_mb: u32,
     /// What shows through transparent pictures; `Color` takes `backdrop_color`.
     pub backdrop: crate::engine::Backdrop,
-    /// The colour chosen for a coloured backdrop (`0xRRGGBB`).
+    /// The color chosen for a colored backdrop (`0xRRGGBB`).
     pub backdrop_color: u32,
     /// How images in linear light (EXR) are shown.
     pub linear_view: crate::engine::LinearView,
@@ -1025,7 +1025,7 @@ pub struct Settings {
     pub audio_sync_import: bool,
     /// Multicam & Sync: write a .txt report next to an exported synchronized timeline.
     pub sync_report: bool,
-    /// Multicam & Sync: keep NAVP's script, which imports an exported timeline and colours
+    /// Multicam & Sync: keep NAVP's script, which imports an exported timeline and colors
     /// its clips, in Resolve's Workspace › Scripts › Edit › Not Another Video Player menu.
     pub sync_resolve_menu: bool,
     /// Multicam & Sync: begin clip names with "*" (approximate) or "x" (not synchronized).
@@ -1376,7 +1376,7 @@ fn sub_lang_prefs(own: &str) -> Vec<String> {
 }
 
 impl Settings {
-    /// What shows behind transparent pictures by default, a colour with
+    /// What shows behind transparent pictures by default, a color with
     /// the one chosen.
     pub fn effective_backdrop(&self) -> crate::engine::Backdrop {
         match self.backdrop {
@@ -1656,7 +1656,7 @@ pub fn resolve_last_export_note() -> PathBuf {
     config_dir().join("resolve-last-export.txt")
 }
 
-/// NAVP's colour LUTs (`engine::color`): kept, as timelines exported to
+/// NAVP's color LUTs (`engine::color`): kept, as timelines exported to
 /// Resolve refer to them.
 pub fn lut_dir() -> PathBuf {
     config_dir().join("luts")
@@ -1771,7 +1771,7 @@ impl Settings {
         if version < 1 && s.hwdec == HwDecode::Auto {
             s.hwdec = HwDecode::Always;
         }
-        // Version 2: the colour transform indicator, left of the speed.
+        // Version 2: the color transform indicator, left of the speed.
         if version < 2 && !s.bar_controls.contains(&BarControl::ColorTransform) {
             let at = s.bar_controls.iter().position(|&c| c == BarControl::Speed).unwrap_or(s.bar_controls.len());
             s.bar_controls.insert(at, BarControl::ColorTransform);
@@ -2076,7 +2076,7 @@ mod tests {
                                 V::BarcodeCompressed | V::DominantColors | V::LumaRange | V::ToneColors => {
                                     height.pixels()
                                 }
-                                // Its two colours.
+                                // Its two colors.
                                 V::ColorContrast => 2,
                                 _ => 1,
                             }

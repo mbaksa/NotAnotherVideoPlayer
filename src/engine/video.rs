@@ -78,7 +78,7 @@ fn is_hdr(f: &Frame) -> bool {
         || trc == ff::AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67 as c_int
 }
 
-/// Gives an HDR picture without a colour matrix or primaries the ones HDR
+/// Gives an HDR picture without a color matrix or primaries the ones HDR
 /// video uses. Tone mapping (zscale) refuses untagged pictures, and guessing
 /// by size as for other video would take BT.709. (From MavPlayer.)
 pub(super) fn tag_hdr(f: &mut Frame) {
@@ -100,14 +100,14 @@ pub(super) fn tag_hdr(f: &mut Frame) {
 struct Chain {
     desc: String,
     upscale: Option<Plan>,
-    /// The colour transform runs in libplacebo (on the GPU).
+    /// The color transform runs in libplacebo (on the GPU).
     gpu_lut: bool,
     /// Something in it fits the picture to the window (see `VideoFrame::fitted`).
     fits: bool,
 }
 
 /// The libavfilter chain for the current settings. `upscale` is false when
-/// GPU upscaling failed for these settings; `lut`: the colour transform,
+/// GPU upscaling failed for these settings; `lut`: the color transform,
 /// on the GPU (libplacebo) unless `gpu_lut` is false (it failed there).
 #[allow(clippy::too_many_arguments)]
 fn build_chain(
@@ -297,7 +297,7 @@ fn deinterlacing(cfg: &EngineConfig, interlaced: bool) -> bool {
 /// Only when nothing in the chain needs the full picture: deinterlacing
 /// needs whole fields, tone mapping its own scaling, crop and rotation
 /// change what "display size" means, and GPU upscaling enlarges the
-/// original. The rest of the chain (flips, colour adjustments, denoise,
+/// original. The rest of the chain (flips, color adjustments, denoise,
 /// sharpen) then works on the smaller picture. Never enlarges.
 fn gpu_resize(
     adj: &VideoAdjust,
@@ -369,7 +369,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
     };
     let mut cfg = config();
     let mut cfg_check = 0u32;
-    // The colour transform resolved for the settings and range it was for.
+    // The color transform resolved for the settings and range it was for.
     #[allow(clippy::type_complexity)]
     let mut color: Option<((super::color::ColorTransform, bool, u32), Option<super::color::Resolved>)> = None;
     // The window size the chain is built for, and a newer one waiting to
@@ -384,7 +384,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
     let mut broken_chain: Option<Chain> = None;
     // Whether the current graph has given a picture yet.
     let mut graph_works = false;
-    // The colour transform failed on the GPU: lut3d from then on.
+    // The color transform failed on the GPU: lut3d from then on.
     let mut broken_gpu_lut = false;
     // Hardware frames come out of the decoder still on the GPU, to be
     // resized there (`gpu_resize`) or downloaded whole.
@@ -620,7 +620,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             let resolved =
                 super::color::resolve(&wanted.0, camera.as_ref(), full_range, cfg.log_exposure, &cfg.lut_dir);
             if let Some(r) = &resolved {
-                log::info!("colour transform: {}", r.label);
+                log::info!("color transform: {}", r.label);
             }
             let can = upscale::available() || av::filter_available("lut3d");
             if resolved.is_some() && !broken_gpu_lut {
@@ -725,7 +725,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                 }
                 Err(e) if key.chain.gpu_lut => {
                     // The next frame builds it with lut3d.
-                    log::warn!("colour transform on the GPU failed, on the CPU instead: {e}");
+                    log::warn!("color transform on the GPU failed, on the CPU instead: {e}");
                     broken_gpu_lut = true;
                     frame.unref();
                     continue;
@@ -869,7 +869,7 @@ impl SourceShot {
         path: std::path::PathBuf,
         overlay: Option<Arc<ShotOverlay>>,
     ) {
-        // No window to fit, no upscaling, the colour transform on the CPU
+        // No window to fit, no upscaling, the color transform on the CPU
         // (a graph of its own on the GPU takes long to build).
         let huge = (u32::MAX / 4, u32::MAX / 4);
         let chain = build_chain(

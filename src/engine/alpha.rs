@@ -1,6 +1,6 @@
 //! Pictures with transparency (PNGs with alpha, videos with an alpha
 //! channel) laid over a backdrop as they are decoded: black, white, a
-//! checkerboard or a colour (`Backdrop`). Done before filters and the GPU,
+//! checkerboard or a color (`Backdrop`). Done before filters and the GPU,
 //! which would drop the alpha channel; the picture memory
 //! (`picture_cache`) keeps them as decoded, so a new backdrop is drawn
 //! without decoding them again.
@@ -234,14 +234,14 @@ impl Compositor {
     }
 }
 
-/// The backdrop's two colours (the checkerboard's squares; one colour twice).
-pub fn backdrop_colours(backdrop: Backdrop) -> ([u8; 3], [u8; 3]) {
-    let colour = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+/// The backdrop's two colors (the checkerboard's squares; one color twice).
+pub fn backdrop_colors(backdrop: Backdrop) -> ([u8; 3], [u8; 3]) {
+    let color = |c: u32| [(c >> 16) as u8, (c >> 8) as u8, c as u8];
     match backdrop {
         Backdrop::Black => ([0; 3], [0; 3]),
         Backdrop::White => ([255; 3], [255; 3]),
         Backdrop::Checkerboard => ([0x99; 3], [0x66; 3]),
-        Backdrop::Color(c) => (colour(c), colour(c)),
+        Backdrop::Color(c) => (color(c), color(c)),
     }
 }
 
@@ -273,7 +273,7 @@ fn agx(c: [f32; 3]) -> [f32; 3] {
 
 /// Linear-light RGBA floats (EXR: alpha premultiplied, as OpenEXR stores
 /// it) over the backdrop, encoded for display, opaque. Standard: laid over
-/// in linear light and encoded as sRGB; AgX: the colour (alpha taken out)
+/// in linear light and encoded as sRGB; AgX: the color (alpha taken out)
 /// through AgX, then laid over as a straight-alpha image is.
 #[allow(clippy::too_many_arguments)]
 fn encode_linear(
@@ -290,7 +290,7 @@ fn encode_linear(
     let table = srgb_table();
     // No backdrop: straight alpha kept, for the screen to lay over its own.
     let keep = backdrop.is_none();
-    let (a8, b8) = backdrop_colours(backdrop.unwrap_or(Backdrop::Black));
+    let (a8, b8) = backdrop_colors(backdrop.unwrap_or(Backdrop::Black));
     let lin = |c: [u8; 3]| c.map(srgb_to_linear);
     let (a, b) = (lin(a8), lin(b8));
     let size = square(w, h);
@@ -310,16 +310,16 @@ fn encode_linear(
                         let checker = (x / size + y / size).is_multiple_of(2);
                         let o = &mut row[x * 4..x * 4 + 4];
                         if keep {
-                            // EXR colour is premultiplied: taken out here.
-                            let colour = |c: usize| if alpha_v > 0.0 { f(c) / alpha_v } else { 0.0 };
+                            // EXR color is premultiplied: taken out here.
+                            let color = |c: usize| if alpha_v > 0.0 { f(c) / alpha_v } else { 0.0 };
                             match view {
                                 LinearView::Standard => {
                                     for (c, o) in o[..3].iter_mut().enumerate() {
-                                        *o = encode(colour(c));
+                                        *o = encode(color(c));
                                     }
                                 }
                                 LinearView::AgX => {
-                                    let shown = agx([colour(0), colour(1), colour(2)]);
+                                    let shown = agx([color(0), color(1), color(2)]);
                                     for (o, v) in o[..3].iter_mut().zip(shown) {
                                         *o = (v * 255.0).round().clamp(0.0, 255.0) as u8;
                                     }
@@ -434,7 +434,7 @@ fn square(w: usize, h: usize) -> usize {
 /// Straight (not premultiplied) alpha over the backdrop, in place; the
 /// result is opaque.
 fn blend(pixels: &mut [u8], stride: usize, w: usize, h: usize, backdrop: Backdrop) {
-    let (a, b) = backdrop_colours(backdrop);
+    let (a, b) = backdrop_colors(backdrop);
     let size = square(w, h);
     let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
     let rows_each = h.div_ceil(threads).max(1);
@@ -483,7 +483,7 @@ mod tests {
         let mut out = vec![0u8; 8];
         encode_linear(&px, 32, &mut out, 8, 2, 1, true, Some(Backdrop::Black), LinearView::Standard);
         assert_eq!(&out, &[127, 127, 127, 255, 188, 188, 188, 255]);
-        // Kept transparent: the colour with its alpha (white, half covered).
+        // Kept transparent: the color with its alpha (white, half covered).
         encode_linear(&px, 32, &mut out, 8, 2, 1, true, None, LinearView::Standard);
         assert_eq!(&out, &[127, 127, 127, 255, 255, 255, 255, 128]);
         // AgX: mid grey (0.18) near the middle, and 1.0 well short of white.

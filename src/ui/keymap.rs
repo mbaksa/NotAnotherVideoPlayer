@@ -59,7 +59,7 @@ commands! {
         FrameBackStep, "Previous frame", [","];
         ToggleAbLoop, "A-B loop (set A, set B, clear)", ["a"];
         AddMarker, "Add a marker at the playhead", ["secondary-m"];
-        EditMarker, "Marker settings (name, colour, note, range)", ["secondary-shift-m"];
+        EditMarker, "Marker settings (name, color, note, range)", ["secondary-shift-m"];
         AddRangeMarker, "Add a marker over In–Out", ["alt-m"];
         MarkIn, "Set In", ["i"];
         MarkOut, "Set Out", ["o"];

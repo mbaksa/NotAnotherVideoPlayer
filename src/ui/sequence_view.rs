@@ -33,7 +33,7 @@ const MARKER_H: f32 = 10.;
 /// The program lane (the rough cut), under the markers.
 const PROGRAM_H: f32 = 14.;
 
-/// The cameras' colours on the program lane (by index, round).
+/// The cameras' colors on the program lane (by index, round).
 const CAMERA_COLORS: [u32; 9] =
     [0xe0614f, 0x4f9de0, 0x5cbf6a, 0xe0b04f, 0xa66fe0, 0x4fd0c8, 0xe07fb8, 0x9aa64f, 0xc98a5a];
 
@@ -693,7 +693,7 @@ impl SequencePlayback {
     }
 }
 
-/// A Resolve clip colour as NAVP writes its name.
+/// A Resolve clip color as NAVP writes its name.
 pub(super) fn clip_color(name: &str) -> Option<u32> {
     Some(match name {
         "Orange" => 0xe8803a,
@@ -721,7 +721,7 @@ pub(super) fn clip_color(name: &str) -> Option<u32> {
     })
 }
 
-/// What a marker colour means, for its tooltip (NAVP's surveillance export).
+/// What a marker color means, for its tooltip (NAVP's surveillance export).
 fn marker_meaning(color: &str) -> &'static str {
     match color {
         "Red" => "a person",
@@ -746,7 +746,7 @@ fn drift_shows(clip: &Clip, fps: f64) -> bool {
 }
 
 /// What the hover card says about a clip: its file, how it was placed, its
-/// clock's drift. `true`: worth a warning colour.
+/// clock's drift. `true`: worth a warning color.
 fn clip_lines(clip: &Clip, fps: f64) -> Vec<(String, bool)> {
     let mut lines = vec![(clip.name.clone(), false)];
     let placed = match clip.timing.as_deref() {
@@ -796,7 +796,7 @@ struct LaneTile {
 
 /// Lanes at least this high show pictures in video clips.
 const TILE_LANE: f32 = 30.;
-/// The clip's colour left around its pictures.
+/// The clip's color left around its pictures.
 const TILE_FRAME: f32 = 3.;
 
 /// The lanes' scroll bar's width.
@@ -3082,7 +3082,7 @@ impl PlayerView {
                         }),
                     )
             });
-        // What the event colours mean.
+        // What the event colors mean.
         let mut legend: Vec<(String, String)> = Vec::new();
         for marker in &model.markers {
             if legend.len() < 6 && !legend.iter().any(|(color, _)| *color == marker.color) {
@@ -3721,7 +3721,7 @@ impl PlayerView {
         let (thumb_at, thumb_w) = (((a - lo) / whole) as f32, ((b - a) / whole) as f32);
         let held = seq.bar_drag.is_some();
         let resizing = matches!(seq.bar_drag, Some(BarDrag { edge: Some(_), .. }));
-        // A dated sequence (surveillance cameras) colours the bar by the time
+        // A dated sequence (surveillance cameras) colors the bar by the time
         // of day, so night and day stand out at a glance.
         let dated = seq.model.wall_clock.map(|w| (w as f64 + a, (b - a).max(1e-3)));
         let weak = cx.entity().downgrade();
@@ -3756,11 +3756,11 @@ impl PlayerView {
                 }
                 let (tw, tx) = bar_thumb(w, thumb_at, thumb_w);
                 let thumb = Bounds::new(point(bounds.left() + px(tx), bounds.top() + px(1.)), size(px(tw), px(8.)));
-                // On a light theme muted colours blend together: full strength there.
+                // On a light theme muted colors blend together: full strength there.
                 let light = theme.chrome.l > 0.5;
                 let color = if held { theme.text } else { theme.text_dim };
                 if let Some((start, span)) = dated {
-                    // Each slice gets the colour of the time of day right
+                    // Each slice gets the color of the time of day right
                     // above it on the timeline (the cameras' clock), so it
                     // follows zoom and scrolling.
                     let step = 3f32;
@@ -3775,7 +3775,7 @@ impl PlayerView {
                         x += step;
                     }
                     // The thumb mostly see-through, with an outline, so the
-                    // colours under it still show.
+                    // colors under it still show.
                     window.paint_quad(
                         fill(thumb, color.opacity(if held { 0.3 } else { 0.18 }))
                             .corner_radii(px(4.))
@@ -4076,7 +4076,7 @@ fn paint_lanes(
         let w = (x_of(marker.start + marker.duration) - x).max(2.);
         rect(x, RULER_H + 1., w, MARKER_H - 3., color);
     }
-    // The program: each part in its camera's colour, a dark line at each cut.
+    // The program: each part in its camera's color, a dark line at each cut.
     let mut rows_top = RULER_H + MARKER_H;
     if let Some(cuts) = program {
         let y = rows_top + 1.;
@@ -4191,7 +4191,7 @@ fn paint_lanes(
     // Pictures in the video clips, each within its clip and the rows (after
     // the rest, which `rect` draws), the playhead over them again.
     for tile in &look.tiles {
-        // Inside a frame of the clip's colour: where it starts and ends, and
+        // Inside a frame of the clip's color: where it starts and ends, and
         // which row it is, stay plain.
         let h = lane - 6. - 2. * TILE_FRAME;
         let y = row_y(tile.row) + 3. + TILE_FRAME;
@@ -4206,11 +4206,11 @@ fn paint_lanes(
         let at = Bounds::new(origin + gpui::point(px(tile.x), px(y)), gpui::size(px(tile.w), px(h)));
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
             let _ = window.paint_image(at, gpui::Corners::default(), tile.image.clone(), 0, false);
-            // Coming in: the clip's frame colour over it, thinning out.
+            // Coming in: the clip's frame color over it, thinning out.
             if tile.fade < 1. {
                 window.paint_quad(gpui::fill(at, t.surface.opacity(1. - tile.fade)));
             }
-            // Rows not chosen are dimmer, as their colours are.
+            // Rows not chosen are dimmer, as their colors are.
             if tile.row != active {
                 window.paint_quad(gpui::fill(at, t.surface.opacity(0.3)));
             }
@@ -4224,7 +4224,7 @@ fn paint_lanes(
 }
 
 /// A grid cell for the chrome: camera, name, whether it records now,
-/// whether its picture is from before a jump still under way, the colour
+/// whether its picture is from before a jump still under way, the color
 /// transform applied to it, and the size setter of the player drawing it.
 pub(super) type GridCell = (usize, String, bool, bool, Option<String>, SizeSetter);
 
@@ -4370,7 +4370,7 @@ impl Thumbs {
         }
         let Ok(mut thumbnail) = cache.decode_at(index, &AtomicBool::new(false)) else { return (None, None) };
         // Decoded as RGBA; pictures are drawn from BGRA, as the filmstrip's,
-        // with the file's colour transform.
+        // with the file's color transform.
         crate::engine::color::thumbnail_to_bgra(&clip.path, thumbnail.image.as_mut());
         let preview = super::thumbnails::Preview::from_bgra(thumbnail);
         let old = self.shown.replace((clip.path.clone(), index, preview.clone()));
@@ -4442,7 +4442,7 @@ impl Thumbs {
         let first = !self.tiles.keys().any(|(path, _)| path == file);
         if *budget == 0 {
             // Not this frame: the nearest picture of the file already made
-            // stands in (rather than a gap of the clip's colour).
+            // stands in (rather than a gap of the clip's color).
             let (near, used) = self
                 .tiles
                 .iter_mut()
@@ -4703,7 +4703,7 @@ fn paint_wave(
     }
 }
 
-/// The colour of the sky at `hours` past midnight: night blue, a rosy
+/// The color of the sky at `hours` past midnight: night blue, a rosy
 /// dawn, yellowish day, an orange evening and a violet dusk. Muted on a dark
 /// theme, at full strength on a light one (`light`).
 fn sky(hours: f64, light: bool) -> Hsla {
@@ -4728,7 +4728,7 @@ fn sky(hours: f64, light: bool) -> Hsla {
 }
 
 impl PlayerView {
-    /// Writes each camera clip's colour transform, as the settings now
+    /// Writes each camera clip's color transform, as the settings now
     /// resolve it, into the open sequence's timeline when NAVP made it (for
     /// its Resolve script). Others keep theirs in NAVP's settings only.
     /// Reads the files' metadata in the background.
@@ -4754,7 +4754,7 @@ impl PlayerView {
         drop(store);
         let dir = crate::settings::lut_dir();
         let last_node = self.settings.resolve_transform_last_node;
-        let spawned = std::thread::Builder::new().name("colour-otio".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("color-otio".into()).spawn(move || {
             super::background_priority::lower();
             let transforms = files
                 .into_iter()
@@ -4764,11 +4764,11 @@ impl PlayerView {
                 })
                 .collect();
             if let Err(e) = crate::sequence::write_color_transforms(&source, &transforms, last_node) {
-                log::warn!("colour transforms into {}: {e:#}", source.display());
+                log::warn!("color transforms into {}: {e:#}", source.display());
             }
         });
         if let Err(e) = spawned {
-            log::warn!("colour transforms: {e}");
+            log::warn!("color transforms: {e}");
         }
     }
 }

@@ -743,7 +743,7 @@ impl State {
         self.nav_changed = true;
     }
 
-    /// The highlighted button's rectangle and colours, if a menu shows one.
+    /// The highlighted button's rectangle and colors, if a menu shows one.
     unsafe fn highlight(&self) -> Option<Highlight> {
         unsafe {
             let pci = sys::dvdnav_get_current_nav_pci(self.dvd);

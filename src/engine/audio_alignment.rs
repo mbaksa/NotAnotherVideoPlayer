@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The clip colours DaVinci Resolve offers, by the names its API uses.
+/// The clip colors DaVinci Resolve offers, by the names its API uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum ClipColor {
     Orange,
@@ -128,7 +128,7 @@ struct Marker {
     start: i64,
     duration: i64,
     name: String,
-    /// One of the marker colours Resolve's API accepts (Red, Blue, Green, Yellow…).
+    /// One of the marker colors Resolve's API accepts (Red, Blue, Green, Yellow…).
     color: &'static str,
 }
 
@@ -1171,7 +1171,7 @@ pub struct FileEvent {
     pub end: f64,
     /// "Person", "Vehicle", "Animal" or "Motion".
     pub kind: &'static str,
-    /// Its marker colour (a Resolve colour name).
+    /// Its marker color (a Resolve color name).
     pub color: &'static str,
 }
 

@@ -102,7 +102,7 @@ fn clip_json(
     // retains path bytes when the original name is not valid UTF-8.
     let target = clip.path.to_str().unwrap_or(url.as_str());
     let file = clip.path.file_name().unwrap_or(clip.path.as_os_str()).to_string_lossy();
-    // OTIO carries no clip colour that Resolve reads, so the name shows
+    // OTIO carries no clip color that Resolve reads, so the name shows
     // how the clip was placed: "*" approximately, "x" not at all.
     let name = if !options.mark_names {
         file.to_string()

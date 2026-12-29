@@ -499,7 +499,7 @@ impl AssetSource for Assets {
             }
             return Ok(None);
         }
-        // The Play/Pause button, in the colours of the play button in NAVP's icon.
+        // The Play/Pause button, in the colors of the play button in NAVP's icon.
         if path == "navp-play.svg" {
             return Ok(Some(Cow::Borrowed(include_bytes!("../assets/ui/navp-play.svg"))));
         }

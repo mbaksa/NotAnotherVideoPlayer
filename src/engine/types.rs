@@ -163,7 +163,7 @@ impl ShotOverlay {
 
 impl OverlayItem {
     /// Bilinear (the edge pixels repeated beyond), premultiplied while
-    /// mixed; colours and alpha in 0..1.
+    /// mixed; colors and alpha in 0..1.
     fn sample(&self, x: f32, y: f32) -> [f32; 4] {
         let (w, h) = (self.width as i32, self.height as i32);
         let (fx, fy) = (x.floor(), y.floor());
@@ -929,7 +929,7 @@ impl Default for EngineConfig {
     }
 }
 
-/// A decoded, colour-converted picture ready for the screen. Pixels are BGRA,
+/// A decoded, color-converted picture ready for the screen. Pixels are BGRA,
 /// tightly packed, with square pixels (aspect already applied).
 pub struct PresentedFrame {
     /// The playback session that produced this frame.

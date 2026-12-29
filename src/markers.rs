@@ -40,7 +40,7 @@ impl Store {
     }
 }
 
-/// Resolve's marker colours, in its order: what a marker's colour cycles through.
+/// Resolve's marker colors, in its order: what a marker's color cycles through.
 pub const COLORS: &[&str] = &[
     "Blue", "Cyan", "Green", "Yellow", "Red", "Pink", "Purple", "Fuchsia", "Rose", "Lavender", "Sky", "Mint", "Lemon",
     "Sand", "Cocoa", "Cream",

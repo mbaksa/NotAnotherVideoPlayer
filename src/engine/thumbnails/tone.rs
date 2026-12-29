@@ -1,17 +1,17 @@
-//! Colour by tone: the average colour of a picture's shadows, midtones and
+//! Color by tone: the average color of a picture's shadows, midtones and
 //! highlights, for the barcodes that show a grade (split toning, orange and
-//! teal, a colour cast). The average colour of a whole frame hides these:
+//! teal, a color cast). The average color of a whole frame hides these:
 //! warm highlights and cool shadows average to grey.
 
 /// Shadows, midtones, highlights.
 pub(crate) const BANDS: usize = 3;
 /// Luma (BT.709, 8 bit) where midtones start and highlights start.
 const SPLITS: [f32; 2] = [77.0, 179.0];
-/// Near black and clipped white carry no colour.
+/// Near black and clipped white carry no color.
 const USABLE: std::ops::RangeInclusive<f32> = 10.0..=245.0;
 /// A band with fewer of the frame's pixels than this shows nothing.
 const MIN_SHARE: f64 = 0.005;
-/// How much the tints are strengthened to be seen (a grade moves colours a
+/// How much the tints are strengthened to be seen (a grade moves colors a
 /// little: 10 of 255 is already a clear tint).
 const GAIN: f32 = 4.0;
 /// Tints this small (of 255) are left out: compressing and converting the
@@ -25,7 +25,7 @@ const ORANGE: [f32; 2] = [-std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FR
 const TEAL: [f32; 2] = [0.2588, -0.9659];
 /// How far a single pixel may stray from grey by noise.
 const PIXEL_NOISE: f32 = 3.0;
-/// A grade tints what would be grey; strongly coloured things (a red
+/// A grade tints what would be grey; strongly colored things (a red
 /// carpet, a wooden floor, jeans) are what was filmed. Only pixels this
 /// near grey count for orange and teal.
 const GRADED_CHROMA: f32 = 40.0;
@@ -33,11 +33,11 @@ const GRADED_CHROMA: f32 = 40.0;
 /// cos^HUE_POWER of the angle between, nothing past `HUE_NEAR` (45°).
 const HUE_POWER: i32 = 6;
 const HUE_NEAR: f32 = 0.7;
-/// How much a colour contrast's two colours are strengthened to be seen
-/// (they lie a standard deviation either side of the frame's mean colour).
+/// How much a color contrast's two colors are strengthened to be seen
+/// (they lie a standard deviation either side of the frame's mean color).
 const CONTRAST_GAIN: f32 = 2.0;
 
-/// A frame's colour away from grey, summed per level of luma, so its bands
+/// A frame's color away from grey, summed per level of luma, so its bands
 /// can be cut at fixed levels (what is shown) or at the frame's own thirds
 /// (orange and teal, which a dark frame has in its midtones and shadows).
 #[derive(Clone, Debug)]
@@ -54,7 +54,7 @@ pub(crate) struct ToneBands {
     graded_count: [u64; 256],
     graded: [[f64; 2]; 256],
     /// Over the usable pixels: their count, sums of B − Y and R − Y, and of
-    /// their squares and product (the colours' spread, `contrast`).
+    /// their squares and product (the colors' spread, `contrast`).
     spread: [f64; 6],
 }
 
@@ -127,8 +127,8 @@ impl ToneBands {
         self.mean_of(edges[band]..edges[band + 1])
     }
 
-    /// The colour shown for a band: grey at a lightness of its own, tinted
-    /// by its mean colour strengthened (`None`: too little of the frame).
+    /// The color shown for a band: grey at a lightness of its own, tinted
+    /// by its mean color strengthened (`None`: too little of the frame).
     pub(crate) fn band_color(&self, band: usize) -> Option<[u8; 3]> {
         let lightness = [64.0, 128.0, 192.0][band];
         self.mean(band).map(|c| tinted(lightness, c))
@@ -193,16 +193,16 @@ impl ToneBands {
         split * 5.0
     }
 
-    /// The colour the midtones lean to, strengthened, on a mid grey.
+    /// The color the midtones lean to, strengthened, on a mid grey.
     pub(crate) fn cast(&self) -> [u8; 3] {
         tinted(128.0, self.mean(1).unwrap_or_default())
     }
 
-    /// The frame's colour contrast: the direction its colours differ most
-    /// in (the main axis of their spread, by area), and the colours a
+    /// The frame's color contrast: the direction its colors differ most
+    /// in (the main axis of their spread, by area), and the colors a
     /// standard deviation either side of their mean along it, warmer first,
     /// strengthened on a mid grey. How far apart the two are is how strong
-    /// the contrast is: a frame of one colour gives that colour twice, of
+    /// the contrast is: a frame of one color gives that color twice, of
     /// red next to green a red and a green. Noise is taken off the spread.
     pub(crate) fn contrast(&self) -> [[u8; 3]; 2] {
         let [n, b, r, bb, rr, br] = self.spread;
@@ -282,8 +282,8 @@ mod tests {
     }
 
     #[test]
-    fn colour_contrast_is_how_far_apart_the_colours_are() {
-        // Grey, and one colour all over: no contrast (that colour twice).
+    fn color_contrast_is_how_far_apart_the_colors_are() {
+        // Grey, and one color all over: no contrast (that color twice).
         assert_eq!(frame(&[([128, 128, 128], 20)]).contrast(), [[128; 3]; 2]);
         let orange = frame(&[([200, 130, 80], 20)]).contrast();
         assert_eq!(apart(orange), 0);
@@ -294,7 +294,7 @@ mod tests {
         // Orange next to teal, the same way round.
         let orange_teal = frame(&[([200, 130, 80], 10), ([60, 120, 130], 10)]).contrast();
         assert!(orange_teal[0][0] > orange_teal[1][0] && orange_teal[1][2] > orange_teal[0][2], "{orange_teal:?}");
-        // Faint colours apart are a weaker contrast; a small patch weaker too.
+        // Faint colors apart are a weaker contrast; a small patch weaker too.
         let faint = frame(&[([140, 120, 115], 10), ([115, 125, 135], 10)]).contrast();
         let patch = frame(&[([180, 60, 60], 1), ([60, 150, 60], 1), ([128, 128, 128], 18)]).contrast();
         assert!(apart(faint) < apart(red_green) && apart(patch) < apart(red_green));
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(bands.band_color(2), Some([192, 192, 192]));
         assert_eq!(bands.orange_teal(), 0);
         assert_eq!(bands.cast(), [128, 128, 128]);
-        // A trace of colour on grey (compression) is still grey.
+        // A trace of color on grey (compression) is still grey.
         let nearly = frame(&[([129, 128, 130], 10)]);
         assert_eq!(nearly.cast(), [128, 128, 128]);
     }
@@ -342,7 +342,7 @@ mod tests {
     /// Real frames, when given: NAVP_TONE_GRADED and NAVP_TONE_NEUTRAL name
     /// pictures (a graded orange and teal frame, a neutral one).
     #[test]
-    fn real_frames_tell_a_grade_from_coloured_things() {
+    fn real_frames_tell_a_grade_from_colored_things() {
         let (Some(graded), Some(neutral)) =
             (std::env::var_os("NAVP_TONE_GRADED"), std::env::var_os("NAVP_TONE_NEUTRAL"))
         else {

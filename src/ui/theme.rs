@@ -1,4 +1,4 @@
-//! Colours. Follows the system light/dark preference unless overridden.
+//! Colors. Follows the system light/dark preference unless overridden.
 //!
 //! The palette follows the app icon: neutral charcoal like its disc, and its
 //! orange-to-lavender gradient for the accent.
@@ -20,7 +20,7 @@ pub struct Theme {
     pub text_disabled: Hsla,
     /// The icon's cyan: solid accents (toggles, checks, focus rings). The
     /// greys around them are neutral (no tint), so as not to shift how
-    /// the picture's colours are seen.
+    /// the picture's colors are seen.
     pub accent: Hsla,
     /// The icon's purple, where the brand gradient ends.
     pub accent_end: Hsla,
@@ -99,7 +99,7 @@ impl Theme {
     }
 }
 
-/// Colours used for controls drawn on top of video (always light-on-dark).
+/// Colors used for controls drawn on top of video (always light-on-dark).
 pub fn overlay_theme(base: &Theme) -> Theme {
     let mut t = Theme::dark();
     t.accent = base.accent;

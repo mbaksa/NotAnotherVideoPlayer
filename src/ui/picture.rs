@@ -73,7 +73,7 @@ pub const CHECKER_SQUARE: f32 = 16.0;
 impl Checker {
     fn new(w: u32, h: u32, scale: f32) -> Option<Self> {
         let cell = ((CHECKER_SQUARE * scale).round() as u32).max(1);
-        let (a, b) = crate::engine::alpha::backdrop_colours(Backdrop::Checkerboard);
+        let (a, b) = crate::engine::alpha::backdrop_colors(Backdrop::Checkerboard);
         let mut buf = vec![0u8; (w * h * 4) as usize];
         for (y, row) in buf.chunks_exact_mut((w * 4) as usize).enumerate() {
             for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -161,7 +161,7 @@ fn paint_backdrop(
             // Squares from the picture's corner, unless zoomed past it.
             let origin = point(r.origin.x.max(mask.origin.x), r.origin.y.max(mask.origin.y));
             let size = size(px(checker.size.0 as f32 / checker.scale), px(checker.size.1 as f32 / checker.scale));
-            let (a, _) = crate::engine::alpha::backdrop_colours(backdrop);
+            let (a, _) = crate::engine::alpha::backdrop_colors(backdrop);
             window.paint_quad(gpui::fill(visible, fill(a)));
             window.with_content_mask(Some(ContentMask { bounds: visible }), |window| {
                 let _ =
@@ -169,7 +169,7 @@ fn paint_backdrop(
             });
         }
         _ => {
-            let (a, _) = crate::engine::alpha::backdrop_colours(backdrop);
+            let (a, _) = crate::engine::alpha::backdrop_colors(backdrop);
             window.paint_quad(gpui::fill(visible, fill(a)));
         }
     }

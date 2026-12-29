@@ -116,7 +116,7 @@ impl Analyser {
     }
 }
 
-/// Colours of the bars, left to right (RGB): NAVP's cyan into its purple.
+/// Colors of the bars, left to right (RGB): NAVP's cyan into its purple.
 pub const BARS_FROM: [u8; 3] = [0x1c, 0xbf, 0xd6];
 pub const BARS_TO: [u8; 3] = [0xa5, 0x48, 0xa5];
 
@@ -244,7 +244,7 @@ impl Ring {
         out.resize(n * 4, 0);
         for i in 0..n {
             let c: [f32; 3] = std::array::from_fn(|c| self.light[i * 3 + c] + 0.9 * glow[i * 3 + c]);
-            // Light on nothing: as opaque as it is bright, its colour kept.
+            // Light on nothing: as opaque as it is bright, its color kept.
             let a = c[0].max(c[1]).max(c[2]).min(1.);
             if a <= 1. / 255. {
                 continue;

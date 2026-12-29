@@ -20,7 +20,7 @@
       <li>Multicam sequences synchronized by their sound, with a rough cut</li>
       <li>Surveillance camera footage lined up by its recording time, with the camera's detections as markers</li>
       <li>Markers, In/Out points and subclips, saved in separate files rather than in your media files</li>
-      <li>Filmstrip, waveform and colour barcode views along the seek bar</li>
+      <li>Filmstrip, waveform and color barcode views along the seek bar</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.mbaksa.NotAnotherVideoPlayer.desktop</launchable>

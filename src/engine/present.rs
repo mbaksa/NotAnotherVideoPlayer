@@ -117,7 +117,7 @@ pub fn gpu_convert_ok() -> bool {
 /// (`decoder::GpuScaler`). Downloading them and converting with swscale took
 /// the presenter 1–2 ms a frame at 1080p and kept the queue in system memory;
 /// here the CPU only copies the finished picture out of the driver's staging
-/// buffer. The colours match swscale's (checked for BT.601, BT.709, full
+/// buffer. The colors match swscale's (checked for BT.601, BT.709, full
 /// range and 10-bit sources), and the alpha channel comes out opaque.
 struct GpuConvert {
     graph: Option<(GpuConvertKey, Graph)>,
@@ -139,7 +139,7 @@ impl GpuConvert {
     /// can't (`GPU_CONVERT_BROKEN` says whether it ever will).
     fn convert(&mut self, f: &Frame, dw: u32, dh: u32, pad: u32, quality: ScaleQuality) -> Option<Vec<u8>> {
         let r = f.raw();
-        // A plain colour conversion: bilinear keeps every luma sample as it
+        // A plain color conversion: bilinear keeps every luma sample as it
         // is and interpolates the chroma (swscale's fast path repeats it).
         let algo = match quality {
             _ if (dw as i32, dh as i32) == (r.width, r.height) => "bilinear",
@@ -417,7 +417,7 @@ impl Converter {
             ScaleQuality::Best => ff::SwsFlags::SWS_LANCZOS,
         } as c_int;
         // The quality setting is for resizing. Without a resize this is a
-        // plain colour conversion, and only swscale's unscaled SIMD path
+        // plain color conversion, and only swscale's unscaled SIMD path
         // (which exact rounding turns off) keeps it cheap: 0.7 ms for a 1080p
         // frame instead of 6-15 ms. "Linear" always takes the fast paths.
         // "Good" adds exact rounding, and "Best" (and nearest neighbour, for
@@ -1796,7 +1796,7 @@ mod tests {
     }
 
     #[test]
-    fn resizing_keeps_colours_and_border() {
+    fn resizing_keeps_colors_and_border() {
         use ff::AVPixelFormat::*;
         let (w, h) = (40, 24);
         let f = test_frame(AV_PIX_FMT_RGBA, w, h);

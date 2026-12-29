@@ -6,7 +6,7 @@
 //! (never next to the user's files, which NAVP doesn't write to).
 //!
 //! Deinterlacing (camcorders that record progressive pictures as
-//! interlaced) and the colour transform of log footage; video filters are
+//! interlaced) and the color transform of log footage; video filters are
 //! to follow the same way.
 
 use crate::engine::Deinterlace;

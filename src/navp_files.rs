@@ -6,7 +6,7 @@
 //! Earlier versions wrote a `NAVP` folder beside the media, or a library in
 //! the user's documents; files there are still read, never written.
 //!
-//! Data about media (markers, colour transforms, culling…) is not written
+//! Data about media (markers, color transforms, culling…) is not written
 //! here at all: see `markers` and `media_overrides`.
 
 use std::path::{Path, PathBuf};

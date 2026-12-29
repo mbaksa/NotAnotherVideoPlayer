@@ -1692,7 +1692,7 @@ impl TimelineThumbnails {
                 .and_then(|mut samples| {
                     if let WorkerSamples::Decoded(thumbnails) = &mut samples {
                         // Extracted and cached images are RGBA; GPUI's RenderImage
-                        // expects BGRA. The file's colour transform goes on here.
+                        // expects BGRA. The file's color transform goes on here.
                         for thumbnail in thumbnails {
                             anyhow::ensure!(!stop.load(Ordering::Relaxed), "thumbnail loading cancelled");
                             crate::engine::color::thumbnail_to_bgra(&request.path, thumbnail.image.as_mut());

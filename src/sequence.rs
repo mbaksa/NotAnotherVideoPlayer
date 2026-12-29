@@ -54,7 +54,7 @@ pub struct Clip {
     pub duration: f64,
     /// Where in the file the timeline's part starts.
     pub source_start: f64,
-    /// The colour NAVP gave it (a Resolve clip colour name), if any.
+    /// The color NAVP gave it (a Resolve clip color name), if any.
     pub color: Option<String>,
     /// How NAVP placed it: "audio", "recording_timestamp", "file_name_time", "unmatched".
     pub timing: Option<String>,
@@ -83,7 +83,7 @@ pub struct Marker {
     pub start: f64,
     pub duration: f64,
     pub name: String,
-    /// A Resolve marker colour name ("Blue", "Red", …).
+    /// A Resolve marker color name ("Blue", "Red", …).
     pub color: String,
     /// The marker's note (OTIO's comment).
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -626,7 +626,7 @@ pub fn write_program(path: &Path, cuts: &[(f64, Option<usize>, String)], end: f6
     Ok(target)
 }
 
-/// Writes each video clip's colour transform (`engine::color`) into NAVP's
+/// Writes each video clip's color transform (`engine::color`) into NAVP's
 /// own timeline in `path` (`metadata.navp.color_transform`: what it is and
 /// NAVP's LUT, which its Resolve script puts on a node), or takes it out
 /// where `transforms` has `None` for the clip's file. Files not in
@@ -719,7 +719,7 @@ pub fn write_markers(path: &Path, markers: &[Marker], fps: f64) -> anyhow::Resul
     Ok(())
 }
 
-/// A marker as OTIO writes it, with the Resolve colour name kept in NAVP's metadata.
+/// A marker as OTIO writes it, with the Resolve color name kept in NAVP's metadata.
 pub fn marker_json(marker: &Marker, fps: f64) -> Value {
     let frames = |s: f64| (s * fps).round() as i64;
     let time = |value: i64| serde_json::json!({"OTIO_SCHEMA": "RationalTime.1", "value": value, "rate": fps});

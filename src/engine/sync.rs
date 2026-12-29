@@ -155,7 +155,7 @@ pub struct VideoFrame {
     /// aspect it was decoded at (what bitmap subtitles are positioned on,
     /// and what a picture for another window size is resized from).
     pub source: Option<(i32, i32, f64)>,
-    /// Filters made it smaller for the window (tone mapping, a colour
+    /// Filters made it smaller for the window (tone mapping, a color
     /// transform) or larger (GPU upscaling): it isn't the picture at the
     /// video's own size (see `Player::screenshot`).
     pub fitted: bool,

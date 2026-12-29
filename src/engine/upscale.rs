@@ -189,7 +189,7 @@ static SHARED_PROBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// Whether libplacebo is known to work on the shared Vulkan device. Without
 /// it each libplacebo filter makes a device of its own, and building a
 /// graph takes 400–500 ms, at every seek (graphs start anew then): fine for
-/// an upscaler the user chose, too slow for a colour transform, which then
+/// an upscaler the user chose, too slow for a color transform, which then
 /// stays on the CPU.
 pub fn shared_device_ok() -> bool {
     use std::sync::atomic::Ordering;
@@ -250,7 +250,7 @@ fn device_ready() -> bool {
     matches!(*DEVICE.lock(), Slot::Ready(..))
 }
 
-/// The instance name of the libplacebo filter that applies a colour
+/// The instance name of the libplacebo filter that applies a color
 /// transform (`video.rs`): it gets the Vulkan device but no shaders.
 pub const LUT_INSTANCE: &str = "navp_lut";
 
@@ -390,7 +390,7 @@ pub fn prewarm(cfg: &EngineConfig) {
 }
 
 /// Starts creating the Vulkan device in the background (for the upscaler or
-/// a colour transform), unless it exists or can't.
+/// a color transform), unless it exists or can't.
 pub fn prewarm_device() {
     use std::sync::atomic::{AtomicBool, Ordering};
     // One thread at a time creates (or probes) it.

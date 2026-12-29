@@ -3,7 +3,7 @@
 //! I and O set In and Out (Shift: go there, Alt+X clears them); they make
 //! subclips (`subclipping.rs`) and range markers. Ctrl+M sets a marker at
 //! the playhead, Alt+M one over In–Out, Ctrl+Shift+M opens the settings of
-//! the marker at the playhead (name, colour, note, range, removal). In a
+//! the marker at the playhead (name, color, note, range, removal). In a
 //! sequence NAVP made, markers go into its file; on anything else into
 //! NAVP's own `markers.json` (`crate::markers`), never into the user's files.
 

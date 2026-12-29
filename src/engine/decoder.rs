@@ -455,7 +455,7 @@ pub fn open_thumbnail_codec(
 }
 
 /// Downloads a hardware frame into `out` (format, size, timestamps and
-/// colour tags included). False if it fails.
+/// color tags included). False if it fails.
 pub fn download_frame(frame: &Frame, out: &mut Frame) -> bool {
     out.unref();
     unsafe { ff::av_hwframe_transfer_data(out.0, frame.0, 0) >= 0 && ff::av_frame_copy_props(out.0, frame.0) >= 0 }

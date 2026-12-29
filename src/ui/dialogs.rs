@@ -1397,7 +1397,7 @@ impl PlayerView {
         rows.push(self.toggle_row(
             "krig",
             "Better chroma (KrigBilateral)",
-            Some("Sharper colour edges, using the brightness detail"),
+            Some("Sharper color edges, using the brightness detail"),
             s.shader_chroma,
             |t, _| t.settings.shader_chroma = !t.settings.shader_chroma,
             cx,
@@ -3553,7 +3553,7 @@ impl PlayerView {
 
     pub fn render_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let d = self.dialog?;
-        // Keep text input colours in sync with the theme.
+        // Keep text input colors in sync with the theme.
         let t = self.theme;
         for e in self.inputs.values() {
             e.update(cx, |i, _| i.colors = (t.text, t.text_disabled, t.accent_soft, t.accent));
@@ -5892,7 +5892,7 @@ impl PlayerView {
                                 ("Black".into(), crate::engine::Backdrop::Black),
                                 ("White".into(), crate::engine::Backdrop::White),
                                 ("Checkerboard".into(), crate::engine::Backdrop::Checkerboard),
-                                ("Colour".into(), crate::engine::Backdrop::Color(s.backdrop_color)),
+                                ("Color".into(), crate::engine::Backdrop::Color(s.backdrop_color)),
                             ],
                             s.backdrop,
                             |t, v, cx| {
@@ -5905,7 +5905,7 @@ impl PlayerView {
                     ))
                     .when(matches!(s.backdrop, crate::engine::Backdrop::Color(_)), |c| {
                         c.child(self.row(
-                            "Colour",
+                            "Color",
                             Some("As #rrggbb"),
                             div()
                                 .flex()
@@ -5954,7 +5954,7 @@ impl PlayerView {
                     .child(self.row("Deinterlacing", Some("Automatic only processes interlaced material (DVDs, TV)"), self.choice("deint", vec![("Automatic".into(), Deinterlace::Auto), ("Always".into(), Deinterlace::On), ("Off".into(), Deinterlace::Off)], s.deinterlace, |t, v, _| t.settings.deinterlace = v, cx)))
                     .child(self.row(
                         "Log footage",
-                        Some("Shows log recordings (S-Log3, V-Log, F-Log…) in normal colours. Automatic reads the camera's metadata (Sony). Files, folders, cameras, sequences and playlists can have their own: Video › Color Transform, or Interpret Footage in a playlist item's menu"),
+                        Some("Shows log recordings (S-Log3, V-Log, F-Log…) in normal colors. Automatic reads the camera's metadata (Sony). Files, folders, cameras, sequences and playlists can have their own: Video › Color Transform, or Interpret Footage in a playlist item's menu"),
                         {
                             let mut options = crate::engine::color::LogCurve::PAIRS
                                 .into_iter()
@@ -6576,9 +6576,9 @@ impl PlayerView {
                     ))
                     .child(self.section("DaVinci Resolve"))
                     .child(div().text_size(px(12.)).text_color(self.theme.text_dim).child(
-                        "Resolve's timeline formats carry no clip colours, so NAVP writes them into the .otio file. \
+                        "Resolve's timeline formats carry no clip colors, so NAVP writes them into the .otio file. \
                          One script, run from Workspace › Scripts › Edit › Not Another Video Player, asks which .otio to import (the last export \
-                         comes first), brings it in with its media, colours the clips and adds the markers.",
+                         comes first), brings it in with its media, colors the clips and adds the markers.",
                     ))
                     .child(self.row_with_extra(
                         "Keep NAVP's script in Resolve's Scripts menu",
@@ -7111,7 +7111,7 @@ impl PlayerView {
                     )
                 };
                 c = c
-                    .child(self.section("Colour"))
+                    .child(self.section("Color"))
                     .child(adj_slider(
                         self,
                         "brightness",
@@ -7163,7 +7163,7 @@ impl PlayerView {
                     ))
                     .child(self.toggle_row(
                         "negate",
-                        "Invert colours",
+                        "Invert colors",
                         None,
                         a.negate,
                         |this, cx| {
@@ -7895,7 +7895,7 @@ fn utc_timestamp(seconds: u64, require_seconds: bool) -> String {
 // ───────────────────────── marker settings ─────────────────────────
 
 impl PlayerView {
-    /// Ctrl+Shift+M: name, note, colour and range of the marker at `start`.
+    /// Ctrl+Shift+M: name, note, color and range of the marker at `start`.
     fn marker_dialog(&mut self, start: f64, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let Some(marker) = self.edited_marker() else {
@@ -7947,7 +7947,7 @@ impl PlayerView {
             .gap_3()
             .child(row("Name", self.input_box_width("marker_name", 300.)))
             .child(row("Note", self.input_box_width("marker_note", 300.)))
-            .child(row("Colour", colors.into_any_element()))
+            .child(row("Color", colors.into_any_element()))
             .child(row(
                 "At",
                 div()
