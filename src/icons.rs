@@ -83,6 +83,12 @@ pub enum Icon {
     /// The picture over the timeline under the pointer (NAVP's own: a
     /// frame over the pointer's line).
     HoverPicture,
+    /// The chosen camera large, the others small (NAVP's own: a small frame
+    /// in a large one's corner).
+    Pip,
+    /// The sound follows the camera shown (NAVP's own: an arrow from a
+    /// picture to a speaker).
+    AudioFollowsVideo,
     /// Skipping the time between recordings (NAVP's own: an arrow over a
     /// gap between two clips).
     SkipGaps,
@@ -164,6 +170,8 @@ impl Icon {
             Filmstrip => "navp-filmstrip",
             CameraGrid => "navp-camera-grid",
             HoverPicture => "navp-hover-picture",
+            Pip => "navp-pip",
+            AudioFollowsVideo => "navp-audio-follows-video",
             SkipGaps => "navp-skip-gaps",
             Barcode => "navp-barcode",
             LinkedFolder => "navp-linked-folder",
@@ -298,6 +306,8 @@ const ALL: &[Icon] = &[
     Icon::Filmstrip,
     Icon::CameraGrid,
     Icon::HoverPicture,
+    Icon::Pip,
+    Icon::AudioFollowsVideo,
     Icon::SkipGaps,
     Icon::Barcode,
     Icon::Copy,
@@ -505,7 +515,13 @@ impl AssetSource for Assets {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="2.5" y="4" width="8.5" height="7" rx="1"/><rect x="13" y="4" width="8.5" height="7" rx="1"/><rect x="2.5" y="13" width="8.5" height="7" rx="1"/><rect x="13" y="13" width="8.5" height="7" rx="1"/></svg>"#)));
             }
             if name == "navp-hover-picture" {
-                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="2" width="15" height="10" rx="1.5"/><path d="M12 15v7.5"/></svg>"#)));
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="2" width="15" height="10" rx="1.5"/><path d="M12 14.5v8" stroke-width="1.1"/></svg>"#)));
+            }
+            if name == "navp-pip" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="1.5"/><rect x="12.5" y="12" width="6.5" height="5.5" rx="0.8" fill="currentColor" stroke-width="1"/></svg>"#)));
+            }
+            if name == "navp-audio-follows-video" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="2.5" width="10" height="8" rx="1.2"/><path d="M2.5 15.5h2.5l3.5-3v9l-3.5-3H2.5z" fill="currentColor"/><path d="M11.5 6.5H7a2 2 0 0 0-2 2v2"/><path d="M3 9l2 2 2-2"/><path d="M12 14.5a3.5 3.5 0 0 1 0 5"/></svg>"#)));
             }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
@@ -563,6 +579,8 @@ impl AssetSource for Assets {
             "navp-linked-folder",
             "navp-camera-grid",
             "navp-hover-picture",
+            "navp-pip",
+            "navp-audio-follows-video",
             "navp-skip-gaps",
         ] {
             let asset = format!("icons/{name}.svg");

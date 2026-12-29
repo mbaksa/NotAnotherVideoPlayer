@@ -2608,53 +2608,80 @@ impl PlayerView {
         });
     }
 
+    /// The held entry follows the pointer through the legend: past a
+    /// neighbour's middle they swap places, past the next one's too, and
+    /// back again the other way. Places are worked out from the entries'
+    /// widths, not from a layout that may not have caught up yet.
     fn legend_move(&mut self, x: f32, cx: &mut Context<Self>) {
         let Some(seq) = self.sequence.as_ref() else { return };
-        let Some((kind, from, _)) = seq.legend_held.clone() else { return };
-        let order: Vec<String> = self.event_legend(&seq.model).into_iter().take(6).map(|(k, _)| k).collect();
-        let Some(i) = order.iter().position(|k| *k == kind) else { return };
-        let dx = x - from;
-        let j = if dx > 0. { i + 1 } else { i.wrapping_sub(1) };
-        let Some(other) = order.get(j).cloned() else { return };
-        let bounds = seq.legend_bounds.borrow().clone();
-        let (Some(me), Some(them)) = (bounds.get(&kind), bounds.get(&other)) else { return };
-        let (wm, wt) = (f32::from(me.size.width), f32::from(them.size.width));
-        if dx.abs() < wt / 2. {
-            return;
-        }
-        // The new places: the pair keeps its span, the two change ends.
-        let (left, right) = if dx > 0. { (me, them) } else { (them, me) };
-        let (start, end) = (f32::from(left.left()), f32::from(right.right()));
-        let (new_me, new_them) = if dx > 0. { (end - wm, start) } else { (start, end - wt) };
-        let now = Instant::now();
-        self.move_event_kind(&kind, &other, cx);
-        let Some(seq) = self.sequence.as_mut() else { return };
-        seq.legend_slides.insert(kind.clone(), (f32::from(me.left()) - new_me, now));
-        seq.legend_slides.insert(other, (f32::from(them.left()) - new_them, now));
-        // Judged afresh from here: on past the next neighbour too.
-        seq.legend_held = Some((kind, from + (new_me - f32::from(me.left())), true));
-        cx.notify();
-    }
-
-    /// A legend entry put in another's place.
-    fn move_event_kind(&mut self, kind: &str, before: &str, cx: &mut Context<Self>) {
-        if kind == before {
-            return;
-        }
-        let Some(seq) = self.sequence.as_ref() else { return };
+        let Some((kind, _, _)) = seq.legend_held.clone() else { return };
         let mut legend: Vec<String> = self.event_legend(&seq.model).into_iter().map(|(k, _)| k).collect();
-        let (Some(from), Some(to)) = (legend.iter().position(|k| k == kind), legend.iter().position(|k| k == before))
-        else {
-            return;
+        let shown = legend.len().min(6);
+        let bounds = seq.legend_bounds.borrow().clone();
+        let mut widths = Vec::with_capacity(shown);
+        for k in &legend[..shown] {
+            let Some(b) = bounds.get(k) else { return };
+            widths.push((k.clone(), f32::from(b.size.width)));
+        }
+        let start =
+            legend[..shown].iter().filter_map(|k| bounds.get(k)).map(|b| f32::from(b.left())).fold(f32::MAX, f32::min);
+        // The gap between entries, as laid out.
+        let gap = match (legend.first().and_then(|k| bounds.get(k)), legend.get(1).and_then(|k| bounds.get(k))) {
+            (Some(a), Some(b)) if shown > 1 => (f32::from(b.left()) - f32::from(a.right())).abs().min(16.),
+            _ => 4.,
         };
-        let moved = legend.remove(from);
-        legend.insert(to, moved);
+        let lefts = |order: &[(String, f32)]| {
+            let mut at = start;
+            order
+                .iter()
+                .map(|(k, w)| {
+                    let left = at;
+                    at += w + gap;
+                    (k.clone(), left)
+                })
+                .collect::<std::collections::HashMap<_, _>>()
+        };
+        let before = lefts(&widths);
+        let mut moved = false;
+        loop {
+            let Some(i) = widths.iter().position(|(k, _)| *k == kind) else { return };
+            let now = lefts(&widths);
+            let middle = |j: usize| now[&widths[j].0] + widths[j].1 / 2.;
+            if i > 0 && x < middle(i - 1) {
+                widths.swap(i, i - 1);
+            } else if i + 1 < widths.len() && x > middle(i + 1) {
+                widths.swap(i, i + 1);
+            } else {
+                break;
+            }
+            moved = true;
+        }
+        if !moved {
+            return;
+        }
+        let after = lefts(&widths);
+        let order: Vec<String> = widths.iter().map(|(k, _)| k.clone()).collect();
+        legend.splice(..shown, order);
         // Kinds of other sequences keep their places after these.
-        let order = &mut self.settings.event_order;
-        order.retain(|k| !legend.contains(k));
-        legend.append(order);
-        *order = legend;
+        let kept = &mut self.settings.event_order;
+        kept.retain(|k| !legend.contains(k));
+        legend.append(kept);
+        *kept = legend;
         self.settings.save();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let now = Instant::now();
+        for (k, left) in &after {
+            let shift = before[k] - left;
+            if shift.abs() > 0.5 {
+                // From where it shows now (mid-slide, perhaps) to its place.
+                let showing = seq.legend_slides.get(k).map_or(0., |(from, at)| {
+                    let t = (at.elapsed().as_secs_f32() / LEGEND_SLIDE.as_secs_f32()).min(1.);
+                    from * (1. - t) * (1. - t)
+                });
+                seq.legend_slides.insert(k.clone(), (shift + showing, now));
+            }
+        }
+        seq.legend_held = Some((kind, x, true));
         cx.notify();
     }
 
@@ -3332,11 +3359,11 @@ impl PlayerView {
                     cx,
                     |this, cx| this.sequence_toggle_grid(cx),
                 ))
-                .child(self.sequence_chip(
+                .child(self.sequence_icon_chip(
                     "seq-focus",
-                    "Large",
+                    Icon::Pip,
                     seq.grid && seq.focus,
-                    "The chosen camera large, the others small in a corner (`)",
+                    "Picture in picture (`): the chosen camera large, the others small in a corner",
                     cx,
                     |this, cx| this.sequence_toggle_focus(cx),
                 ))
@@ -3369,11 +3396,11 @@ impl PlayerView {
                         ),
                 )
             })
-            .child(self.sequence_chip(
+            .child(self.sequence_icon_chip(
                 "seq-follow",
-                "Audio follows video",
+                Icon::AudioFollowsVideo,
                 seq.audio == AudioSource::FollowVideo,
-                "Play the sound of the camera on screen (Alt+0); off, the sound stays with the source marked by the speaker",
+                "Audio follows video (Alt+0): the sound of the camera on screen · off, it stays with the source marked by the speaker",
                 cx,
                 |this, cx| {
                     let source = match this.sequence.as_ref() {
@@ -5437,7 +5464,7 @@ const LEGEND_SLIDE: Duration = Duration::from_millis(160);
 fn quality_label(quality: StreamQuality) -> (&'static str, &'static str) {
     match quality {
         StreamQuality::High => ("HQ", "High quality: main stream"),
-        StreamQuality::Grid => ("AQ", "Adaptive quality: smaller copy in grid"),
-        StreamQuality::Low => ("LQ", "Low quality: smaller copy"),
+        StreamQuality::Grid => ("AQ", "Adaptive quality: LQ only in grid"),
+        StreamQuality::Low => ("LQ", "Low quality: low bitrate stream"),
     }
 }
