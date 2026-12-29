@@ -3590,6 +3590,8 @@ impl PlayerView {
                             move |_, _, window, _| {
                                 if held {
                                     Self::legend_pointer(window, legend_view.clone());
+                                    // Its cursor wherever the pointer goes until let go.
+                                    window.set_window_cursor_style(gpui::CursorStyle::ResizeLeftRight);
                                 }
                                 if sliding {
                                     let view = legend_view.clone();
