@@ -93,7 +93,7 @@ commands! {
         Seek7, "Jump to 70 %", ["7"];
         Seek8, "Jump to 80 %", ["8"];
         Seek9, "Jump to 90 %", ["9"];
-        ToggleSkipGaps, "Sequences: skip time without recordings", ["g"];
+        ToggleSkipGaps, "Sequences: skip gaps", ["g"];
         ToggleSequenceGrid, "Sequences: all cameras at once", ["w"];
         ToggleSequenceFocus, "Sequences: chosen camera large", ["`"];
         ProgramRecord, "Rough cut: record cuts while it plays", ["alt-r"];

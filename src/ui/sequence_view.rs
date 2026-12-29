@@ -2884,7 +2884,7 @@ impl PlayerView {
         if skip && seq.video.loaded.is_none() && seq.sound.loaded.is_none() && !seq.clock.paused {
             self.sequence_seek(t, cx);
         }
-        self.osd(if skip { "Skipping time without recordings" } else { "Playing time without recordings" }, cx);
+        self.osd(if skip { "Skip gaps: on" } else { "Skip gaps: off" }, cx);
     }
 
     /// Keeps the sequence moving: ends trimmed clips, crosses gaps, switches
@@ -3309,7 +3309,7 @@ impl PlayerView {
                 "seq-skip",
                 Icon::SkipGaps,
                 seq.skip_gaps,
-                &format!("Skip the time between recordings (G): {}", if seq.skip_gaps { "on" } else { "off" }),
+                &format!("Skip gaps (G): {}", if seq.skip_gaps { "on" } else { "off" }),
                 cx,
                 |this, cx| this.sequence_toggle_skip_gaps(cx),
             ))
