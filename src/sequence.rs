@@ -57,7 +57,8 @@ pub struct Clip {
     /// The color NAVP gave it (a Resolve clip color name), if any.
     pub color: Option<String>,
     /// How NAVP placed it: "audio", "recording_timestamp", "file_name_time",
-    /// "island" (in step only with its island, after the end), "unmatched".
+    /// "island" (in step only with its island, after the end), "unmatched",
+    /// "camera_clock" (not synchronized, in order by its camera's clock).
     pub timing: Option<String>,
     /// Its island's number (from 1), when `timing` is "island".
     pub island: Option<usize>,

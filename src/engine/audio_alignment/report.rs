@@ -57,7 +57,9 @@ pub(super) fn track_labels(tracks: &[SequenceTrack]) -> Vec<String> {
 }
 
 fn status(clip: &SequenceClip) -> &'static str {
-    if !clip.placed() {
+    if clip.clock_only {
+        "not synchronized: in order by its camera's clock"
+    } else if !clip.placed() {
         "not synchronized"
     } else if clip.island.is_some() {
         "audio, only with its island"
@@ -170,7 +172,8 @@ fn render(sequence: &Sequence, timeline: &Path) -> String {
     section(
         &mut out,
         "Not synchronized (x)",
-        "No shared audio was found; these are parked after the end of the sequence.",
+        "No shared audio was found; these are parked after the end of the sequence (in order by their \
+         camera's clock, where a clip of theirs was chosen for that).",
         &|clip| !clip.placed(),
     );
     if !sequence.markers.is_empty() {
@@ -236,6 +239,7 @@ mod tests {
             edited: false,
             file_name_time: false,
             island: None,
+            clock_only: false,
         }
     }
 

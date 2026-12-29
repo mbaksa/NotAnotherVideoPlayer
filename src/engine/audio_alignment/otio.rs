@@ -130,6 +130,8 @@ fn clip_json(
         "recording_timestamp"
     } else if clip.confidence.is_some() {
         "audio"
+    } else if clip.clock_only {
+        "camera_clock"
     } else {
         "unmatched"
     };
@@ -195,6 +197,7 @@ mod tests {
             edited: false,
             file_name_time: false,
             island: None,
+            clock_only: false,
         };
         let mut next = clip.clone();
         next.start = 881 * SYNC_RATE as i64 + 7_000;
@@ -221,6 +224,7 @@ mod tests {
             edited: false,
             file_name_time: false,
             island: None,
+            clock_only: false,
         };
         let mut next = clip.clone();
         next.start = 98 * (SYNC_RATE as i64 / 25);
@@ -263,6 +267,7 @@ mod tests {
                         edited: false,
                         file_name_time: false,
                         island: None,
+                        clock_only: false,
                     }],
                 },
                 SequenceTrack {
@@ -281,6 +286,7 @@ mod tests {
                         edited: false,
                         file_name_time: false,
                         island: None,
+                        clock_only: false,
                     }],
                 },
             ],

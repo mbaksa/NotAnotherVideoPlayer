@@ -204,6 +204,10 @@ struct SequenceClip {
     /// Synchronized only with others that share no sound with the main
     /// timeline (an "island", numbered from 1), after the timeline's end.
     island: Option<usize>,
+    /// Placed by its camera's clock among that camera's clips, from one that
+    /// is not synchronized ("Set sync target by camera time"): where it is
+    /// is kept, but it is in step with nothing.
+    clock_only: bool,
 }
 
 impl SequenceClip {
@@ -214,6 +218,11 @@ impl SequenceClip {
 
     fn placed(&self) -> bool {
         self.confidence.is_some() || self.timestamp_aligned || self.file_name_time
+    }
+
+    /// Where it is is kept: placed, or by its camera's clock alone.
+    fn positioned(&self) -> bool {
+        self.placed() || self.clock_only
     }
 
     /// The largest error, in seconds, at either end of the clip, which is
@@ -264,6 +273,9 @@ impl SourceTimecode {
 struct Source {
     clip: SequenceClip,
     group: String,
+    /// The camera (its group as probed, without the picture look; one
+    /// clock), whatever the track chosen for it.
+    camera: String,
     label: String,
     fps: Option<f64>,
     features: Option<Features>,
@@ -492,17 +504,14 @@ pub(crate) fn synchronize_to_target(
     }
     let total = clips.len();
     let mut sources = Vec::new();
-    // Not in step with anything (`open`), and each recording's camera body
-    // (its group as probed, without the picture look: one clock).
+    // Not in step with anything.
     let mut open = Vec::new();
-    let mut bodies = Vec::new();
     for (n, (name, clip)) in clips.into_iter().enumerate() {
         if stopped() {
             return give_up();
         }
         events(SyncEvent::Reading(n, total));
         let mut source = probe_source(clip.path.clone(), cfg)?;
-        bodies.push(source.group.split(":look:").next().unwrap_or_default().to_owned());
         source.group = name.clone();
         source.label = name;
         let c = &mut source.clip;
@@ -517,11 +526,14 @@ pub(crate) fn synchronize_to_target(
             }
             Some("recording_timestamp") => c.timestamp_aligned = true,
             Some("file_name_time") => c.file_name_time = true,
+            Some("camera_clock") => c.clock_only = true,
             _ => {}
         }
         open.push(match by {
-            TargetBy::Sound => matches!(timing, None | Some("unmatched") | Some("recording_timestamp")),
-            TargetBy::Clock => matches!(timing, None | Some("unmatched")),
+            TargetBy::Sound => {
+                matches!(timing, None | Some("unmatched") | Some("camera_clock") | Some("recording_timestamp"))
+            }
+            TargetBy::Clock => matches!(timing, None | Some("unmatched") | Some("camera_clock")),
         });
         sources.push(source);
     }
@@ -549,14 +561,17 @@ pub(crate) fn synchronize_to_target(
         }
         TargetBy::Clock => {
             let recorded = sources[seed].recording_start.context("The clip has no recording time")?;
-            // A clip in step with nothing that is chosen stays where it is,
-            // placed approximately like the rest.
-            if !sources[seed].clip.placed() {
-                sources[seed].clip.timestamp_aligned = true;
+            // From a clip in step with something, the rest are placed
+            // approximately; from one in step with nothing, they are only in
+            // order around it, in step with nothing either, and it stays as
+            // it is.
+            let synchronized = sources[seed].clip.placed();
+            if !synchronized {
+                sources[seed].clip.clock_only = true;
             }
             let mut order = vec![seed];
             for index in 0..sources.len() {
-                if !open[index] || index == seed || bodies[index] != bodies[seed] {
+                if !open[index] || index == seed || sources[index].camera != sources[seed].camera {
                     continue;
                 }
                 let Some(delta) = sources[index].recording_start.and_then(|r| r.checked_sub(recorded)) else {
@@ -569,7 +584,8 @@ pub(crate) fn synchronize_to_target(
                 let from = sources[seed].clip.start;
                 let clip = &mut sources[index].clip;
                 clip.start = from + delta;
-                clip.timestamp_aligned = true;
+                clip.timestamp_aligned = synchronized;
+                clip.clock_only = !synchronized;
                 order.push(index);
             }
             anyhow::ensure!(order.len() > 1, "No clip of the camera is left to place by its clock");
@@ -657,6 +673,14 @@ fn grow_from_target(
             if found.confidence < ISLAND_MATCH {
                 continue;
             }
+            // Not over its own camera's recording in the target's timeline
+            // (the island, or the timeline the target is in step with).
+            let start = sources[anchor].clip.start + found.offset;
+            let frame =
+                |_: usize, s: &Source| (s.clip.confidence.is_some() && s.clip.island == island).then_some(s.clip.start);
+            if clashes(sources, index, start, frame) {
+                continue;
+            }
             taken.insert(index);
             place(sources, anchor, index, &found);
             sources[index].clip.island = island;
@@ -732,11 +756,11 @@ fn by_camera(sources: &[Source], name: String) -> Sequence {
 /// one after another, as `by_camera` has them.
 fn snapshot(sources: &[Source], reference: usize, name: String) -> Sequence {
     let second = waveform::SYNC_RATE as i64;
-    let placed = |s: &&Source| s.clip.placed();
+    let placed = |s: &&Source| s.clip.positioned();
     let earliest = sources.iter().filter(placed).map(|s| s.clip.start).min().unwrap_or(0);
     let after = sources.iter().filter(placed).map(|s| s.clip.start + s.clip.duration - earliest).max().unwrap_or(0);
     let reference_group = &sources[reference].group;
-    let mut rest: Vec<usize> = (0..sources.len()).filter(|&i| !sources[i].clip.placed()).collect();
+    let mut rest: Vec<usize> = (0..sources.len()).filter(|&i| !sources[i].clip.positioned()).collect();
     rest.sort_by(|&a, &b| {
         let (a, b) = (&sources[a], &sources[b]);
         (a.recording_start.is_none(), a.recording_start, &a.clip.path).cmp(&(
@@ -747,12 +771,12 @@ fn snapshot(sources: &[Source], reference: usize, name: String) -> Sequence {
     });
     let mut ends: HashMap<&str, i64> = HashMap::new();
     let mut entries = Vec::new();
-    let placed_first =
-        std::iter::once(reference).chain((0..sources.len()).filter(|&i| i != reference && sources[i].clip.placed()));
+    let placed_first = std::iter::once(reference)
+        .chain((0..sources.len()).filter(|&i| i != reference && sources[i].clip.positioned()));
     for index in placed_first.chain(rest) {
         let source = &sources[index];
         let mut clip = source.clip.clone();
-        if clip.placed() {
+        if clip.positioned() {
             clip.start -= earliest;
         } else {
             let end = ends.entry(source.group.as_str()).or_insert(after + second);
@@ -932,6 +956,7 @@ pub(crate) fn sequence_from_names_to_otio(
                 edited: false,
                 file_name_time: false,
                 island: None,
+                clock_only: false,
             },
             time,
             fps,
@@ -1103,6 +1128,7 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
     let source_timecode = timecode.as_deref().zip(fps).and_then(|(label, rate)| SourceTimecode::parse(label, rate));
     let recording_start = video.and_then(|_| recording_time(&media));
     let (group, label) = camera_group(&path, &media, video.is_some());
+    let camera = group.split(":look:").next().unwrap_or_default().to_owned();
     Ok(Source {
         clip: SequenceClip {
             path,
@@ -1117,8 +1143,10 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
             edited: false,
             file_name_time: false,
             island: None,
+            clock_only: false,
         },
         group,
+        camera,
         label,
         fps,
         features: None,
@@ -1221,7 +1249,9 @@ fn verify_recording_times(sources: &mut [Source], directory: &Path) -> Vec<usize
         anchors.sort_by_key(|(_, overlap)| std::cmp::Reverse(*overlap));
         if let Some((anchor, pairing)) = anchors.iter().find_map(|&(anchor, _)| {
             let near = estimate - sources[anchor].clip.start;
-            Some((anchor, pair(&sources[anchor], candidate, Some(near), directory)?))
+            let pairing = pair(&sources[anchor], candidate, Some(near), directory)?;
+            (!clashes(sources, index, sources[anchor].clip.start + pairing.offset, on_timeline))
+                .then_some((anchor, pairing))
         }) {
             found.push((index, anchor, pairing));
         }
@@ -1367,6 +1397,12 @@ fn islands(sources: &mut [Source], directory: &Path) -> Vec<Vec<IslandMember>> {
                 .filter(|(_, pairing)| pairing.confidence >= ISLAND_MATCH)
                 .collect();
             for (index, pairing) in found {
+                // Not over its own camera's recording in the island.
+                let start = anchor_start + pairing.offset;
+                let placed: HashMap<usize, i64> = members.iter().map(|m| (m.0, m.1)).collect();
+                if clashes(sources, index, start, |j, _| placed.get(&j).copied()) {
+                    continue;
+                }
                 taken.insert(index);
                 let drift = match (anchor_drift, pairing.drift_ppm) {
                     (None, None) => None,
@@ -1402,6 +1438,36 @@ fn islands(sources: &mut [Source], directory: &Path) -> Vec<Vec<IslandMember>> {
 }
 
 /// Put `index` on the timeline as `found` places it against `anchor`.
+/// How far a camera's recordings may seem to overlap, placed by sound (a
+/// recording ends where the next starts, give or take the sync's error).
+const OWN_OVERLAP: i64 = waveform::SYNC_RATE as i64;
+
+/// `index` at `start` would overlap one of its own camera's recordings (of
+/// those `frame` says are placed in the same timeline): one camera can't
+/// record two at once, so the pairing that put it there is wrong (on the BFS
+/// shoot, a weak link joined two sessions into one island this way).
+fn clashes(sources: &[Source], index: usize, start: i64, frame: impl Fn(usize, &Source) -> Option<i64>) -> bool {
+    let me = &sources[index];
+    // Only a body known by its serial number: a folder or card may hold
+    // several devices' recordings.
+    if !me.camera.starts_with("camera:") {
+        return false;
+    }
+    sources.iter().enumerate().any(|(j, other)| {
+        j != index
+            && other.camera == me.camera
+            && frame(j, other).is_some_and(|at| {
+                (start + me.clip.duration).min(at + other.clip.duration) - start.max(at) > OWN_OVERLAP
+            })
+    })
+}
+
+/// Where a clip is on the timeline, if it is synchronized to it by sound
+/// (not an island's).
+fn on_timeline(_: usize, source: &Source) -> Option<i64> {
+    (source.clip.confidence.is_some() && source.clip.island.is_none()).then_some(source.clip.start)
+}
+
 fn place(sources: &mut [Source], anchor: usize, index: usize, found: &Pairing) {
     let start = sources[anchor].clip.start + found.offset;
     let anchor_drift = sources[anchor].clip.drift_ppm;
@@ -1410,6 +1476,7 @@ fn place(sources: &mut [Source], anchor: usize, index: usize, found: &Pairing) {
     clip.confidence = Some(found.confidence);
     clip.edited = found.edited;
     clip.timestamp_aligned = false;
+    clip.clock_only = false;
     clip.drift_ppm = match (anchor_drift, found.drift_ppm) {
         (None, None) => None,
         (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
@@ -1686,7 +1753,9 @@ fn assemble(
         // Each placed as it is found (a pairing reads only the anchor and
         // the candidate), so the timeline can be watched filling.
         for index in candidates {
-            if let Some(found) = pair(&sources[anchor], &sources[index], None, directory) {
+            if let Some(found) = pair(&sources[anchor], &sources[index], None, directory)
+                && !clashes(sources, index, sources[anchor].clip.start + found.offset, on_timeline)
+            {
                 place(sources, anchor, index, &found);
                 aligned.push_back(index);
                 order.push(index);
@@ -2013,6 +2082,48 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_known_by_its_serial_records_one_clip_at_a_time() {
+        let second = waveform::SYNC_RATE as i64;
+        let source = |camera: &str, start: i64| Source {
+            clip: SequenceClip {
+                path: PathBuf::from(format!("{camera}-{start}")),
+                start,
+                duration: 800 * second,
+                video: Some(0),
+                audio: Some(1),
+                confidence: Some(0.9),
+                source_timecode: None,
+                timestamp_aligned: false,
+                drift_ppm: None,
+                edited: false,
+                file_name_time: false,
+                island: None,
+                clock_only: false,
+            },
+            group: camera.into(),
+            camera: camera.into(),
+            label: camera.into(),
+            fps: Some(25.0),
+            features: None,
+            landmarks: None,
+            recording_start: None,
+        };
+        let sources = [
+            source("camera:Some(\"PXW-X200\"):0421288", 0),
+            source("camera:Some(\"PXW-X200\"):0421288", 0),
+            source("camera:Some(\"PXW-X200\"):0421240", 0),
+            source("card:/a", 0),
+            source("card:/a", 0),
+        ];
+        // Over its own camera's clip: no; right after it: yes; another
+        // camera's, or a body not known by its serial: never in the way.
+        assert!(clashes(&sources, 1, 300 * second, on_timeline));
+        assert!(!clashes(&sources, 1, 800 * second, on_timeline));
+        assert!(!clashes(&sources, 2, 0, |j, s| (j != 0 && j != 1).then_some(s.clip.start)));
+        assert!(!clashes(&sources, 4, 0, on_timeline));
+    }
+
+    #[test]
     fn alignment_uses_only_consistent_anchors_from_the_same_camera() {
         let source = |group: &str, seconds: i64, position, confidence| Source {
             clip: SequenceClip {
@@ -2028,8 +2139,10 @@ mod tests {
                 edited: false,
                 file_name_time: false,
                 island: None,
+                clock_only: false,
             },
             group: group.into(),
+            camera: group.into(),
             label: group.into(),
             fps: Some(25.0),
             features: None,

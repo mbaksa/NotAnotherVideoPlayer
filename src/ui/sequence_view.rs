@@ -417,7 +417,7 @@ fn hold_for(ahead: f64, speed: f64) -> Duration {
 }
 
 /// The most cameras shown at once.
-const GRID_MAX: usize = 9;
+const GRID_MAX: usize = 16;
 
 pub(super) struct SequencePlayback {
     pub model: Arc<Sequence>,
@@ -842,9 +842,10 @@ fn clip_lines(clip: &Clip, fps: f64, one_way: bool) -> Vec<(String, bool)> {
             None => "Synchronized only with its island".to_owned(),
         },
         Some("unmatched") => "Not synchronized".to_owned(),
+        Some("camera_clock") => "Not synchronized · in order by its camera's clock".to_owned(),
         _ => return lines,
     };
-    lines.push((placed, clip.timing.as_deref() == Some("unmatched")));
+    lines.push((placed, matches!(clip.timing.as_deref(), Some("unmatched") | Some("camera_clock"))));
     if let Some((ppm, error)) = clip.drift {
         let shows = drift_shows(clip, fps);
         lines.push((format!("Clock drift {ppm:+.1} ppm"), shows));
