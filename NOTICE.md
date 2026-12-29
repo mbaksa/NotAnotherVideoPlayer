@@ -41,11 +41,9 @@ MavPlayer's patches to third-party crates, are kept as they were.
 - **Open Sans** (© 2020 The Open Sans Project Authors, SIL Open Font
   License 1.1, `assets/fonts/OFL.txt`), the bundled subtitle font.
 - **FilmCraft** (<https://github.com/storytold/filmcraft>, © 2026 ArtCraft
-  Team and the FilmCraft contributors, MIT or Apache-2.0): the log-to-Rec.709
-  pipeline in `src/engine/color.rs` (BT.2390 tone mapping on max(R,G,B),
-  the gamut compression, and the Canon Log 2/3, ARRI LogC4 and Apple Log
-  curves) is adapted from its `filmcraft-color` crate, used under the MIT
-  license below.
+  Team and the FilmCraft contributors, MIT or Apache-2.0): the Canon Log 2/3,
+  ARRI LogC4 and Apple Log curves in `src/engine/color.rs` are adapted from
+  its `filmcraft-color` crate, used under the MIT license below.
 - Rust crates from crates.io, under their own licenses as recorded in
   `Cargo.lock` and each crate's metadata.
 
