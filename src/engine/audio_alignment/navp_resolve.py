@@ -131,8 +131,9 @@ def lut_folder():
 
 
 def install_luts(paths):
-    """Copies NAVP's LUTs into Resolve's LUT folder (NAVP subfolder), so
-    Resolve finds them; returns the path to give SetLUT for each."""
+    """Copies NAVP's LUTs into Resolve's LUT folder, subfolder "Not Another
+    Video Player" (named like NAVP's Scripts menu folder), so Resolve finds
+    them; returns the path to give SetLUT for each."""
     import shutil
 
     folder = lut_folder()
@@ -141,7 +142,7 @@ def install_luts(paths):
         found[path] = path
         if not folder or not os.path.isfile(path):
             continue
-        target = os.path.join(folder, "NAVP", os.path.basename(path))
+        target = os.path.join(folder, "Not Another Video Player", os.path.basename(path))
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)
             if not os.path.isfile(target) or os.path.getsize(target) != os.path.getsize(path):
