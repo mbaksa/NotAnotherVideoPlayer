@@ -201,22 +201,24 @@ impl LogCurve {
                 }
             }
             // Canon, "Canon Log Gamma Curves" white paper (2018, Canon Log 3
-            // v1.2): x is reflectance / 0.9.
+            // v1.2): x is reflectance / 0.9, and the formulas give the full
+            // scale code value (not IRE: 18% grey is 39.2% IRE in Canon Log 2,
+            // as colour-science has it).
             LogCurve::CanonLog2 => {
-                let x = if ire < 0.092_864_125 {
-                    -(10f64.powf((0.092_864_125 - ire) / 0.241_360_77) - 1.0) / 87.099_375_46
+                let x = if cv < 0.092_864_125 {
+                    -(10f64.powf((0.092_864_125 - cv) / 0.241_360_77) - 1.0) / 87.099_375_46
                 } else {
-                    (10f64.powf((ire - 0.092_864_125) / 0.241_360_77) - 1.0) / 87.099_375_46
+                    (10f64.powf((cv - 0.092_864_125) / 0.241_360_77) - 1.0) / 87.099_375_46
                 };
                 x * 0.9
             }
             LogCurve::CanonLog3 => {
-                let x = if ire < 0.097_465_473 {
-                    -(10f64.powf((0.127_839_01 - ire) / 0.367_268_45) - 1.0) / 14.983_25
-                } else if ire <= 0.152_778_91 {
-                    (ire - 0.125_122_19) / 1.975_479_8
+                let x = if cv < 0.097_465_473 {
+                    -(10f64.powf((0.127_839_01 - cv) / 0.367_268_45) - 1.0) / 14.983_25
+                } else if cv <= 0.152_778_91 {
+                    (cv - 0.125_122_19) / 1.975_479_8
                 } else {
-                    (10f64.powf((ire - 0.122_405_37) / 0.367_268_45) - 1.0) / 14.983_25
+                    (10f64.powf((cv - 0.122_405_37) / 0.367_268_45) - 1.0) / 14.983_25
                 };
                 x * 0.9
             }
@@ -399,7 +401,7 @@ pub fn format_stops(ev: f32) -> String {
 /// LUT points per side.
 const SIZE: usize = 33;
 /// Bumped when the LUTs' maths changes, so old files aren't used.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 /// NAVP's LUT for `curve` and `gamut` in `dir`, written if it isn't there.
 pub fn lut_file(curve: LogCurve, gamut: Gamut, full_range: bool, exposure: f32, dir: &Path) -> anyhow::Result<PathBuf> {
@@ -533,9 +535,10 @@ mod tests {
             (LogCurve::LogC3, 400.0),
             (LogCurve::SLog2, 347.0),
             (LogCurve::LogC4, 0.2784 * 1023.0),
-            // Canon and Apple give grey as video-range IRE.
-            (LogCurve::CanonLog2, 0.398 * 876.0 + 64.0),
-            (LogCurve::CanonLog3, 0.343 * 876.0 + 64.0),
+            // Canon and Apple give grey as video-range IRE (Canon Log 2:
+            // 39.2%, Canon Log 3: 32.8%).
+            (LogCurve::CanonLog2, 0.392 * 876.0 + 64.0),
+            (LogCurve::CanonLog3, 0.328 * 876.0 + 64.0),
             (LogCurve::AppleLog, 0.488 * 876.0 + 64.0),
         ] {
             let lin = curve.to_linear(cv / 1023.0);
