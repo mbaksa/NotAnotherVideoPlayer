@@ -293,6 +293,16 @@ pub enum LaneThumbnails {
     Along,
 }
 
+/// Whether a sequence timeline's lanes show pictures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LaneThumbnailsShow {
+    #[default]
+    Show,
+    /// Not while the timeline is dragged or glides on (kinetic scrolling).
+    NotWhileScrolling,
+    Hide,
+}
+
 /// Whether a sequence grid's cameras are prepared at full resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MulticamFullResolution {
@@ -982,9 +992,15 @@ pub struct Settings {
     pub start_paused: bool,
     /// Sequences (.otio) skip the time between recordings.
     pub sequence_skip_gaps: bool,
-    /// Event colors (a surveillance camera's Person, Vehicle, …: the
-    /// timeline's legend) not shown on sequences' timelines, nor stepped to.
-    pub hidden_event_colors: Vec<String>,
+    /// Kinds of event (`Marker::kind`: a surveillance camera's Person,
+    /// Vehicle, …, or "Red markers") not shown on sequences' timelines, nor
+    /// stepped to: the timeline's legend toggles them.
+    pub hidden_event_kinds: Vec<String>,
+    /// Kinds of event in the order the legend shows them, dragged there: one
+    /// earlier is drawn over those after it where they overlap.
+    pub event_order: Vec<String>,
+    /// Whether a sequence timeline's lanes show pictures.
+    pub sequence_lane_thumbnails_show: LaneThumbnailsShow,
     /// Sequences play the sound of the reference recording whatever camera
     /// is on screen; off, the sound follows the picture.
     pub sequence_audio_from_reference: bool,
@@ -1271,7 +1287,9 @@ impl Default for Settings {
             hide_empty_folders: true,
             start_paused: false,
             sequence_skip_gaps: true,
-            hidden_event_colors: Vec::new(),
+            hidden_event_kinds: Vec::new(),
+            event_order: Vec::new(),
+            sequence_lane_thumbnails_show: LaneThumbnailsShow::default(),
             sequence_audio_from_reference: true,
             sequence_grid: false,
             sequence_grid_focus: false,
@@ -1845,6 +1863,11 @@ impl Settings {
         if version < 3 && !s.bar_controls.contains(&BarControl::Time) {
             let at = s.bar_controls.iter().rposition(|c| c.on_left()).map_or(0, |i| i + 1);
             s.bar_controls.insert(at, BarControl::Time);
+        }
+        // "None" pictures in the timeline became a switch of their own.
+        if s.sequence_lane_thumbnails == LaneThumbnails::Off {
+            s.sequence_lane_thumbnails = LaneThumbnails::Along;
+            s.sequence_lane_thumbnails_show = LaneThumbnailsShow::Hide;
         }
         s.config_version = CONFIG_VERSION;
         Ok(s)

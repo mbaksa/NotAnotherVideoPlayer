@@ -50,6 +50,7 @@ const ICONS: &[&str] = &[
     "window-pop-out",
     "view-bottom-pane",
     "view-conceal",
+    "view-reveal",
     "document-open",
     "folder-open",
     "list-add",

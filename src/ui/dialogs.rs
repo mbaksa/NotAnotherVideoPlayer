@@ -6635,7 +6635,6 @@ impl PlayerView {
                             {
                                 use crate::settings::LaneThumbnails as L;
                                 vec![
-                                    ("None".into(), L::Off),
                                     ("At the clip's start and end".into(), L::ClipEnds),
                                     ("At the start and end in view".into(), L::VisibleEnds),
                                     ("All along the clip".into(), L::Along),
@@ -6643,6 +6642,24 @@ impl PlayerView {
                             },
                             s.sequence_lane_thumbnails,
                             |t, v, _| t.settings.sequence_lane_thumbnails = v,
+                            cx,
+                        ),
+                    ))
+                    .child(self.row(
+                        "Show pictures in the timeline",
+                        Some("Kinetic scrolling: dragging the timeline, and as it glides on after"),
+                        self.choice(
+                            "lane-thumbnails-shown",
+                            {
+                                use crate::settings::LaneThumbnailsShow as S;
+                                vec![
+                                    ("Show".into(), S::Show),
+                                    ("Show, except during kinetic scrolling".into(), S::NotWhileScrolling),
+                                    ("Hide".into(), S::Hide),
+                                ]
+                            },
+                            s.sequence_lane_thumbnails_show,
+                            |t, v, _| t.settings.sequence_lane_thumbnails_show = v,
                             cx,
                         ),
                     ))

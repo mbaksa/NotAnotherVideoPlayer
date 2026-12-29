@@ -879,8 +879,10 @@ struct LaneLook {
     waves: std::collections::HashMap<PathBuf, Wave>,
     slides: std::collections::HashMap<PathBuf, (f64, Option<usize>, f32)>,
     analysed: Option<std::collections::HashMap<PathBuf, f32>>,
-    /// Event colors not shown (`Settings::hidden_event_colors`).
+    /// Kinds of event not shown (`Settings::hidden_event_kinds`), and each
+    /// kind's place in the legend (lower drawn over higher).
     hidden: Vec<String>,
+    ranks: std::collections::HashMap<String, usize>,
 }
 
 /// How long a clip takes to slide to where a synchronization placed it.
@@ -1176,7 +1178,15 @@ impl PlayerView {
     ) -> Vec<LaneTile> {
         let mut tiles = Vec::new();
         let mode = self.settings.sequence_lane_thumbnails;
-        if lane < TILE_LANE || width <= 0. || mode == LaneThumbnails::Off {
+        let show = self.settings.sequence_lane_thumbnails_show;
+        // Kinetic scrolling: dragged by hand or gliding on.
+        let scrolling = self.sequence.as_ref().is_some_and(|seq| seq.gliding.is_some() || seq.pan.is_some_and(|p| p.3));
+        if lane < TILE_LANE
+            || width <= 0.
+            || mode == LaneThumbnails::Off
+            || show == crate::settings::LaneThumbnailsShow::Hide
+            || (show == crate::settings::LaneThumbnailsShow::NotWhileScrolling && scrolling)
+        {
             return tiles;
         }
         let (policy, directory) = (self.settings.thumbnail_policy(), self.settings.thumbnail_cache_dir());
@@ -1825,6 +1835,46 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// While the timeline is dragged, the pointer anywhere in the window
+    /// (not only over the lanes) moves it, and letting go anywhere ends it.
+    /// Called from the lanes' paint, each frame while dragging.
+    fn sequence_pan_pointer(window: &mut Window, view: gpui::WeakEntity<Self>) {
+        let moved = view.clone();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+            if phase != gpui::DispatchPhase::Bubble {
+                return;
+            }
+            let _ = moved.update(cx, |this, cx| {
+                if matches!(ev.pressed_button, Some(MouseButton::Middle | MouseButton::Left)) {
+                    this.sequence_pan_move(f32::from(ev.position.x), cx);
+                } else if let Some(seq) = this.sequence.as_mut() {
+                    // Let go where no one saw it.
+                    seq.pan = None;
+                    cx.notify();
+                }
+            });
+        });
+        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+            if phase != gpui::DispatchPhase::Bubble || !matches!(ev.button, MouseButton::Middle | MouseButton::Left) {
+                return;
+            }
+            let _ = view.update(cx, |this, cx| {
+                let Some((.., moved)) = this.sequence.as_ref().and_then(|s| s.pan) else { return };
+                if moved {
+                    return this.sequence_pan_release(cx);
+                }
+                // A press on the lanes that didn't move: a jump there.
+                if let Some(seq) = this.sequence.as_mut() {
+                    seq.pan = None;
+                }
+                if let Some(time) = this.sequence_time_at(ev.position.x) {
+                    this.sequence_seek_exact(time, cx);
+                }
+                cx.notify();
+            });
+        });
+    }
+
     /// The middle button let go: the timeline glides on and slows down.
     fn sequence_pan_release(&mut self, cx: &mut Context<Self>) {
         let Some(seq) = self.sequence.as_mut() else { return };
@@ -1973,7 +2023,6 @@ impl PlayerView {
         use crate::settings::LaneThumbnails as L;
         let now = self.settings.sequence_lane_thumbnails;
         let items = [
-            ("None", L::Off),
             ("At the clip's start and end", L::ClipEnds),
             ("At the start and end in view", L::VisibleEnds),
             ("All along the clip", L::Along),
@@ -1982,13 +2031,54 @@ impl PlayerView {
         .map(|(label, choice)| {
             M::action(label.to_string(), move |this, _, cx| {
                 this.settings.sequence_lane_thumbnails = choice;
+                // Choosing where pictures go shows them.
+                if this.settings.sequence_lane_thumbnails_show == crate::settings::LaneThumbnailsShow::Hide {
+                    this.settings.sequence_lane_thumbnails_show = crate::settings::LaneThumbnailsShow::Show;
+                }
                 this.settings.save();
                 cx.notify();
             })
             .selected(now == choice)
         })
         .collect();
-        self.open_menu(items, at, None, cx);
+        self.open_menu_above(items, at, cx);
+    }
+
+    /// Whether the lanes show pictures, and not while scrolling.
+    fn open_lane_thumbnails_shown_menu(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        use super::menu::MenuItem as M;
+        use crate::settings::{LaneThumbnails, LaneThumbnailsShow as S};
+        let now = if self.settings.sequence_lane_thumbnails == LaneThumbnails::Off {
+            S::Hide
+        } else {
+            self.settings.sequence_lane_thumbnails_show
+        };
+        let items =
+            [("Show", S::Show), ("Show, except during kinetic scrolling", S::NotWhileScrolling), ("Hide", S::Hide)]
+                .into_iter()
+                .map(|(label, choice)| {
+                    M::action(label.to_string(), move |this, _, cx| {
+                        this.settings.sequence_lane_thumbnails_show = choice;
+                        // "None" was a place before it was a switch.
+                        if choice != S::Hide && this.settings.sequence_lane_thumbnails == LaneThumbnails::Off {
+                            this.settings.sequence_lane_thumbnails = LaneThumbnails::Along;
+                        }
+                        this.settings.save();
+                        cx.notify();
+                    })
+                    .selected(now == choice)
+                })
+                .collect();
+        self.open_menu_above(items, at, cx);
+    }
+
+    /// A menu from a button in the control bar: above it, so it covers the
+    /// picture rather than the controls. `at` is the press.
+    fn open_menu_above(&mut self, items: Vec<super::menu::MenuItem>, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        self.open_menu(items, gpui::point(at.x - px(12.), at.y - px(14.)), None, cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.above = true;
+        }
     }
 
     /// Fullscreen controls beside the picture or over it (a button, a key
@@ -2471,14 +2561,57 @@ impl PlayerView {
         }
     }
 
-    /// Hides or shows a kind of event (by its color) on timelines.
-    fn toggle_event_color(&mut self, color: &str, cx: &mut Context<Self>) {
-        let hidden = &mut self.settings.hidden_event_colors;
-        match hidden.iter().position(|c| c == color) {
+    /// The kinds of event in a sequence (`Marker::kind`) with their colors,
+    /// in the order the user put them (`Settings::event_order`), then as
+    /// they first come.
+    fn event_legend(&self, model: &Sequence) -> Vec<(String, String)> {
+        let mut legend: Vec<(String, String)> = Vec::new();
+        for marker in &model.markers {
+            let kind = marker.kind();
+            if !legend.iter().any(|(k, _)| *k == kind) {
+                legend.push((kind, marker.color.clone()));
+            }
+        }
+        let order = &self.settings.event_order;
+        legend.sort_by_key(|(kind, _)| order.iter().position(|k| k == kind).unwrap_or(usize::MAX));
+        legend
+    }
+
+    /// Each kind of event's place in the legend: lower is drawn over higher.
+    fn event_ranks(&self, model: &Sequence) -> std::collections::HashMap<String, usize> {
+        self.event_legend(model).into_iter().enumerate().map(|(i, (kind, _))| (kind, i)).collect()
+    }
+
+    /// A legend entry dropped on another: it takes that one's place.
+    fn move_event_kind(&mut self, kind: &str, before: &str, cx: &mut Context<Self>) {
+        if kind == before {
+            return;
+        }
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let mut legend: Vec<String> = self.event_legend(&seq.model).into_iter().map(|(k, _)| k).collect();
+        let (Some(from), Some(to)) = (legend.iter().position(|k| k == kind), legend.iter().position(|k| k == before))
+        else {
+            return;
+        };
+        let moved = legend.remove(from);
+        legend.insert(to, moved);
+        // Kinds of other sequences keep their places after these.
+        let order = &mut self.settings.event_order;
+        order.retain(|k| !legend.contains(k));
+        legend.append(order);
+        *order = legend;
+        self.settings.save();
+        cx.notify();
+    }
+
+    /// Hides or shows a kind of event on timelines.
+    fn toggle_event_kind(&mut self, kind: &str, cx: &mut Context<Self>) {
+        let hidden = &mut self.settings.hidden_event_kinds;
+        match hidden.iter().position(|k| k == kind) {
             Some(i) => {
                 hidden.remove(i);
             }
-            None => hidden.push(color.to_owned()),
+            None => hidden.push(kind.to_owned()),
         }
         if let Some(seq) = self.sequence.as_mut() {
             seq.hover_marker = None;
@@ -2492,9 +2625,9 @@ impl PlayerView {
     pub(super) fn sequence_step_marker(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(t) = self.sequence_position() else { return };
         let Some(seq) = self.sequence.as_ref() else { return };
-        let hidden = &self.settings.hidden_event_colors;
+        let hidden = &self.settings.hidden_event_kinds;
         let markers: Vec<&crate::sequence::Marker> =
-            seq.model.markers.iter().filter(|m| !hidden.contains(&m.color)).collect();
+            seq.model.markers.iter().filter(|m| !hidden.contains(&m.kind())).collect();
         // Without events, the cuts between recordings.
         if markers.is_empty() {
             return self.sequence_step_recording(forward, cx);
@@ -3097,6 +3230,8 @@ impl PlayerView {
         let lane_bounds = seq.lanes.clone();
         let pixel_scale = seq.pixel_scale.clone();
         let glide_view = cx.entity().downgrade();
+        let panning = seq.pan.is_some();
+        let pan_view = glide_view.clone();
         let width = f32::from(lane_bounds.get().size.width).max(100.);
         let date = model.date_label(playhead);
         let header = div()
@@ -3203,7 +3338,40 @@ impl PlayerView {
                     cx.notify();
                 },
             ))
-            // The lanes' pictures, as in Preferences.
+            // Whether the lanes show pictures.
+            .child({
+                let t = self.theme;
+                let hidden = self.settings.sequence_lane_thumbnails == crate::settings::LaneThumbnails::Off
+                    || self.settings.sequence_lane_thumbnails_show == crate::settings::LaneThumbnailsShow::Hide;
+                div()
+                    .id("seq-thumbnails-shown")
+                    .flex_none()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .child(super::widgets::icon(
+                        if hidden { Icon::Conceal } else { Icon::Reveal },
+                        px(14.),
+                        if hidden { t.text_dim } else { t.text },
+                    ))
+                    .tooltip(tooltip(
+                        if hidden { "Pictures in the timeline: hidden" } else { "Pictures in the timeline: shown" }
+                            .to_owned(),
+                        t,
+                    ))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_lane_thumbnails_shown_menu(ev.position, cx);
+                        }),
+                    )
+            })
+            // Where the lanes' pictures go, as in Preferences.
             .child({
                 let t = self.theme;
                 let on = self.settings.sequence_lane_thumbnails != crate::settings::LaneThumbnails::Off;
@@ -3227,46 +3395,23 @@ impl PlayerView {
                         }),
                     )
             });
-        // What the event colors mean; a click hides or shows that kind.
-        let mut legend: Vec<(String, String)> = Vec::new();
-        for marker in &model.markers {
-            if legend.len() < 6 && !legend.iter().any(|(color, _)| *color == marker.color) {
-                legend.push((marker.color.clone(), marker.name.clone()));
-            }
-        }
-        let hidden = self.settings.hidden_event_colors.clone();
+        // What the event colors mean: a click hides or shows a kind, a drag
+        // puts it before others (drawn over them where they overlap).
+        let legend = self.event_legend(&model);
+        let hidden = self.settings.hidden_event_kinds.clone();
         let header = header.when(!legend.is_empty(), |d| {
-            d.child(div().flex().items_center().gap_1().children(legend.into_iter().enumerate().map(
-                |(i, (color, name))| {
-                    let off = hidden.contains(&color);
+            d.child(div().flex().items_center().gap_1().children(legend.into_iter().take(6).enumerate().map(
+                |(i, (kind, color))| {
+                    let off = hidden.contains(&kind);
                     let swatch: Hsla = rgb(clip_color(&color).unwrap_or(0x3d7fd6)).into();
-                    // Hidden: faded, struck through.
-                    let mark = div()
-                        .relative()
-                        .size(px(9.))
-                        .rounded(px(2.))
-                        .when(!off, |d| d.bg(swatch))
-                        .when(off, |d| d.border_1().border_color(swatch.opacity(0.6)))
-                        .when(off, |d| {
-                            // A diagonal stroke across it.
-                            let ink = t.text_dim;
-                            d.child(
-                                canvas(
-                                    |_, _, _| (),
-                                    move |b, _, window, _| {
-                                        let mut path = gpui::PathBuilder::stroke(px(1.2));
-                                        path.move_to(point(b.left() - px(1.), b.bottom() + px(1.)));
-                                        path.line_to(point(b.right() + px(1.), b.top() - px(1.)));
-                                        if let Ok(path) = path.build() {
-                                            window.paint_path(path, ink);
-                                        }
-                                    },
-                                )
-                                .absolute()
-                                .size_full(),
-                            )
-                        });
-                    let tip = format!("{} {name} events", if off { "Show" } else { "Hide" });
+                    let label = kind.clone();
+                    let tip = format!(
+                        "{} {label}: click to {}, drag to change which are drawn over which",
+                        if off { "Hidden" } else { "Shown" },
+                        if off { "show" } else { "hide" }
+                    );
+                    let drag = EventKindDrag { kind: kind.clone(), label: label.clone(), color: swatch, off, theme: t };
+                    let drop_kind = kind.clone();
                     div()
                         .id(("seq-legend", i))
                         .flex()
@@ -3277,18 +3422,17 @@ impl PlayerView {
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover))
                         .text_size(px(11.))
-                        .text_color(if off { t.text_dim.opacity(0.5) } else { t.text_dim })
-                        .when(off, |d| d.line_through())
-                        .child(mark)
-                        .child(name)
+                        .child(legend_chip(&label, swatch, off, t))
                         .tooltip(tooltip(tip, t))
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_event_color(&color, cx);
-                            }),
-                        )
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                            this.toggle_event_kind(&kind, cx);
+                        }))
+                        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .drag_over::<EventKindDrag>(move |s, _, _, _| s.bg(t.accent_soft))
+                        .on_drop(cx.listener(move |this, drag: &EventKindDrag, _, cx| {
+                            this.move_event_kind(&drag.kind, &drop_kind, cx);
+                        }))
                 },
             )))
         });
@@ -3532,7 +3676,7 @@ impl PlayerView {
             let same: Vec<&str> = model
                 .markers
                 .iter()
-                .filter(|m| !self.settings.hidden_event_colors.contains(&m.color))
+                .filter(|m| !self.settings.hidden_event_kinds.contains(&m.kind()))
                 .filter(|m| {
                     m.start < marker.start + marker.duration.max(1.0) && m.start + m.duration.max(1.0) > marker.start
                 })
@@ -3621,7 +3765,10 @@ impl PlayerView {
         let hover_time = seq.hover_x.filter(|_| lanes_w > 0.).map(|x| {
             let at = a + (x / lanes_w).clamp(0., 1.) as f64 * (b - a);
             let text = model.clock_label(at);
-            let label_w = 10. + text.len() as f32 * 7.;
+            // The card's width and place; the time alone is centred in the
+            // same box, so it stands exactly where it does in the card.
+            let w = 192f32;
+            let card_left = (x - w / 2. - 2.).clamp(0., (lanes_w - w - 4.).max(0.));
             let card = hover_thumb.is_some() || hover_wave.is_some() || clip_info.is_some();
             div()
                 .absolute()
@@ -3630,13 +3777,12 @@ impl PlayerView {
                 .size_full()
                 .child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(t.text.opacity(0.55)))
                 .when(card, |d| {
-                    let w = 192f32;
                     d.child(
                         div()
                             .absolute()
                             // Above the timeline's header.
                             .bottom(px(lanes_h + 30.))
-                            .left(px((x - w / 2. - 2.).clamp(0., (lanes_w - w - 4.).max(0.))))
+                            .left(px(card_left))
                             .w(px(w + 4.))
                             .p(px(2.))
                             .rounded(px(4.))
@@ -3705,18 +3851,24 @@ impl PlayerView {
                         div()
                             .absolute()
                             .bottom(px(lanes_h + 30.))
-                            .left(px((x - label_w / 2.).clamp(0., (lanes_w - label_w).max(0.))))
-                            .px_1()
-                            // The card's padding: the time stands exactly where
-                            // it stands in the card, so it seems to glide on.
-                            .py(px(2.))
-                            .rounded(px(3.))
-                            .bg(t.popup)
-                            .border_1()
-                            .border_color(t.border)
-                            .text_size(px(11.))
-                            .text_color(t.text)
-                            .child(text),
+                            .left(px(card_left))
+                            .w(px(w + 4.))
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .px_1()
+                                    // The card's padding below the time (2 px
+                                    // and its border), so it seems to glide on.
+                                    .py(px(2.))
+                                    .rounded(px(3.))
+                                    .bg(t.popup)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(px(11.))
+                                    .text_color(t.text)
+                                    .child(text),
+                            ),
                     )
                 })
         });
@@ -3727,7 +3879,8 @@ impl PlayerView {
         let in_out = self.in_out;
         let program = seq.source.is_some().then(|| seq.program.preview(position));
         let look = LaneLook {
-            hidden: self.settings.hidden_event_colors.clone(),
+            hidden: self.settings.hidden_event_kinds.clone(),
+            ranks: self.event_ranks(&model),
             tiles,
             waves,
             slides: Self::sequence_slide_positions(seq),
@@ -3746,6 +3899,9 @@ impl PlayerView {
                 }
             },
             move |bounds, _, window, _| {
+                if panning {
+                    Self::sequence_pan_pointer(window, pan_view);
+                }
                 paint_lanes(
                     window,
                     bounds,
@@ -3828,12 +3984,9 @@ impl PlayerView {
                     if let Some(seq) = this.sequence.as_mut() {
                         seq.pan = Some((f32::from(ev.position.x), Instant::now(), 0.0, true));
                         cx.stop_propagation();
+                        cx.notify();
                     }
                 }),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.sequence_pan_release(cx)),
             )
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered && let Some(seq) = this.sequence.as_mut() {
@@ -3856,14 +4009,10 @@ impl PlayerView {
                         cx.notify();
                     }
                 }
+                // Dragging the timeline: the window follows the pointer
+                // (`sequence_pan_pointer`), also beyond the lanes.
                 if this.sequence.as_ref().is_some_and(|s| s.pan.is_some()) {
-                    if matches!(ev.pressed_button, Some(MouseButton::Middle | MouseButton::Left)) {
-                        this.sequence_pan_move(f32::from(ev.position.x), cx);
-                        return;
-                    }
-                    if let Some(seq) = this.sequence.as_mut() {
-                        seq.pan = None;
-                    }
+                    return;
                 }
                 if ev.pressed_button == Some(MouseButton::Left)
                     && let Some((from, scroll)) = this.sequence.as_ref().and_then(|s| s.vbar_drag)
@@ -3926,15 +4075,8 @@ impl PlayerView {
                         return;
                     }
                     let Some(seq) = this.sequence.as_mut() else { return };
-                    // A press on the lanes that didn't move: a jump there.
-                    if let Some((.., moved)) = seq.pan {
-                        if moved {
-                            return this.sequence_pan_release(cx);
-                        }
-                        seq.pan = None;
-                        if let Some(time) = time {
-                            this.sequence_seek_exact(time, cx);
-                        }
+                    // Dragging the timeline: the window's listener lets go.
+                    if seq.pan.is_some() {
                         return;
                     }
                     if seq.scrub.take().is_some()
@@ -4217,16 +4359,20 @@ impl PlayerView {
         let (a, b) = seq.view;
         let span = (b - a).max(1e-3);
         let x_of = |time: f64| ((time - a) / span) as f32 * w;
-        let hidden = &self.settings.hidden_event_colors;
+        let hidden = &self.settings.hidden_event_kinds;
+        let ranks = self.event_ranks(&seq.model);
+        // The one drawn on top where several are.
         seq.model
             .markers
             .iter()
-            .position(|m| {
-                !hidden.contains(&m.color)
-                    && x >= x_of(m.start) - 3.
+            .enumerate()
+            .filter(|(_, m)| {
+                x >= x_of(m.start) - 3.
                     && x <= x_of(m.start + m.duration).max(x_of(m.start) + 2.) + 3.
+                    && !hidden.contains(&m.kind())
             })
-            .map(|i| (i, x))
+            .min_by_key(|(_, m)| ranks.get(&m.kind()).copied().unwrap_or(usize::MAX))
+            .map(|(i, _)| (i, x))
     }
 
     /// A press on the scroll bar: on the thumb it starts dragging it,
@@ -4346,9 +4492,17 @@ fn paint_lanes(
         n += 1;
     }
     // Events.
-    for marker in
-        model.markers.iter().filter(|m| m.start <= b && m.start + m.duration >= a && !look.hidden.contains(&m.color))
-    {
+    // Those of kinds earlier in the legend over the others: drawn last.
+    let mut events: Vec<(usize, &crate::sequence::Marker)> = model
+        .markers
+        .iter()
+        .filter(|m| m.start <= b && m.start + m.duration >= a)
+        .map(|m| (m, m.kind()))
+        .filter(|(_, kind)| !look.hidden.contains(kind))
+        .map(|(m, kind)| (look.ranks.get(&kind).copied().unwrap_or(usize::MAX), m))
+        .collect();
+    events.sort_by_key(|e| std::cmp::Reverse(e.0));
+    for (_, marker) in events {
         let color: Hsla = rgb(clip_color(&marker.color).unwrap_or(0x3d7fd6)).into();
         let x = x_of(marker.start);
         let w = (x_of(marker.start + marker.duration) - x).max(2.);
@@ -5049,4 +5203,68 @@ impl PlayerView {
             log::warn!("color transforms: {e}");
         }
     }
+}
+
+/// A kind of event dragged in a sequence timeline's legend, and how it
+/// looks while dragged.
+#[derive(Clone)]
+struct EventKindDrag {
+    kind: String,
+    label: String,
+    color: Hsla,
+    off: bool,
+    theme: super::theme::Theme,
+}
+
+impl Render for EventKindDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        div()
+            .px_2()
+            .py(px(2.))
+            .rounded(px(4.))
+            .bg(t.surface)
+            .border_1()
+            .border_color(t.accent)
+            .shadow_md()
+            .text_size(px(11.))
+            .child(legend_chip(&self.label, self.color, self.off, t))
+    }
+}
+
+/// A legend entry: its color's swatch and its name; hidden, the swatch
+/// hollow and struck through, the name faded and crossed out.
+fn legend_chip(label: &str, swatch: Hsla, off: bool, t: Theme) -> gpui::Div {
+    let mark = div()
+        .relative()
+        .size(px(9.))
+        .rounded(px(2.))
+        .when(!off, |d| d.bg(swatch))
+        .when(off, |d| d.border_1().border_color(swatch.opacity(0.6)))
+        .when(off, |d| {
+            let ink = t.text_dim;
+            d.child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, _, window, _| {
+                        let mut path = gpui::PathBuilder::stroke(px(1.2));
+                        path.move_to(point(b.left() - px(1.), b.bottom() + px(1.)));
+                        path.line_to(point(b.right() + px(1.), b.top() - px(1.)));
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, ink);
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+        });
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_color(if off { t.text_dim.opacity(0.5) } else { t.text_dim })
+        .when(off, |d| d.line_through())
+        .child(mark)
+        .child(label.to_owned())
 }

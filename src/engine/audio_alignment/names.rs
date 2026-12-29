@@ -280,12 +280,7 @@ pub(super) struct Event {
 impl Event {
     /// Resolve marker colors.
     pub(super) fn color(&self) -> &'static str {
-        match self.kind {
-            "Person" => "Red",
-            "Vehicle" => "Blue",
-            "Animal" => "Green",
-            _ => "Yellow",
-        }
+        crate::sequence::EVENT_KINDS.iter().find(|(kind, _)| *kind == self.kind).map_or("Yellow", |(_, color)| color)
     }
 }
 

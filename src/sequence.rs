@@ -90,6 +90,23 @@ pub struct Marker {
     pub note: String,
 }
 
+/// A surveillance camera's detections and their marker colors (Reolink's).
+pub const EVENT_KINDS: &[(&str, &str)] =
+    &[("Person", "Red"), ("Vehicle", "Blue"), ("Animal", "Green"), ("Motion", "Yellow")];
+
+impl Marker {
+    /// What kind of mark it is, for a timeline's legend: a camera's
+    /// detection by its name ("Person"), any other marker by its color
+    /// ("Red markers"), so hiding one never hides the other.
+    pub fn kind(&self) -> String {
+        if EVENT_KINDS.iter().any(|(kind, color)| *kind == self.name && *color == self.color) {
+            self.name.clone()
+        } else {
+            format!("{} markers", self.color)
+        }
+    }
+}
+
 /// A camera's clips that share a file: the video track and the audio track
 /// that carry the same recording.
 #[derive(Clone, Debug, PartialEq)]

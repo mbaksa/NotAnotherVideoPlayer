@@ -4593,7 +4593,11 @@ impl PlayerView {
                 .checked(self.controls_beside())
                 .shortcut_of(&ToggleControlsBeside),
         ];
+        // Above the press: menus from the control bar don't cover it.
         self.open_menu(items, at, None, cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.above = true;
+        }
     }
 
     pub(super) fn open_time_menu(&mut self, time: gpui::Bounds<Pixels>, cx: &mut Context<Self>) {
