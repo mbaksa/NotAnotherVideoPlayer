@@ -1013,6 +1013,9 @@ pub struct Settings {
     pub sequence_grid: bool,
     /// In that grid, the chosen camera large and the others small.
     pub sequence_grid_focus: bool,
+    /// In that grid, only the cameras recording at the moment (the grid
+    /// changes as they start and stop).
+    pub sequence_grid_recording_only: bool,
     /// A surveillance camera's file plays as a sequence of its own (its
     /// clock, the time of day, its detections); off, as any video.
     pub surveillance_as_sequence: bool,
@@ -1298,6 +1301,7 @@ impl Default for Settings {
             sequence_audio_from_reference: true,
             sequence_grid: false,
             sequence_grid_focus: false,
+            sequence_grid_recording_only: false,
             sequence_small_grid: SmallGrid::default(),
             surveillance_as_sequence: true,
             sequence_wait_on_jump: false,

@@ -98,6 +98,9 @@ pub enum Icon {
     /// Choosing the clip whose camera's clock places the others (NAVP's
     /// own: a clock in a target's ticks).
     ClockTarget,
+    /// The grid of only the cameras recording (NAVP's own: a grid with one
+    /// cell empty, dashed).
+    GridRecording,
     Barcode,
     Copy,
     LinkedFolder,
@@ -181,6 +184,7 @@ impl Icon {
             SkipGaps => "navp-skip-gaps",
             SyncTarget => "navp-sync-target",
             ClockTarget => "navp-clock-target",
+            GridRecording => "navp-grid-recording",
             Barcode => "navp-barcode",
             LinkedFolder => "navp-linked-folder",
             ControlsBeside => "view-bottom-pane",
@@ -319,6 +323,7 @@ const ALL: &[Icon] = &[
     Icon::SkipGaps,
     Icon::SyncTarget,
     Icon::ClockTarget,
+    Icon::GridRecording,
     Icon::Barcode,
     Icon::Copy,
     Icon::LinkedFolder,
@@ -542,6 +547,9 @@ impl AssetSource for Assets {
             if name == "navp-clock-target" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><path d="M12 8v4l2.5 2"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3"/></svg>"#)));
             }
+            if name == "navp-grid-recording" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="2.5" y="4" width="8.5" height="7" rx="1" fill="currentColor"/><rect x="13" y="4" width="8.5" height="7" rx="1" fill="currentColor"/><rect x="2.5" y="13" width="8.5" height="7" rx="1" fill="currentColor"/><rect x="13" y="13" width="8.5" height="7" rx="1" stroke-dasharray="2 2"/></svg>"#)));
+            }
             if name == "navp-barcode" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-width="2" d="M3 5v14M9 5v14M15 5v14M21 5v14"/><path d="M6 5v14M12 5v14M18 5v14"/></svg>"#)));
             }
@@ -600,6 +608,7 @@ impl AssetSource for Assets {
             "navp-skip-gaps",
             "navp-sync-target",
             "navp-clock-target",
+            "navp-grid-recording",
         ] {
             let asset = format!("icons/{name}.svg");
             if asset.starts_with(path) && !BUNDLED_ICONS.iter().any(|(n, _)| *n == name) {

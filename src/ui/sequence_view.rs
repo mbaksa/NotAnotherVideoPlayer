@@ -533,6 +533,10 @@ pub(super) struct SequencePlayback {
     pub grid: bool,
     /// In the grid, the chosen camera large and the others small.
     pub focus: bool,
+    /// In the grid, only the cameras recording now (`recording`, kept by
+    /// `sequence_tick`).
+    pub recording_only: bool,
+    recording: Vec<usize>,
     tiles: Vec<Tile>,
     /// The grid's cameras while it is off: paused, with their pictures, so
     /// turning it back on shows them at once (dropped after [`PARKED_FOR`]).
@@ -618,6 +622,8 @@ impl SequencePlayback {
             pointer_camera: None,
             grid: false,
             focus: false,
+            recording_only: false,
+            recording: Vec::new(),
             tiles: Vec::new(),
             parked: Vec::new(),
             wake: None,
@@ -652,8 +658,36 @@ impl SequencePlayback {
     }
 
     /// The cameras in the grid, in order: those with pictures.
+    /// The grid's cameras: those with pictures, or with "only recording"
+    /// those of them recording now (the chosen camera alone when none is).
     fn grid_cameras(&self) -> Vec<usize> {
-        self.cameras.iter().enumerate().filter(|(_, c)| c.video.is_some()).map(|(i, _)| i).take(GRID_MAX).collect()
+        let all = self.cameras.iter().enumerate().filter(|(_, c)| c.video.is_some()).map(|(i, _)| i);
+        if self.recording_only {
+            let now: Vec<usize> = all.filter(|c| self.recording.contains(c)).take(GRID_MAX).collect();
+            return if now.is_empty() { vec![self.active] } else { now };
+        }
+        all.take(GRID_MAX).collect()
+    }
+
+    /// Whether there is more than one camera with pictures to show at once.
+    fn has_grid(&self) -> bool {
+        self.cameras.iter().filter(|c| c.video.is_some()).count() > 1
+    }
+
+    /// The cameras with pictures that record at `t`, or within a second of
+    /// it (a camera's next clip a moment after its last doesn't leave the
+    /// grid for that moment).
+    fn recording_at(&self, t: f64) -> Vec<usize> {
+        self.cameras
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.video
+                    .and_then(|track| self.model.tracks.get(track))
+                    .is_some_and(|track| track.clips.iter().any(|clip| clip.start <= t + 1.0 && clip.end() >= t - 1.0))
+            })
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// The camera to show at `t`: the chosen one if it records then,
@@ -1054,9 +1088,11 @@ impl PlayerView {
             playback.audio = AudioSource::FollowVideo;
         }
         playback.clock.paused = paused;
-        playback.grid = self.settings.sequence_grid && playback.grid_cameras().len() > 1;
+        playback.grid = self.settings.sequence_grid && playback.has_grid();
         playback.focus = self.settings.sequence_grid_focus;
+        playback.recording_only = self.settings.sequence_grid_recording_only;
         let first = playback.start();
+        playback.recording = playback.recording_at(first);
         self.sequence = Some(playback);
         self.sequence_set_audio_player(cx);
         if let Some(seq) = self.sequence.as_mut() {
@@ -1685,7 +1721,7 @@ impl PlayerView {
     pub(super) fn sequence_toggle_grid(&mut self, cx: &mut Context<Self>) {
         let Some(t) = self.sequence_position() else { return };
         let Some(seq) = self.sequence.as_mut() else { return };
-        if !seq.grid && seq.grid_cameras().len() < 2 {
+        if !seq.grid && !seq.has_grid() {
             return self.osd("The sequence has only one camera", cx);
         }
         seq.grid = !seq.grid;
@@ -2273,6 +2309,22 @@ impl PlayerView {
             }
             _ => self.sequence_toggle_focus(cx),
         }
+    }
+
+    /// The grid with only the cameras recording at the moment, or all.
+    pub(super) fn sequence_toggle_recording_only(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.recording_only = !(seq.grid && seq.recording_only);
+        seq.recording = seq.recording_at(t);
+        self.settings.sequence_grid_recording_only = seq.recording_only;
+        let on = seq.recording_only;
+        if !seq.grid {
+            return self.sequence_toggle_grid(cx);
+        }
+        self.osd(if on { "Only cameras recording" } else { "Every camera" }, cx);
+        self.sequence_set_tiles(t, cx);
+        cx.notify();
     }
 
     pub(super) fn sequence_toggle_focus(&mut self, cx: &mut Context<Self>) {
@@ -3088,6 +3140,20 @@ impl PlayerView {
         }
         self.sequence_release_hold();
         self.program_tick(cx);
+        // Only cameras recording: the grid follows them as they start and stop.
+        if let Some(t) = self.sequence_position()
+            && let Some(seq) = self.sequence.as_mut()
+            && seq.recording_only
+        {
+            let now = seq.recording_at(t);
+            if now != seq.recording {
+                seq.recording = now;
+                if seq.grid {
+                    self.sequence_set_tiles(t, cx);
+                    cx.notify();
+                }
+            }
+        }
         if let Some(seq) = self.sequence.as_mut() {
             for (tile, since) in &mut seq.parked {
                 if since.elapsed() > PARKED_PLAYING && !tile.player.paused() {
@@ -3543,7 +3609,7 @@ impl PlayerView {
                     cx.notify();
                 }))
             })
-            .when(seq.grid_cameras().len() > 1, |d| {
+            .when(seq.has_grid(), |d| {
                 d.child(self.sequence_icon_chip(
                     "seq-grid",
                     Icon::CameraGrid,
@@ -3559,6 +3625,14 @@ impl PlayerView {
                     "Picture in picture (`): the chosen camera large, the others small in a corner",
                     cx,
                     |this, cx| this.sequence_toggle_focus(cx),
+                ))
+                .child(self.sequence_icon_chip(
+                    "seq-recording-only",
+                    Icon::GridRecording,
+                    seq.grid && seq.recording_only,
+                    "Only cameras recording: the grid shows only the cameras that record at the moment, and changes as they start and stop",
+                    cx,
+                    |this, cx| this.sequence_toggle_recording_only(cx),
                 ))
             })
             .when(seq.two_streams, |d| {
