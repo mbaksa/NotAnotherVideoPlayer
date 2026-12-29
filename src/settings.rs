@@ -291,6 +291,9 @@ pub enum LaneThumbnails {
     /// Pictures all along the clip.
     #[default]
     Along,
+    /// No pictures: each clip's sound envelope (to see what happened in
+    /// the clips, e.g. after synchronizing).
+    Waveform,
 }
 
 /// Whether the card over a sequence's timeline, under the pointer, shows

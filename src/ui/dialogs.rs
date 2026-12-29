@@ -6639,6 +6639,7 @@ impl PlayerView {
                                     ("At the clip's start and end".into(), L::ClipEnds),
                                     ("At the start and end in view".into(), L::VisibleEnds),
                                     ("All along the clip".into(), L::Along),
+                                    ("Waveform".into(), L::Waveform),
                                 ]
                             },
                             s.sequence_lane_thumbnails,

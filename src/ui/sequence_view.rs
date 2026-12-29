@@ -1271,7 +1271,7 @@ impl PlayerView {
     ) -> Vec<LaneTile> {
         let mut tiles = Vec::new();
         let mode = self.settings.sequence_lane_thumbnails;
-        if lane < TILE_LANE || width <= 0. || mode == LaneThumbnails::Off {
+        if lane < TILE_LANE || width <= 0. || matches!(mode, LaneThumbnails::Off | LaneThumbnails::Waveform) {
             return tiles;
         }
         let (policy, directory) = (self.settings.thumbnail_policy(), self.settings.thumbnail_cache_dir());
@@ -1331,11 +1331,11 @@ impl PlayerView {
                 let narrow = x1 - x0 < w;
                 match mode {
                     // Narrower than a picture: one, its middle on the clip's.
-                    _ if narrow && mode != LaneThumbnails::Off => {
+                    _ if narrow && !matches!(mode, LaneThumbnails::Off | LaneThumbnails::Waveform) => {
                         let middle = (x0 + x1) / 2.;
                         places.push((middle - w / 2., time_at(middle)));
                     }
-                    LaneThumbnails::Off => {}
+                    LaneThumbnails::Off | LaneThumbnails::Waveform => {}
                     LaneThumbnails::ClipEnds | LaneThumbnails::VisibleEnds => {
                         let (from, to) =
                             if mode == LaneThumbnails::VisibleEnds { (x0.max(0.), x1.min(width)) } else { (x0, x1) };
@@ -1419,7 +1419,8 @@ impl PlayerView {
 
     /// The sound envelopes the lanes draw: while a synchronization analyses
     /// the recordings, every clip's as far as it is (so it shows how far);
-    /// otherwise the sound-only lanes', from the cache playing a file fills.
+    /// otherwise the sound-only lanes' (and every lane's with "Waveform" for
+    /// the lanes' pictures), from the cache playing or synchronizing fills.
     fn sequence_lane_waves(&mut self, (a, b): (f64, f64)) -> std::collections::HashMap<PathBuf, Wave> {
         let mut waves = std::collections::HashMap::new();
         let Some(seq) = self.sequence.as_ref() else { return waves };
@@ -1435,10 +1436,11 @@ impl PlayerView {
         let ui_wake = self.player.ui_waker();
         let Some(seq) = self.sequence.as_mut() else { return waves };
         let wake = seq.wake.clone().or_else(|| Some(ui_wake.clone()));
+        let every = self.settings.sequence_lane_thumbnails == LaneThumbnails::Waveform;
         let paths: Vec<PathBuf> = seq
             .cameras
             .iter()
-            .filter(|camera| camera.video.is_none())
+            .filter(|camera| every || camera.video.is_none())
             .filter_map(SequencePlayback::camera_track)
             .flat_map(|track| &seq.model.tracks[track].clips)
             .filter(|clip| clip.start <= b && clip.end() >= a)
@@ -2160,6 +2162,7 @@ impl PlayerView {
             ("At the clip's start and end", L::ClipEnds),
             ("At the start and end in view", L::VisibleEnds),
             ("All along the clip", L::Along),
+            ("Waveform", L::Waveform),
         ]
         .into_iter()
         .map(|(label, choice)| {
