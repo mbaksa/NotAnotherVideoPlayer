@@ -982,6 +982,9 @@ pub struct Settings {
     pub start_paused: bool,
     /// Sequences (.otio) skip the time between recordings.
     pub sequence_skip_gaps: bool,
+    /// Event colors (a surveillance camera's Person, Vehicle, …: the
+    /// timeline's legend) not shown on sequences' timelines, nor stepped to.
+    pub hidden_event_colors: Vec<String>,
     /// Sequences play the sound of the reference recording whatever camera
     /// is on screen; off, the sound follows the picture.
     pub sequence_audio_from_reference: bool,
@@ -1268,6 +1271,7 @@ impl Default for Settings {
             hide_empty_folders: true,
             start_paused: false,
             sequence_skip_gaps: true,
+            hidden_event_colors: Vec::new(),
             sequence_audio_from_reference: true,
             sequence_grid: false,
             sequence_grid_focus: false,

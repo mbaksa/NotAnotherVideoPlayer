@@ -879,6 +879,8 @@ struct LaneLook {
     waves: std::collections::HashMap<PathBuf, Wave>,
     slides: std::collections::HashMap<PathBuf, (f64, Option<usize>, f32)>,
     analysed: Option<std::collections::HashMap<PathBuf, f32>>,
+    /// Event colors not shown (`Settings::hidden_event_colors`).
+    hidden: Vec<String>,
 }
 
 /// How long a clip takes to slide to where a synchronization placed it.
@@ -2469,12 +2471,30 @@ impl PlayerView {
         }
     }
 
+    /// Hides or shows a kind of event (by its color) on timelines.
+    fn toggle_event_color(&mut self, color: &str, cx: &mut Context<Self>) {
+        let hidden = &mut self.settings.hidden_event_colors;
+        match hidden.iter().position(|c| c == color) {
+            Some(i) => {
+                hidden.remove(i);
+            }
+            None => hidden.push(color.to_owned()),
+        }
+        if let Some(seq) = self.sequence.as_mut() {
+            seq.hover_marker = None;
+        }
+        self.settings.save();
+        cx.notify();
+    }
+
     /// Jumps to the next or previous event (events starting within 3 s of
     /// each other count as one: a person and a car seen together).
     pub(super) fn sequence_step_marker(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(t) = self.sequence_position() else { return };
         let Some(seq) = self.sequence.as_ref() else { return };
-        let markers = &seq.model.markers;
+        let hidden = &self.settings.hidden_event_colors;
+        let markers: Vec<&crate::sequence::Marker> =
+            seq.model.markers.iter().filter(|m| !hidden.contains(&m.color)).collect();
         // Without events, the cuts between recordings.
         if markers.is_empty() {
             return self.sequence_step_recording(forward, cx);
@@ -3207,24 +3227,70 @@ impl PlayerView {
                         }),
                     )
             });
-        // What the event colors mean.
+        // What the event colors mean; a click hides or shows that kind.
         let mut legend: Vec<(String, String)> = Vec::new();
         for marker in &model.markers {
             if legend.len() < 6 && !legend.iter().any(|(color, _)| *color == marker.color) {
                 legend.push((marker.color.clone(), marker.name.clone()));
             }
         }
+        let hidden = self.settings.hidden_event_colors.clone();
         let header = header.when(!legend.is_empty(), |d| {
-            d.child(div().flex().items_center().gap_2().children(legend.into_iter().map(|(color, name)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(11.))
-                    .text_color(t.text_dim)
-                    .child(div().size(px(8.)).rounded(px(2.)).bg(rgb(clip_color(&color).unwrap_or(0x3d7fd6))))
-                    .child(name)
-            })))
+            d.child(div().flex().items_center().gap_1().children(legend.into_iter().enumerate().map(
+                |(i, (color, name))| {
+                    let off = hidden.contains(&color);
+                    let swatch: Hsla = rgb(clip_color(&color).unwrap_or(0x3d7fd6)).into();
+                    // Hidden: faded, struck through.
+                    let mark = div()
+                        .relative()
+                        .size(px(9.))
+                        .rounded(px(2.))
+                        .when(!off, |d| d.bg(swatch))
+                        .when(off, |d| d.border_1().border_color(swatch.opacity(0.6)))
+                        .when(off, |d| {
+                            // A diagonal stroke across it.
+                            let ink = t.text_dim;
+                            d.child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |b, _, window, _| {
+                                        let mut path = gpui::PathBuilder::stroke(px(1.2));
+                                        path.move_to(point(b.left() - px(1.), b.bottom() + px(1.)));
+                                        path.line_to(point(b.right() + px(1.), b.top() - px(1.)));
+                                        if let Ok(path) = path.build() {
+                                            window.paint_path(path, ink);
+                                        }
+                                    },
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
+                        });
+                    let tip = format!("{} {name} events", if off { "Show" } else { "Hide" });
+                    div()
+                        .id(("seq-legend", i))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .text_size(px(11.))
+                        .text_color(if off { t.text_dim.opacity(0.5) } else { t.text_dim })
+                        .when(off, |d| d.line_through())
+                        .child(mark)
+                        .child(name)
+                        .tooltip(tooltip(tip, t))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_event_color(&color, cx);
+                            }),
+                        )
+                },
+            )))
         });
         // Things done once to a sequence (an applause track, …), in a menu
         // rather than always on screen: the header's last button.
@@ -3466,6 +3532,7 @@ impl PlayerView {
             let same: Vec<&str> = model
                 .markers
                 .iter()
+                .filter(|m| !self.settings.hidden_event_colors.contains(&m.color))
                 .filter(|m| {
                     m.start < marker.start + marker.duration.max(1.0) && m.start + m.duration.max(1.0) > marker.start
                 })
@@ -3660,6 +3727,7 @@ impl PlayerView {
         let in_out = self.in_out;
         let program = seq.source.is_some().then(|| seq.program.preview(position));
         let look = LaneLook {
+            hidden: self.settings.hidden_event_colors.clone(),
             tiles,
             waves,
             slides: Self::sequence_slide_positions(seq),
@@ -4149,10 +4217,15 @@ impl PlayerView {
         let (a, b) = seq.view;
         let span = (b - a).max(1e-3);
         let x_of = |time: f64| ((time - a) / span) as f32 * w;
+        let hidden = &self.settings.hidden_event_colors;
         seq.model
             .markers
             .iter()
-            .position(|m| x >= x_of(m.start) - 3. && x <= x_of(m.start + m.duration).max(x_of(m.start) + 2.) + 3.)
+            .position(|m| {
+                !hidden.contains(&m.color)
+                    && x >= x_of(m.start) - 3.
+                    && x <= x_of(m.start + m.duration).max(x_of(m.start) + 2.) + 3.
+            })
             .map(|i| (i, x))
     }
 
@@ -4273,7 +4346,9 @@ fn paint_lanes(
         n += 1;
     }
     // Events.
-    for marker in model.markers.iter().filter(|m| m.start <= b && m.start + m.duration >= a) {
+    for marker in
+        model.markers.iter().filter(|m| m.start <= b && m.start + m.duration >= a && !look.hidden.contains(&m.color))
+    {
         let color: Hsla = rgb(clip_color(&marker.color).unwrap_or(0x3d7fd6)).into();
         let x = x_of(marker.start);
         let w = (x_of(marker.start + marker.duration) - x).max(2.);
