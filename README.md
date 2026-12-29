@@ -13,7 +13,7 @@ folder, never among your media: NAVP doesn't write in your folders or change
 your files unless you explicitly ask it to. Export puts subclips and
 sequences in a folder of your choice, for an editor such as DaVinci Resolve.
 
-NAVP is in early development (0.1.1). Documentation and releases will follow.
+NAVP is in early development (0.2.0). Documentation and releases will follow.
 
 ## License
 
