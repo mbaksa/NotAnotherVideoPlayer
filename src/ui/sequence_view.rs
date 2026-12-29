@@ -473,6 +473,14 @@ pub(super) struct SequencePlayback {
     lane_scroll: f32,
     /// The lanes' scroll bar held: where the press was (y), and the scroll then.
     vbar_drag: Option<(f32, f32)>,
+    /// The left or middle button dragging the lanes sideways: the pointer's
+    /// last x, when, the view's speed (seconds of timeline a second), which
+    /// it glides on with when let go (as the playlist does up and down),
+    /// and whether it moved yet (a left press that doesn't is a click: a
+    /// jump there).
+    pan: Option<(f32, Instant, f64, bool)>,
+    /// Bumped by anything that ends a glide.
+    glide: u64,
     /// A jump while playing: everything waits, paused, from then until each
     /// camera shows its picture there, and then starts at once. Otherwise the
     /// timeline runs on while a slow file (software 4K) opens, and its
@@ -563,6 +571,8 @@ impl SequencePlayback {
             hover_y: 0.0,
             lane_scroll: 0.0,
             vbar_drag: None,
+            pan: None,
+            glide: 0,
             hold: None,
             backward: false,
             thumbs: Thumbs::default(),
@@ -1774,6 +1784,69 @@ impl PlayerView {
     }
 
     /// The most the lanes scroll.
+    /// The middle button drags the timeline: the view follows the pointer.
+    fn sequence_pan_move(&mut self, x: f32, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some((last_x, last, speed, moved)) = seq.pan else { return };
+        // A left press moves the timeline only once the hand does: not by
+        // the pointer's tremble in a click.
+        if !moved && (x - last_x).abs() < 5. {
+            return;
+        }
+        let w = f32::from(seq.lanes.get().size.width).max(1.);
+        let (a, b) = seq.view;
+        let shift = -f64::from(x - last_x) / f64::from(w) * (b - a);
+        let dt = last.elapsed().as_secs_f64().max(0.001);
+        let now_speed = shift / dt;
+        // Smoothed, so the last jerk of the hand doesn't decide the glide.
+        let speed = if dt > 0.1 { now_speed } else { speed * 0.35 + now_speed * 0.65 };
+        seq.pan = Some((x, Instant::now(), speed, true));
+        seq.view = seq.clamp_view((a + shift, b + shift));
+        seq.panned = Some(Instant::now());
+        cx.notify();
+    }
+
+    /// The middle button let go: the timeline glides on and slows down.
+    fn sequence_pan_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some((_, last, mut speed, _)) = seq.pan.take() else { return };
+        // Held still before letting go: no glide.
+        if last.elapsed() > Duration::from_millis(100) || speed == 0.0 {
+            return;
+        }
+        let glide = seq.glide;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut last = Instant::now();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let dt = last.elapsed().as_secs_f64().min(0.05);
+                last = Instant::now();
+                speed *= (-3.0 * dt).exp();
+                let going = this.update(cx, |v, cx| {
+                    let Some(seq) = v.sequence.as_mut() else { return false };
+                    let (a, b) = seq.view;
+                    // Stops when it barely moves (2% of the view a second),
+                    // at the timeline's ends, or when anything else moves it.
+                    if seq.glide != glide || speed.abs() < (b - a) * 0.02 {
+                        return false;
+                    }
+                    let view = seq.clamp_view((a + speed * dt, b + speed * dt));
+                    if (view.0 - a).abs() < 1e-9 {
+                        return false;
+                    }
+                    seq.view = view;
+                    seq.panned = Some(Instant::now());
+                    cx.notify();
+                    true
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn sequence_scroll_max(seq: &SequencePlayback, lane: f32) -> f32 {
         (seq.cameras.len() as f32 * lane - Self::sequence_rows_h(seq, lane)).max(0.)
     }
@@ -3641,13 +3714,32 @@ impl PlayerView {
                         }
                         return;
                     }
-                    if let Some(time) = this.sequence_time_at(ev.position.x)
-                        && let Some(seq) = this.sequence.as_mut()
-                    {
+                    let Some(time) = this.sequence_time_at(ev.position.x) else { return };
+                    let Some(seq) = this.sequence.as_mut() else { return };
+                    // The ruler scrubs; the lanes drag the timeline (a click jumps).
+                    let y = f32::from(ev.position.y - seq.lanes.get().top());
+                    if y < lanes_top(seq) {
                         seq.scrub = Some(time);
-                        cx.notify();
+                    } else {
+                        seq.glide = seq.glide.wrapping_add(1);
+                        seq.pan = Some((f32::from(ev.position.x), Instant::now(), 0.0, false));
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    if let Some(seq) = this.sequence.as_mut() {
+                        seq.glide = seq.glide.wrapping_add(1);
+                        seq.pan = Some((f32::from(ev.position.x), Instant::now(), 0.0, true));
+                        cx.stop_propagation();
                     }
                 }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _: &MouseUpEvent, window, cx| this.sequence_pan_release(window, cx)),
             )
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered && let Some(seq) = this.sequence.as_mut() {
@@ -3668,6 +3760,15 @@ impl PlayerView {
                     if seq.hover_x != Some(x) {
                         seq.hover_x = Some(x);
                         cx.notify();
+                    }
+                }
+                if this.sequence.as_ref().is_some_and(|s| s.pan.is_some()) {
+                    if matches!(ev.pressed_button, Some(MouseButton::Middle | MouseButton::Left)) {
+                        this.sequence_pan_move(f32::from(ev.position.x), cx);
+                        return;
+                    }
+                    if let Some(seq) = this.sequence.as_mut() {
+                        seq.pan = None;
                     }
                 }
                 if ev.pressed_button == Some(MouseButton::Left)
@@ -3715,7 +3816,7 @@ impl PlayerView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
                     if let Some(seq) = this.sequence.as_mut()
                         && seq.vbar_drag.take().is_some()
                     {
@@ -3731,6 +3832,17 @@ impl PlayerView {
                         return;
                     }
                     let Some(seq) = this.sequence.as_mut() else { return };
+                    // A press on the lanes that didn't move: a jump there.
+                    if let Some((.., moved)) = seq.pan {
+                        if moved {
+                            return this.sequence_pan_release(window, cx);
+                        }
+                        seq.pan = None;
+                        if let Some(time) = time {
+                            this.sequence_seek_exact(time, cx);
+                        }
+                        return;
+                    }
                     if seq.scrub.take().is_some()
                         && let Some(time) = time
                     {
