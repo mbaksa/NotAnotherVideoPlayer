@@ -3418,17 +3418,21 @@ impl PlayerView {
             Some((waves.get(&clip.path)?.clone(), clip.file_time(at)))
         });
         let model = seq.model.clone();
+        // The time under the pointer goes above the timeline, in the card with
+        // the picture when there is one: on the ruler it hid the ruler's own
+        // times, and it wasn't clear which numbers to read.
         let hover_time = seq.hover_x.filter(|_| lanes_w > 0.).map(|x| {
             let at = a + (x / lanes_w).clamp(0., 1.) as f64 * (b - a);
             let text = model.clock_label(at);
-            let label_w = 8. + text.len() as f32 * 6.5;
+            let label_w = 10. + text.len() as f32 * 7.;
+            let card = hover_thumb.is_some() || hover_wave.is_some() || clip_info.is_some();
             div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
                 .child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(t.text.opacity(0.55)))
-                .when(hover_thumb.is_some() || hover_wave.is_some() || clip_info.is_some(), |d| {
+                .when(card, |d| {
                     let w = 192f32;
                     d.child(
                         div()
@@ -3444,6 +3448,15 @@ impl PlayerView {
                             .border_color(t.border)
                             .flex()
                             .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_center()
+                                    .pb(px(2.))
+                                    .text_size(px(11.))
+                                    .text_color(t.text)
+                                    .child(text.clone()),
+                            )
                             .children(hover_thumb.as_ref().map(|(preview, exact)| {
                                 let h = w * preview.height as f32 / preview.width.max(1) as f32;
                                 div()
@@ -3488,20 +3501,22 @@ impl PlayerView {
                             })),
                     )
                 })
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px((x - label_w / 2.).clamp(0., (lanes_w - label_w).max(0.))))
-                        .px_1()
-                        .rounded(px(3.))
-                        .bg(t.popup)
-                        .border_1()
-                        .border_color(t.border)
-                        .text_size(px(10.))
-                        .text_color(t.text)
-                        .child(text),
-                )
+                .when(!card, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(lanes_h + 30.))
+                            .left(px((x - label_w / 2.).clamp(0., (lanes_w - label_w).max(0.))))
+                            .px_1()
+                            .rounded(px(3.))
+                            .bg(t.popup)
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(px(11.))
+                            .text_color(t.text)
+                            .child(text),
+                    )
+                })
         });
         let theme = t;
         let cameras = seq.cameras.clone();
