@@ -6480,6 +6480,7 @@ impl PlayerView {
                             cx,
                         ),
                     ))
+                    .child(self.section("Timeline"))
                     .child(self.row(
                         "Pictures in the timeline",
                         Some("In a sequence's camera lanes (tall enough for them)"),

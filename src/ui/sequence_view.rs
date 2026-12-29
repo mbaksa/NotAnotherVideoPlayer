@@ -1842,6 +1842,31 @@ impl PlayerView {
         s.save();
     }
 
+    /// The lanes' pictures: none, at the clips' ends, at the ends in view,
+    /// or all along (`Settings::sequence_lane_thumbnails`).
+    fn open_lane_thumbnails_menu(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        use super::menu::MenuItem as M;
+        use crate::settings::LaneThumbnails as L;
+        let now = self.settings.sequence_lane_thumbnails;
+        let items = [
+            ("None", L::Off),
+            ("At the clip's start and end", L::ClipEnds),
+            ("At the start and end in view", L::VisibleEnds),
+            ("All along the clip", L::Along),
+        ]
+        .into_iter()
+        .map(|(label, choice)| {
+            M::action(label.to_string(), move |this, _, cx| {
+                this.settings.sequence_lane_thumbnails = choice;
+                this.settings.save();
+                cx.notify();
+            })
+            .selected(now == choice)
+        })
+        .collect();
+        self.open_menu(items, at, None, cx);
+    }
+
     /// Fullscreen controls beside the picture or over it (a button, a key
     /// and the control bar's right-click menu).
     pub(super) fn toggle_controls_beside(&mut self, cx: &mut Context<Self>) {
@@ -3033,7 +3058,30 @@ impl PlayerView {
                     cx.notify();
                 },
             ))
-            ;
+            // The lanes' pictures, as in Preferences.
+            .child({
+                let t = self.theme;
+                let on = self.settings.sequence_lane_thumbnails != crate::settings::LaneThumbnails::Off;
+                div()
+                    .id("seq-thumbnails")
+                    .flex_none()
+                    .size(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .child(super::widgets::icon(Icon::Filmstrip, px(14.), if on { t.text } else { t.text_dim }))
+                    .tooltip(tooltip("Pictures in the timeline".to_owned(), t))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_lane_thumbnails_menu(ev.position, cx);
+                        }),
+                    )
+            });
         // What the event colours mean.
         let mut legend: Vec<(String, String)> = Vec::new();
         for marker in &model.markers {
