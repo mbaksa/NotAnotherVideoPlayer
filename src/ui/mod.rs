@@ -29,6 +29,7 @@ pub mod media_keys;
 pub mod menu;
 pub mod menus;
 mod music;
+mod naming;
 pub mod picture;
 pub mod player;
 mod playlist_bitrate;

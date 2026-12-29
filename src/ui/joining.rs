@@ -28,7 +28,15 @@ impl PlayerView {
             .count()
     }
 
-    pub(super) fn join_items(&mut self, ids: &[u64], window: &mut Window, cx: &mut Context<Self>) {
+    /// Joins the items into a new sequence named `name` (or "Joined
+    /// sequence", numbered).
+    pub(super) fn join_items(
+        &mut self,
+        ids: &[u64],
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let picks: Vec<Pick> =
             self.playlist.items.iter().filter(|item| ids.contains(&item.id)).map(|item| pick(&item.source)).collect();
         if !picks.iter().any(|p| matches!(p, Pick::File(..))) {
@@ -58,7 +66,7 @@ impl PlayerView {
             }
             anyhow::ensure!(!parts.is_empty(), "None of the selected items could be read");
             let count = parts.len();
-            Ok((crate::joined::write(&parts)?, count, skipped))
+            Ok((crate::joined::write(&parts, name.as_deref())?, count, skipped))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;

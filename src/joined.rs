@@ -22,10 +22,10 @@ pub const NAME: &str = "Joined sequence";
 
 /// Writes `parts` as a new sequence in the store, beside the first part's
 /// other files there. Returns its path.
-pub fn write(parts: &[Part]) -> anyhow::Result<PathBuf> {
+pub fn write(parts: &[Part], name: Option<&str>) -> anyhow::Result<PathBuf> {
     anyhow::ensure!(!parts.is_empty(), "Nothing to join");
     let dir = crate::navp_files::dir_for_writing(&parts[0].source, crate::navp_files::Kind::Sequences)?;
-    let path = crate::navp_files::new_file(&dir, NAME);
+    let path = crate::navp_files::new_file(&dir, name.unwrap_or(NAME));
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let json = timeline(parts, &name);
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;

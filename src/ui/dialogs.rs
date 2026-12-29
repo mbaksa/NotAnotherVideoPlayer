@@ -60,6 +60,8 @@ pub enum Dialog {
     MarkerEdit(f64),
     /// The title of the subclip just made (`subclipping.rs`).
     SubclipTitle,
+    /// The name of a new sequence or multicam (`naming.rs`).
+    NewName,
     About,
     SubtitleFontLicense,
     License,
@@ -233,6 +235,12 @@ impl PlayerView {
                 input.update(cx, |i, cx| i.set_text(name, cx));
                 window.focus(&input.focus_handle(cx));
             }
+            Dialog::NewName => {
+                let input = self.input("new_name", "Name", window, cx);
+                let name = self.pending_new.as_ref().map(|t| t.default_name()).unwrap_or_default();
+                input.update(cx, |i, cx| i.set_text(name.to_owned(), cx));
+                window.focus(&input.focus_handle(cx));
+            }
             Dialog::SubclipTitle => {
                 let input = self.input("subclip_title", "Title", window, cx);
                 let name = self
@@ -401,6 +409,10 @@ impl PlayerView {
             "subclip_title" => {
                 self.close_dialog(window, cx);
                 self.retitle_subclip(text, cx);
+            }
+            "new_name" => {
+                self.close_dialog(window, cx);
+                self.named_new(text, window, cx);
             }
             "marker_name" | "marker_note" => {
                 if let Some(Dialog::MarkerEdit(_)) = self.dialog {
@@ -3910,6 +3922,20 @@ impl PlayerView {
                 self.modal("Delete playlist", 420., body, Some(footer), cx)
             }
             Dialog::MarkerEdit(start) => self.marker_dialog(start, cx),
+            Dialog::NewName => {
+                let title = self.pending_new.as_ref().map_or("Name", |t| t.title());
+                let body = div().p_4().child(self.input_box_width("new_name", 380.)).into_any_element();
+                let footer = self
+                    .text_button(
+                        "new-name-ok",
+                        "Make",
+                        true,
+                        |this, _, w, cx| this.on_input_submit("new_name", w, cx),
+                        cx,
+                    )
+                    .into_any_element();
+                self.modal(title, 420., body, Some(footer), cx)
+            }
             Dialog::SubclipTitle => {
                 let body = div().p_4().child(self.input_box_width("subclip_title", 340.)).into_any_element();
                 let footer = self
@@ -5810,6 +5836,39 @@ impl PlayerView {
                             cx,
                         ))
                     })
+                    .child(self.section("Ask for a name for new"))
+                    .child(self.toggle_row(
+                        "ask-name-marker",
+                        "Marker",
+                        Some("Ctrl+M (or Alt+M) opens the new marker's settings to name it. With Shift, the other way round: Alt+Shift+M, Ctrl+Shift+M where there is no marker yet, or Shift-click in a menu"),
+                        s.ask_names.marker,
+                        |t, _| t.settings.ask_names.marker = !t.settings.ask_names.marker,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "ask-name-sequence",
+                        "Sequence",
+                        Some("Join into a sequence asks the new sequence's name; otherwise it is \"Joined sequence\" with a number. Shift-click does the other"),
+                        s.ask_names.sequence,
+                        |t, _| t.settings.ask_names.sequence = !t.settings.ask_names.sequence,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "ask-name-sync",
+                        "Multicam (synchronized by audio)",
+                        Some("Synchronize by audio asks the new multicam's name; otherwise it is \"Synchronized sequence\" with a number. Shift-click does the other"),
+                        s.ask_names.multicam_sync,
+                        |t, _| t.settings.ask_names.multicam_sync = !t.settings.ask_names.multicam_sync,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "ask-name-time",
+                        "Multicam (by time of day)",
+                        Some("Arranging recordings by the times in their file names (surveillance cameras, dashcams) asks the new multicam's name; otherwise it is \"Camera sequence\" with a number. Shift-click does the other"),
+                        s.ask_names.multicam_time,
+                        |t, _| t.settings.ask_names.multicam_time = !t.settings.ask_names.multicam_time,
+                        cx,
+                    ))
                     .child(self.section("Image sequences"))
                     .child(self.toggle_row(
                         "imgseq",

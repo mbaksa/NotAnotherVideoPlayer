@@ -92,22 +92,35 @@ impl PlayerView {
         Some(start)
     }
 
+    /// Ctrl+M / Alt+M: a marker at the playhead or over In–Out, and its
+    /// settings when new markers are named (Preferences; Shift, from a menu
+    /// or Alt+Shift+M, the other way round).
+    pub(super) fn new_marker(&mut self, range: Option<(f64, f64)>, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = self.settings.ask_names.marker != window.modifiers().shift;
+        if let Some(start) = self.add_marker(range, cx)
+            && ask
+        {
+            self.show_dialog(Dialog::MarkerEdit(start), window, cx);
+        }
+    }
+
     /// Alt+M: a marker over In–Out.
-    pub(super) fn add_range_marker(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn add_range_marker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.in_out {
-            (Some(a), Some(b)) if b > a => {
-                self.add_marker(Some((a, b)), cx);
-            }
+            (Some(a), Some(b)) if b > a => self.new_marker(Some((a, b)), window, cx),
             _ => self.osd("Set In (I) and Out (O) first", cx),
         }
     }
 
-    /// Ctrl+Shift+M: the settings of the marker at the playhead (made first if there is none).
+    /// Ctrl+Shift+M: the settings of the marker at the playhead. Where there
+    /// is none, it is Ctrl+M with Shift: a new marker, named the other way
+    /// than Ctrl+M names it (settings shown unless new markers are named).
     pub(super) fn edit_marker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((markers, at)) = self.markers_here() else { return };
         let start = match Self::marker_near(&markers, at) {
             Some(i) => markers[i].start,
             None => match self.add_marker(None, cx) {
+                Some(_) if self.settings.ask_names.marker => return,
                 Some(start) => start,
                 None => return,
             },

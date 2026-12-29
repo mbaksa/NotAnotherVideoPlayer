@@ -815,6 +815,8 @@ pub struct PlayerView {
     pub(super) in_out: (Option<f64>, Option<f64>),
     /// The subclip made last (its title is asked after).
     pub(super) last_subclip: Option<PathBuf>,
+    /// What the name dialog (`Dialog::NewName`) is for.
+    pub(super) pending_new: Option<super::naming::NewThing>,
     /// The program is choosing the camera (no message, recording untouched).
     pub(super) program_switching: bool,
     /// The Resolve node setting last applied (`apply_settings`).
@@ -1440,6 +1442,7 @@ impl PlayerView {
             marker_store: crate::markers::Store::load(),
             in_out: (None, None),
             last_subclip: None,
+            pending_new: None,
             program_switching: false,
             resolve_last_node_written: true,
             media_overrides: {
@@ -2857,10 +2860,11 @@ impl PlayerView {
         &mut self,
         ids: &[u64],
         reference: Option<PathBuf>,
+        name: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.export_playlist_sequence(ids, reference, false, window, cx);
+        self.export_playlist_sequence(ids, reference, false, name, window, cx);
     }
 
     /// Save NAVP's Resolve script where the user chooses.
@@ -2881,8 +2885,14 @@ impl PlayerView {
 
     /// Lay out the selected recordings by the time stamps in their file
     /// names, as surveillance cameras write them.
-    pub(super) fn sequence_playlist_by_names(&mut self, ids: &[u64], window: &mut Window, cx: &mut Context<Self>) {
-        self.export_playlist_sequence(ids, None, true, window, cx);
+    pub(super) fn sequence_playlist_by_names(
+        &mut self,
+        ids: &[u64],
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_playlist_sequence(ids, None, true, name, window, cx);
     }
 
     /// Makes a sequence of the selected recordings in NAVP's store and puts
@@ -2893,6 +2903,7 @@ impl PlayerView {
         ids: &[u64],
         reference: Option<PathBuf>,
         by_names: bool,
+        name: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2914,7 +2925,8 @@ impl PlayerView {
         }
         let ids = ids.to_vec();
         let first = paths[0].clone();
-        let stem = if by_names { "Camera sequence" } else { "Synchronized sequence" };
+        let stem =
+            name.unwrap_or_else(|| if by_names { "Camera sequence" } else { "Synchronized sequence" }.to_owned());
         let config = self.settings.engine_config();
         let cache = self.settings.thumbnail_cache_dir();
         let options = self.settings.sync_export_options();
@@ -2937,7 +2949,7 @@ impl PlayerView {
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
                 let dir = crate::navp_files::dir_for_writing(&first, crate::navp_files::Kind::Sequences)?;
-                let output = crate::navp_files::new_file(&dir, stem);
+                let output = crate::navp_files::new_file(&dir, &stem);
                 let busy = if by_names { "Placing recordings by their file-name times…" } else { "Synchronizing selected recordings…" };
                 let _ = this.update(cx, |view, cx| view.osd(busy, cx));
                 let (send, receive) = futures::channel::oneshot::channel();
@@ -10643,9 +10655,9 @@ impl PlayerView {
             ShuttlePause => |this, w, cx| this.shuttle_pause(w, cx),
             ShuttleFaster => |this, _w, cx| this.shuttle_fine(true, cx),
             ShuttleSlower => |this, _w, cx| this.shuttle_fine(false, cx),
-            AddMarker => |this, _w, cx| this.add_marker(None, cx),
+            AddMarker => |this, w, cx| this.new_marker(None, w, cx),
             EditMarker => |this, w, cx| this.edit_marker(w, cx),
-            AddRangeMarker => |this, _w, cx| this.add_range_marker(cx),
+            AddRangeMarker => |this, w, cx| this.add_range_marker(w, cx),
             MarkIn => |this, _w, cx| this.mark_in_out(true, cx),
             MarkOut => |this, _w, cx| this.mark_in_out(false, cx),
             GoToIn => |this, _w, cx| this.go_to_in_out(true, cx),

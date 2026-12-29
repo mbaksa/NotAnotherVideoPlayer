@@ -831,6 +831,28 @@ impl ThumbnailDisplaySettings {
     }
 }
 
+/// Which new things NAVP asks a name for (Preferences → Playback). With
+/// Shift, the command does the other: asks when this says not to, and
+/// names it itself when this says to ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AskNames {
+    pub marker: bool,
+    /// A joined sequence (Join into a sequence).
+    pub sequence: bool,
+    /// Synchronized by audio.
+    pub multicam_sync: bool,
+    /// Arranged by the times in the file names (surveillance cameras,
+    /// dashcams).
+    pub multicam_time: bool,
+}
+
+impl Default for AskNames {
+    fn default() -> Self {
+        AskNames { marker: false, sequence: true, multicam_sync: true, multicam_time: true }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -976,6 +998,9 @@ pub struct Settings {
     pub applause_min: f64,
     /// How much earlier than the key a cut recorded live goes (reaction time).
     pub program_cut_delay: f64,
+    /// What NAVP asks a name for when it makes it (Shift with the command
+    /// does the other).
+    pub ask_names: AskNames,
     /// The small cameras' size and corner in a window, and in fullscreen.
     pub sequence_small_grid: SmallGrid,
     pub sequence_small_grid_fullscreen: SmallGrid,
@@ -1228,6 +1253,7 @@ impl Default for Settings {
             resolve_transform_last_node: true,
             applause_min: 3.0,
             program_cut_delay: 0.25,
+            ask_names: AskNames::default(),
             sequence_small_grid_fullscreen: SmallGrid { size: SmallGridSize::Medium, corner: GridCorner::BottomRight },
             playlist_entry_playback: PlaylistEntryPlayback::Paused,
             startup_playlist_playback: PlaylistEntryPlayback::Paused,
