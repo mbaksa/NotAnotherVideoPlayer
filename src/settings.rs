@@ -865,6 +865,8 @@ impl ThumbnailDisplaySettings {
 #[serde(default)]
 pub struct AskNames {
     pub marker: bool,
+    /// A subclip of In–Out (its title).
+    pub subclip: bool,
     /// A joined sequence (Join into a sequence).
     pub sequence: bool,
     /// Synchronized by audio.
@@ -876,7 +878,7 @@ pub struct AskNames {
 
 impl Default for AskNames {
     fn default() -> Self {
-        AskNames { marker: false, sequence: true, multicam_sync: true, multicam_time: true }
+        AskNames { marker: false, subclip: true, sequence: true, multicam_sync: true, multicam_time: true }
     }
 }
 

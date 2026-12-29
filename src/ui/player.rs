@@ -10696,8 +10696,15 @@ impl PlayerView {
             GoToIn => |this, _w, cx| this.go_to_in_out(true, cx),
             GoToOut => |this, _w, cx| this.go_to_in_out(false, cx),
             ClearInOut => |this, _w, cx| this.clear_in_out(cx),
-            CreateSubclip => |this, w, cx| this.create_subclip(true, w, cx),
-            CreateSubclipQuick => |this, w, cx| this.create_subclip(false, w, cx),
+            // As Preferences say (Shift-click in a menu: the other way), and the other way.
+            CreateSubclip => |this, w, cx| {
+                let ask = this.settings.ask_names.subclip != w.modifiers().shift;
+                this.create_subclip(ask, w, cx)
+            },
+            CreateSubclipQuick => |this, w, cx| {
+                let ask = !this.settings.ask_names.subclip;
+                this.create_subclip(ask, w, cx)
+            },
             ProgramRecord => |this, _w, cx| this.program_toggle_record(cx),
             ProgramFollow => |this, _w, cx| this.program_toggle_follow(cx),
             ProgramRemoveCut => |this, _w, cx| this.program_remove_cut(cx),

@@ -86,6 +86,7 @@ const SETTINGS_TABS: &[&str] = &[
     "Import Rules",
     "Barcode Quality",
     "Multicam & Sync",
+    "New Items",
 ];
 
 /// A control bar button being dragged to another place in Preferences' list.
@@ -5911,39 +5912,6 @@ impl PlayerView {
                             cx,
                         ))
                     })
-                    .child(self.section("Ask for a name for new"))
-                    .child(self.toggle_row(
-                        "ask-name-marker",
-                        "Marker",
-                        Some("Ctrl+M (or Alt+M) opens the new marker's settings to name it. With Shift, the other way round: Alt+Shift+M, Ctrl+Shift+M where there is no marker yet, or Shift-click in a menu"),
-                        s.ask_names.marker,
-                        |t, _| t.settings.ask_names.marker = !t.settings.ask_names.marker,
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        "ask-name-sequence",
-                        "Sequence",
-                        Some("Join into a sequence asks the new sequence's name; otherwise it is \"Joined sequence\" with a number. Shift-click does the other"),
-                        s.ask_names.sequence,
-                        |t, _| t.settings.ask_names.sequence = !t.settings.ask_names.sequence,
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        "ask-name-sync",
-                        "Multicam (synchronized by audio)",
-                        Some("Synchronize by audio asks the new multicam's name; otherwise it is \"Synchronized sequence\" with a number. Shift-click does the other"),
-                        s.ask_names.multicam_sync,
-                        |t, _| t.settings.ask_names.multicam_sync = !t.settings.ask_names.multicam_sync,
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        "ask-name-time",
-                        "Multicam (by time of day)",
-                        Some("Arranging recordings by the times in their file names (surveillance cameras, dashcams) asks the new multicam's name; otherwise it is \"Camera sequence\" with a number. Shift-click does the other"),
-                        s.ask_names.multicam_time,
-                        |t, _| t.settings.ask_names.multicam_time = !t.settings.ask_names.multicam_time,
-                        cx,
-                    ))
                     .child(self.section("Image sequences"))
                     .child(self.toggle_row(
                         "imgseq",
@@ -6519,6 +6487,50 @@ impl PlayerView {
                         );
                     }
                 }
+            }
+            13 => {
+                c = c
+                    .child(self.section("Ask for a name for new"))
+                    .child(self.toggle_row(
+                        "ask-name-marker",
+                        "Marker",
+                        Some("Ctrl+M (or Alt+M) opens the new marker's settings to name it. With Shift, the other way round: Alt+Shift+M, Ctrl+Shift+M where there is no marker yet, or Shift-click in a menu"),
+                        s.ask_names.marker,
+                        |t, _| t.settings.ask_names.marker = !t.settings.ask_names.marker,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "ask-name-subclip",
+                        "Subclip",
+                        Some("Alt+B asks the new subclip's title; otherwise it is the file's name with a number. Alt+Shift+B and Shift-click do the other"),
+                        s.ask_names.subclip,
+                        |t, _| t.settings.ask_names.subclip = !t.settings.ask_names.subclip,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "ask-name-sequence",
+                        "Sequence",
+                        Some("Join into a sequence asks the new sequence's name; otherwise it is \"Joined sequence\" with a number. Shift-click does the other"),
+                        s.ask_names.sequence,
+                        |t, _| t.settings.ask_names.sequence = !t.settings.ask_names.sequence,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "ask-name-sync",
+                        "Multicam (synchronized by audio)",
+                        Some("Synchronize by audio asks the new multicam's name; otherwise it is \"Synchronized sequence\" with a number. Shift-click does the other"),
+                        s.ask_names.multicam_sync,
+                        |t, _| t.settings.ask_names.multicam_sync = !t.settings.ask_names.multicam_sync,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "ask-name-time",
+                        "Multicam (by time of day)",
+                        Some("Arranging recordings by the times in their file names (surveillance cameras, dashcams) asks the new multicam's name; otherwise it is \"Camera sequence\" with a number. Shift-click does the other"),
+                        s.ask_names.multicam_time,
+                        |t, _| t.settings.ask_names.multicam_time = !t.settings.ask_names.multicam_time,
+                        cx,
+                    ));
             }
             12 => {
                 use crate::engine::audio_alignment::ClipColor;

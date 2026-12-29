@@ -66,8 +66,8 @@ commands! {
         GoToIn, "Go to In", ["shift-i"];
         GoToOut, "Go to Out", ["shift-o"];
         ClearInOut, "Clear In and Out", ["alt-x"];
-        CreateSubclip, "Make a subclip of In–Out (asks its name)", ["alt-b"];
-        CreateSubclipQuick, "Make a subclip of In–Out at once", ["alt-shift-b"];
+        CreateSubclip, "Make a subclip of In–Out", ["alt-b"];
+        CreateSubclipQuick, "Make a subclip of In–Out, the other way (asking its name or not)", ["alt-shift-b"];
         ToggleLoopFile, "Loop current file", ["alt-l"];
         CycleRepeat, "Cycle repeat mode", ["r"];
         ToggleShuffle, "Shuffle", ["shift-s"];

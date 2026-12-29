@@ -1,5 +1,6 @@
 //! Subclips of In–Out (`crate::subclips`): Alt+B makes one and asks for its
-//! title, Alt+Shift+B makes it at once. It goes into the playlist after the
+//! title or not, as Preferences → New Items say (`AskNames::subclip`);
+//! Alt+Shift+B does the other. It goes into the playlist after the
 //! item playing. A file's subclip plays as the file from In to Out
 //! (`play_subclip`); a sequence's is a sequence.
 

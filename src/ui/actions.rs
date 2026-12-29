@@ -271,8 +271,8 @@ pub fn set_native_menus(cx: &mut App) {
                 MenuItem::action("Add Marker over In–Out", AddRangeMarker),
                 MenuItem::action("Marker Settings…", EditMarker),
                 MenuItem::separator(),
-                MenuItem::action("Make Subclip of In–Out…", CreateSubclip),
-                MenuItem::action("Make Subclip of In–Out Now", CreateSubclipQuick),
+                MenuItem::action("Make Subclip of In–Out", CreateSubclip),
+                MenuItem::action("Make Subclip of In–Out (Other Way)", CreateSubclipQuick),
             ],
         },
         Menu {

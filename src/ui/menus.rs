@@ -82,8 +82,24 @@ impl PlayerView {
             act("Add Marker over In–Out", AddRangeMarker).enabled(markable && range),
             act("Marker Settings…", EditMarker).enabled(markable),
             M::Separator,
-            act("Make Subclip of In–Out…", CreateSubclip).enabled(playing && range),
-            act("Make Subclip of In–Out Now", CreateSubclipQuick).enabled(playing && range),
+            act(
+                if self.settings.ask_names.subclip {
+                    "Make Subclip of In–Out…"
+                } else {
+                    "Make Subclip of In–Out"
+                },
+                CreateSubclip,
+            )
+            .enabled(playing && range),
+            act(
+                if self.settings.ask_names.subclip {
+                    "Make Subclip of In–Out Now"
+                } else {
+                    "Make Subclip of In–Out and Name It…"
+                },
+                CreateSubclipQuick,
+            )
+            .enabled(playing && range),
         ]);
         if in_sequence {
             v.extend([
