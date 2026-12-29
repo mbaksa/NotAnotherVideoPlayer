@@ -4056,9 +4056,14 @@ impl PlayerView {
             })
             .enabled(applause),
         ];
-        // Below the button, its right edge at the pointer's.
-        let pos = gpui::point(pos.x - px(220.), pos.y + px(14.));
+        // Above the button (its bottom left corner given), its right edge at
+        // the pointer's: it opens over the picture, not over the controls.
+        // (A control bar in a window of its own would want it below.)
+        let pos = gpui::point(pos.x - px(220.), pos.y - px(14.));
         self.open_menu(items, pos, None, cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.above = true;
+        }
     }
 
     fn sequence_chip(
