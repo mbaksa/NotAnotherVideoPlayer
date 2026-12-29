@@ -1126,7 +1126,11 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
         .map(|track| track.fps)
         .filter(|fps| fps.is_finite() && *fps > 0.0);
     let source_timecode = timecode.as_deref().zip(fps).and_then(|(label, rate)| SourceTimecode::parse(label, rate));
-    let recording_start = video.and_then(|_| recording_time(&media));
+    // The container's date for pictures; otherwise a time in the file's
+    // name (a recorder's R_20260205-110659.wav), the recorder's own clock.
+    let recording_start = video
+        .and_then(|_| recording_time(&media))
+        .or_else(|| names::parse(&path).map(|time| time.start * waveform::SYNC_RATE as i64));
     let (group, label) = camera_group(&path, &media, video.is_some());
     let camera = group.split(":look:").next().unwrap_or_default().to_owned();
     Ok(Source {
@@ -1304,6 +1308,13 @@ fn pair(anchor: &Source, candidate: &Source, near: Option<i64>, directory: &Path
         .zip(candidate.landmarks.as_ref())
         .map_or(Outcome::Weak, |(a, b)| landmarks::align(a, b, window));
     let (coarse, confidence, edited) = match outcome {
+        // A camera's own recording is never cut together, nor is a long
+        // one: such a match is a jingle or a song heard again.
+        Outcome::Found(found)
+            if found.edited && (candidate.clip.video.is_some() || candidate.clip.duration > EDITED_MAX) =>
+        {
+            return None;
+        }
         Outcome::Found(found) => (found.offset, found.confidence(), found.edited),
         Outcome::Ambiguous => return None,
         Outcome::Weak => {
@@ -1315,6 +1326,9 @@ fn pair(anchor: &Source, candidate: &Source, near: Option<i64>, directory: &Path
             (found.offset, found.confidence, false)
         }
     };
+    if near.is_none() && !edited && confidence < MIN_MATCH {
+        return None;
+    }
     let timing = match (anchor.clip.audio, candidate.clip.audio) {
         (Some(a), Some(b)) => matching::measure((&anchor.clip.path, a), (&candidate.clip.path, b), directory, coarse)
             .unwrap_or_else(|err| {
@@ -1448,19 +1462,48 @@ const OWN_OVERLAP: i64 = waveform::SYNC_RATE as i64;
 /// shoot, a weak link joined two sessions into one island this way).
 fn clashes(sources: &[Source], index: usize, start: i64, frame: impl Fn(usize, &Source) -> Option<i64>) -> bool {
     let me = &sources[index];
-    // Only a body known by its serial number: a folder or card may hold
-    // several devices' recordings.
-    if !me.camera.starts_with("camera:") {
-        return false;
-    }
+    let overlap = |at: i64, other: &Source| (start + me.clip.duration).min(at + other.clip.duration) - start.max(at);
     sources.iter().enumerate().any(|(j, other)| {
-        j != index
-            && other.camera == me.camera
-            && frame(j, other).is_some_and(|at| {
-                (start + me.clip.duration).min(at + other.clip.duration) - start.max(at) > OWN_OVERLAP
-            })
+        if j == index || other.camera != me.camera {
+            return false;
+        }
+        let Some(at) = frame(j, other) else { return false };
+        // A body known by its serial number: never two at once.
+        if me.camera.starts_with("camera:") && overlap(at, other) > OWN_OVERLAP {
+            return true;
+        }
+        // A sound recorder's files one after the other by its clock: so on
+        // the timeline, the time between them as the clock says (a pairing
+        // on a jingle heard again hours later put a desk's 14:35 file before
+        // its 11:06 one). Not cameras: the files a Canon splits a recording
+        // into all carry the recording's start.
+        match (me.recording_start, other.recording_start) {
+            (Some(mine), Some(theirs)) if me.clip.video.is_none() && other.clip.video.is_none() => {
+                let apart = if mine < theirs {
+                    mine + me.clip.duration <= theirs + OWN_OVERLAP
+                } else {
+                    theirs + other.clip.duration <= mine + OWN_OVERLAP
+                };
+                apart && ((at - start) - (theirs - mine)).abs() > CLOCK_SLACK
+            }
+            _ => false,
+        }
     })
 }
+
+/// How far one device's consecutive recordings may be from where its clock
+/// puts them apart.
+const CLOCK_SLACK: i64 = 60 * waveform::SYNC_RATE as i64;
+
+/// The least match that places a recording, unless a clock says roughly
+/// where. On the BFS shoot main-pass matches of 0.0 to 0.28 were wrong; on
+/// the Kmeti concert a short clip (25 s) matched 0.35, where it belongs.
+const MIN_MATCH: f32 = 0.3;
+
+/// The longest recording that may have been cut together from more than one
+/// moment (a song from the desk, say). A long recording "edited" was a
+/// jingle heard again elsewhere.
+const EDITED_MAX: i64 = 20 * 60 * waveform::SYNC_RATE as i64;
 
 /// Where a clip is on the timeline, if it is synchronized to it by sound
 /// (not an island's).
@@ -2121,6 +2164,16 @@ mod tests {
         assert!(!clashes(&sources, 1, 800 * second, on_timeline));
         assert!(!clashes(&sources, 2, 0, |j, s| (j != 0 && j != 1).then_some(s.clip.start)));
         assert!(!clashes(&sources, 4, 0, on_timeline));
+        // A recorder's files, one after another by its clock: where the
+        // clock puts them apart, give or take a minute, and nowhere else.
+        let mut desk = [source("audio:/desk", 0), source("audio:/desk", 0)];
+        desk[0].recording_start = Some(0);
+        desk[0].clip.video = None;
+        desk[1].clip.video = None;
+        desk[1].recording_start = Some(1000 * second);
+        assert!(!clashes(&desk, 1, 1030 * second, on_timeline));
+        assert!(clashes(&desk, 1, -9000 * second, on_timeline));
+        assert!(clashes(&desk, 1, 900 * second, on_timeline));
     }
 
     #[test]

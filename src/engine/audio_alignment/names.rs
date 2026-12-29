@@ -341,6 +341,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_desk_recorders_file_names_its_start() {
+        let time = parse(Path::new("/x/AUDIO MASTER/R_20260205-110659.wav")).unwrap();
+        assert_eq!(time.start % 86_400, 11 * 3600 + 6 * 60 + 59);
+        assert_eq!(time.start / 86_400, days_from_civil(2026, 2, 5));
+    }
+
+    #[test]
     fn reolink_streams_pair_by_start_time() {
         let dir = std::env::temp_dir().join(format!("navp-streams-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
