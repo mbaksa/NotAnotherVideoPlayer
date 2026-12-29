@@ -823,7 +823,7 @@ impl PlayerView {
     /// playing and each level above it: inherited or set, a log curve and
     /// gamut, or a LUT file.
     pub(crate) fn color_transform_items(&self) -> Vec<M> {
-        use crate::engine::color::{ColorTransform, Gamut, LogCurve};
+        use crate::engine::color::ColorTransform;
         let Some(file) = self.player.with_state(|s| match &s.source {
             Some(MediaSource::File(p)) => Some(p.clone()),
             _ => None,
@@ -871,19 +871,7 @@ impl PlayerView {
                     .selected(own == Some(ColorTransform::Off)),
                 M::Separator,
             ];
-            for curve in LogCurve::ALL {
-                let usual = curve.usual_gamut();
-                let gamuts = std::iter::once(usual).chain(Gamut::ALL.into_iter().filter(|g| *g != usual));
-                let chosen = matches!(&own, Some(ColorTransform::Log { curve: c, .. }) if *c == curve);
-                let entries = gamuts
-                    .map(|gamut| {
-                        let t = ColorTransform::Log { curve, gamut };
-                        let on = own.as_ref() == Some(&t);
-                        M::action(gamut.label(), set(level.clone(), Some(t))).selected(on)
-                    })
-                    .collect();
-                sub.push(M::submenu(curve.label(), entries).checked(chosen));
-            }
+            sub.extend(log_choices(own.as_ref(), &|t| set(level.clone(), Some(t))));
             sub.push(M::Separator);
             if let Some(ColorTransform::Lut { path }) = &own {
                 sub.push(M::action(ColorTransform::Lut { path: path.clone() }.label(), |_, _, _| {}).selected(true));
@@ -1171,4 +1159,44 @@ impl PlayerView {
         v.extend(self.track_items(TrackKind::Audio, false));
         v
     }
+}
+
+/// The log transforms to choose from: the usual curve and gamut pairs in one
+/// list (as cameras record them), then every other pairing under "Other
+/// combinations". `pick` makes the handler choosing a transform.
+pub(crate) fn log_choices<F>(
+    own: Option<&crate::engine::color::ColorTransform>,
+    pick: &dyn Fn(crate::engine::color::ColorTransform) -> F,
+) -> Vec<M>
+where
+    F: Fn(&mut PlayerView, &mut Window, &mut Context<PlayerView>) + 'static,
+{
+    use crate::engine::color::{ColorTransform, Gamut, LogCurve};
+    let mut items: Vec<M> = LogCurve::PAIRS
+        .iter()
+        .map(|&(curve, gamut)| {
+            let t = ColorTransform::Log { curve, gamut };
+            let on = own == Some(&t);
+            M::action(t.label(), pick(t)).selected(on)
+        })
+        .collect();
+    let usual = |t: &ColorTransform| matches!(t, ColorTransform::Log { curve, gamut } if LogCurve::PAIRS.contains(&(*curve, *gamut)));
+    let other = own.is_some_and(|t| matches!(t, ColorTransform::Log { .. }) && !usual(t));
+    let curves = LogCurve::ALL
+        .into_iter()
+        .map(|curve| {
+            let chosen = matches!(own, Some(ColorTransform::Log { curve: c, .. }) if *c == curve);
+            let gamuts = Gamut::ALL
+                .into_iter()
+                .map(|gamut| {
+                    let t = ColorTransform::Log { curve, gamut };
+                    let on = own == Some(&t);
+                    M::action(gamut.label(), pick(t)).selected(on)
+                })
+                .collect();
+            M::submenu(curve.label(), gamuts).checked(chosen && other)
+        })
+        .collect();
+    items.push(M::submenu("Other combinations", curves).checked(other));
+    items
 }

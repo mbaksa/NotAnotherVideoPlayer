@@ -4679,6 +4679,96 @@ impl PlayerView {
         )
     }
 
+    /// Interpret Footage: the colour transform of the chosen files (not
+    /// sequences), set for each file as Video › Color Transform › This file
+    /// does.
+    fn interpret_footage_item(&self, ids: &[u64]) -> Option<M> {
+        use crate::engine::color::ColorTransform;
+        use crate::media_overrides::Level;
+        let files: Vec<std::path::PathBuf> = self
+            .playlist
+            .items
+            .iter()
+            .filter(|it| ids.contains(&it.id))
+            .filter_map(|it| match &it.source {
+                MediaSource::File(p) if !crate::sequence::is_sequence_path(p) => Some(p.clone()),
+                _ => None,
+            })
+            .collect();
+        if files.is_empty() {
+            return None;
+        }
+        let store = self.media_overrides.read();
+        let owns: Vec<Option<ColorTransform>> =
+            files.iter().map(|f| store.get(&Level::File(f.clone())).color).collect();
+        drop(store);
+        // What every chosen file has set (nothing marked when they differ).
+        let common = owns.iter().all(|o| *o == owns[0]).then(|| owns[0].clone());
+        let all = std::sync::Arc::new(files);
+        let set = |value: Option<ColorTransform>| {
+            let files = all.clone();
+            move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                let mut store = this.media_overrides.write();
+                for f in files.iter() {
+                    let level = Level::File(f.clone());
+                    let mut o = store.get(&level);
+                    o.color = value.clone();
+                    store.set(&level, o);
+                }
+                store.save();
+                drop(store);
+                this.media_settings_changed(cx);
+                this.sequence_colors_changed(cx);
+            }
+        };
+        let own = common.clone().flatten();
+        let mut sub = vec![
+            M::action("Inherit (folder, playlist or Preferences)", set(None)).selected(common == Some(None)),
+            M::action("Automatic (camera metadata)", set(Some(ColorTransform::Auto)))
+                .selected(own == Some(ColorTransform::Auto)),
+            M::action("Off (as recorded)", set(Some(ColorTransform::Off))).selected(own == Some(ColorTransform::Off)),
+            M::Separator,
+        ];
+        sub.extend(super::menus::log_choices(own.as_ref(), &|t| set(Some(t))));
+        sub.push(M::Separator);
+        if let Some(ColorTransform::Lut { path }) = &own {
+            sub.push(M::action(ColorTransform::Lut { path: path.clone() }.label(), |_, _, _| {}).selected(true));
+        }
+        let picked = all.clone();
+        sub.push(M::action("LUT File (.cube)…", move |_this, w, cx| {
+            let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Use LUT".into()),
+            });
+            let files = picked.clone();
+            cx.spawn_in(w, async move |this, cx| {
+                if let Ok(Ok(Some(p))) = rx.await
+                    && let Some(path) = p.into_iter().next()
+                {
+                    let _ = this.update(cx, |this, cx| {
+                        let mut store = this.media_overrides.write();
+                        for f in files.iter() {
+                            let level = Level::File(f.clone());
+                            let mut o = store.get(&level);
+                            o.color = Some(ColorTransform::Lut { path: path.clone() });
+                            store.set(&level, o);
+                        }
+                        store.save();
+                        drop(store);
+                        this.media_settings_changed(cx);
+                        this.sequence_colors_changed(cx);
+                    });
+                }
+            })
+            .detach();
+        }));
+        let label =
+            if all.len() > 1 { format!("Interpret Footage ({} files)", all.len()) } else { "Interpret Footage".into() };
+        Some(M::submenu(label, sub))
+    }
+
     fn playlist_item_menu(&self, i: usize, cx: &App) -> Vec<M> {
         let Some(item) = self.playlist.items.get(i) else {
             return Vec::new();
@@ -4771,6 +4861,7 @@ impl PlayerView {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(paths.join("\n")));
             }
         }));
+        v.extend(self.interpret_footage_item(&ids));
         let can_representative = self.playlist.items.iter().any(|it| {
             ids.contains(&it.id)
                 && matches!(it.source, MediaSource::File(_))

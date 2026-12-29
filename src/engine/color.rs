@@ -4,10 +4,14 @@
 //!
 //! The LUTs are computed here from the manufacturers' published formulas
 //! (nothing third-party is bundled): the log curve to scene light, the
-//! camera's gamut to Rec.709 primaries, then a filmic tone curve (highlights
-//! roll off instead of clipping, 18% grey lands near 44%) and the Rec.709
-//! display gamma 2.4. Any other .cube file (Resolve's, a manufacturer's,
-//! one's own) can be chosen instead.
+//! camera's gamut to Rec.709 primaries, ITU-R BT.2390's tone mapping on
+//! max(R, G, B) (highlights roll off, every channel scaled alike, so hues
+//! keep; below its knee nothing changes and 18% grey stays 18%), a soft
+//! compression of colours outside Rec.709 (after ACES' reference gamut
+//! compression), and the Rec.709 display gamma 2.4. This follows FilmCraft's
+//! `filmcraft-color` (MIT/Apache-2.0), as do the curves of Canon Log 2/3 (v1.2),
+//! ARRI LogC4 and Apple Log. Any other .cube file (Resolve's, a
+//! manufacturer's, one's own) can be chosen instead.
 //!
 //! What to apply: [`ColorTransform`], automatic from the camera's metadata
 //! (Sony's `CaptureGammaEquation`/`CaptureColorPrimaries`), set for a file,
@@ -27,7 +31,10 @@ pub enum LogCurve {
     FLog,
     FLog2,
     LogC3,
+    LogC4,
+    CanonLog2,
     CanonLog3,
+    AppleLog,
     NLog,
     DLog,
 }
@@ -42,8 +49,10 @@ pub enum Gamut {
     VGamut,
     Rec2020,
     AlexaWideGamut,
+    AlexaWideGamut4,
     CinemaGamut,
     DGamut,
+    FGamutC,
     Rec709,
 }
 
@@ -63,16 +72,39 @@ pub enum ColorTransform {
 }
 
 impl LogCurve {
-    pub const ALL: [LogCurve; 9] = [
+    pub const ALL: [LogCurve; 12] = [
         LogCurve::SLog3,
         LogCurve::SLog2,
         LogCurve::VLog,
         LogCurve::FLog,
         LogCurve::FLog2,
         LogCurve::LogC3,
+        LogCurve::LogC4,
+        LogCurve::CanonLog2,
         LogCurve::CanonLog3,
+        LogCurve::AppleLog,
         LogCurve::NLog,
         LogCurve::DLog,
+    ];
+
+    /// The usual pairs, for a flat list: each curve with its camera's gamut,
+    /// plus the other gamut a maker records the curve with.
+    pub const PAIRS: [(LogCurve, Gamut); 15] = [
+        (LogCurve::SLog3, Gamut::SGamut3Cine),
+        (LogCurve::SLog3, Gamut::SGamut3),
+        (LogCurve::SLog2, Gamut::SGamut3),
+        (LogCurve::VLog, Gamut::VGamut),
+        (LogCurve::CanonLog2, Gamut::CinemaGamut),
+        (LogCurve::CanonLog3, Gamut::CinemaGamut),
+        (LogCurve::LogC3, Gamut::AlexaWideGamut),
+        (LogCurve::LogC4, Gamut::AlexaWideGamut4),
+        (LogCurve::FLog, Gamut::Rec2020),
+        (LogCurve::FLog2, Gamut::Rec2020),
+        (LogCurve::FLog2, Gamut::FGamutC),
+        (LogCurve::NLog, Gamut::Rec2020),
+        (LogCurve::AppleLog, Gamut::Rec2020),
+        (LogCurve::DLog, Gamut::DGamut),
+        (LogCurve::DLog, Gamut::Rec709),
     ];
 
     pub fn label(self) -> &'static str {
@@ -83,7 +115,10 @@ impl LogCurve {
             LogCurve::FLog => "Fujifilm F-Log",
             LogCurve::FLog2 => "Fujifilm F-Log2",
             LogCurve::LogC3 => "ARRI LogC3 (EI 800)",
+            LogCurve::LogC4 => "ARRI LogC4",
+            LogCurve::CanonLog2 => "Canon Log 2",
             LogCurve::CanonLog3 => "Canon Log 3",
+            LogCurve::AppleLog => "Apple Log",
             LogCurve::NLog => "Nikon N-Log",
             LogCurve::DLog => "DJI D-Log",
         }
@@ -95,9 +130,10 @@ impl LogCurve {
             LogCurve::SLog3 => Gamut::SGamut3Cine,
             LogCurve::SLog2 => Gamut::SGamut3,
             LogCurve::VLog => Gamut::VGamut,
-            LogCurve::FLog | LogCurve::FLog2 | LogCurve::NLog => Gamut::Rec2020,
+            LogCurve::FLog | LogCurve::FLog2 | LogCurve::NLog | LogCurve::AppleLog => Gamut::Rec2020,
             LogCurve::LogC3 => Gamut::AlexaWideGamut,
-            LogCurve::CanonLog3 => Gamut::CinemaGamut,
+            LogCurve::LogC4 => Gamut::AlexaWideGamut4,
+            LogCurve::CanonLog2 | LogCurve::CanonLog3 => Gamut::CinemaGamut,
             LogCurve::DLog => Gamut::DGamut,
         }
     }
@@ -152,15 +188,50 @@ impl LogCurve {
                     (cv - 0.092_809) / 5.367_655
                 }
             }
-            LogCurve::CanonLog3 => {
-                let x = if ire < 0.040_761_62 {
-                    -(10f64.powf((0.076_232_09 - ire) / 0.428_899_12) - 1.0) / 14.983_25
-                } else if ire <= 0.105_357_102 {
-                    (ire - 0.073_059_361) / 2.306_981_5
+            LogCurve::LogC4 => {
+                // ARRI, "ARRI LogC4 Logarithmic Color Space — Specification" (2022).
+                let a = (2f64.powi(18) - 16.0) / 117.45;
+                let b = (1023.0 - 95.0) / 1023.0;
+                let c = 95.0 / 1023.0;
+                if cv >= 0.0 {
+                    (2f64.powf(14.0 * (cv - c) / b + 6.0) - 64.0) / a
                 } else {
-                    (10f64.powf((ire - 0.069_886_632) / 0.428_899_12) - 1.0) / 14.983_25
+                    let s = (7.0 * std::f64::consts::LN_2 * 2f64.powf(7.0 - 14.0 * c / b)) / (a * b);
+                    let t = (2f64.powf(14.0 * (-c / b) + 6.0) - 64.0) / a;
+                    cv * s + t
+                }
+            }
+            // Canon, "Canon Log Gamma Curves" white paper (2018, Canon Log 3
+            // v1.2): x is reflectance / 0.9.
+            LogCurve::CanonLog2 => {
+                let x = if ire < 0.092_864_125 {
+                    -(10f64.powf((0.092_864_125 - ire) / 0.241_360_77) - 1.0) / 87.099_375_46
+                } else {
+                    (10f64.powf((ire - 0.092_864_125) / 0.241_360_77) - 1.0) / 87.099_375_46
                 };
                 x * 0.9
+            }
+            LogCurve::CanonLog3 => {
+                let x = if ire < 0.097_465_473 {
+                    -(10f64.powf((0.127_839_01 - ire) / 0.367_268_45) - 1.0) / 14.983_25
+                } else if ire <= 0.152_778_91 {
+                    (ire - 0.125_122_19) / 1.975_479_8
+                } else {
+                    (10f64.powf((ire - 0.122_405_37) / 0.367_268_45) - 1.0) / 14.983_25
+                };
+                x * 0.9
+            }
+            LogCurve::AppleLog => {
+                // Apple, "Apple Log Profile" white paper (2023), on IRE.
+                let (r0, rt, c, beta, gamma, delta) =
+                    (-0.056_410_88, 0.01, 47.287_112_36, 0.009_640_52, 0.085_504_79, 0.693_369_45);
+                if ire >= c * (rt - r0) * (rt - r0) {
+                    2f64.powf((ire - delta) / gamma) - beta
+                } else if ire >= 0.0 {
+                    (ire / c).sqrt() + r0
+                } else {
+                    r0
+                }
             }
             LogCurve::NLog => {
                 let c = cv * 1023.0;
@@ -178,14 +249,16 @@ impl LogCurve {
 }
 
 impl Gamut {
-    pub const ALL: [Gamut; 8] = [
+    pub const ALL: [Gamut; 10] = [
         Gamut::SGamut3Cine,
         Gamut::SGamut3,
         Gamut::VGamut,
         Gamut::Rec2020,
         Gamut::AlexaWideGamut,
+        Gamut::AlexaWideGamut4,
         Gamut::CinemaGamut,
         Gamut::DGamut,
+        Gamut::FGamutC,
         Gamut::Rec709,
     ];
 
@@ -196,8 +269,10 @@ impl Gamut {
             Gamut::VGamut => "V-Gamut",
             Gamut::Rec2020 => "Rec.2020 (F-Gamut, N-Gamut)",
             Gamut::AlexaWideGamut => "ARRI Wide Gamut 3",
+            Gamut::AlexaWideGamut4 => "ARRI Wide Gamut 4",
             Gamut::CinemaGamut => "Canon Cinema Gamut",
             Gamut::DGamut => "DJI D-Gamut",
+            Gamut::FGamutC => "F-Gamut C",
             Gamut::Rec709 => "Rec.709",
         }
     }
@@ -210,8 +285,10 @@ impl Gamut {
             Gamut::VGamut => [[0.730, 0.280], [0.165, 0.840], [0.100, -0.030]],
             Gamut::Rec2020 => [[0.708, 0.292], [0.170, 0.797], [0.131, 0.046]],
             Gamut::AlexaWideGamut => [[0.6840, 0.3130], [0.2210, 0.8480], [0.0861, -0.1020]],
+            Gamut::AlexaWideGamut4 => [[0.7347, 0.2653], [0.1424, 0.8576], [0.0991, -0.0308]],
             Gamut::CinemaGamut => [[0.740, 0.270], [0.170, 1.140], [0.080, -0.100]],
             Gamut::DGamut => [[0.71, 0.31], [0.21, 0.88], [0.09, -0.08]],
+            Gamut::FGamutC => [[0.7347, 0.2653], [0.0263, 0.9737], [0.1173, -0.0224]],
             Gamut::Rec709 => [[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]],
         }
     }
@@ -239,16 +316,21 @@ pub fn from_camera(gamma: Option<&str>, gamut: Option<&str>) -> Option<(LogCurve
         g if g.starts_with("s-log3") => LogCurve::SLog3,
         g if g.starts_with("s-log2") => LogCurve::SLog2,
         g if g.starts_with("v-log") => LogCurve::VLog,
-        "f-log2" => LogCurve::FLog2,
+        g if g.starts_with("f-log2") => LogCurve::FLog2,
         g if g.starts_with("f-log") => LogCurve::FLog,
         g if g.starts_with("n-log") => LogCurve::NLog,
         g if g.contains("canon") && g.contains("log") && g.contains('3') => LogCurve::CanonLog3,
+        g if g.contains("canon") && g.contains("log") && g.contains('2') => LogCurve::CanonLog2,
+        g if g.starts_with("logc4") || g.starts_with("log-c4") => LogCurve::LogC4,
+        g if g.starts_with("logc3") || g.starts_with("log-c3") || g == "logc" => LogCurve::LogC3,
+        g if g.starts_with("apple") && g.contains("log") => LogCurve::AppleLog,
         _ => return None,
     };
     let gamut = match gamut.map(|g| g.trim().to_ascii_lowercase()).as_deref() {
         Some("s-gamut3-cine" | "s-gamut3.cine" | "sgamut3cine") => Gamut::SGamut3Cine,
         Some("s-gamut3" | "s-gamut" | "sgamut3") => Gamut::SGamut3,
         Some("v-gamut") => Gamut::VGamut,
+        Some("f-gamut-c" | "f-gamutc") => Gamut::FGamutC,
         Some("rec2020" | "bt2020" | "rec.2020" | "itur2020" | "f-gamut" | "n-gamut") => Gamut::Rec2020,
         Some("rec709" | "bt709" | "rec.709" | "itur709") => Gamut::Rec709,
         _ => curve.usual_gamut(),
@@ -318,7 +400,7 @@ pub fn format_stops(ev: f32) -> String {
 /// LUT points per side.
 const SIZE: usize = 33;
 /// Bumped when the LUTs' maths changes, so old files aren't used.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// NAVP's LUT for `curve` and `gamut` in `dir`, written if it isn't there.
 pub fn lut_file(curve: LogCurve, gamut: Gamut, full_range: bool, exposure: f32, dir: &Path) -> anyhow::Result<PathBuf> {
@@ -350,7 +432,7 @@ pub fn cube(curve: LogCurve, gamut: Gamut, full_range: bool, exposure: f32) -> S
     let gain = 2f64.powf(f64::from(stops(exposure)));
     let mut out = String::with_capacity(SIZE * SIZE * SIZE * 26 + 200);
     out.push_str(&format!(
-        "TITLE \"NAVP {} / {} to Rec.709\"\n# Generated by NAVP from the published curve and primaries; filmic highlights, gamma 2.4; exposure {} EV.\nLUT_3D_SIZE {SIZE}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n",
+        "TITLE \"NAVP {} / {} to Rec.709\"\n# Generated by NAVP from the published curve and primaries; BT.2390 tone mapping on max(R,G,B), gamut compression, gamma 2.4; exposure {} EV.\nLUT_3D_SIZE {SIZE}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n",
         curve.label(),
         gamut.label(),
         format_stops(exposure)
@@ -358,11 +440,12 @@ pub fn cube(curve: LogCurve, gamut: Gamut, full_range: bool, exposure: f32) -> S
     let step = 1.0 / (SIZE - 1) as f64;
     let lin = |v: f64| gain * curve.to_linear(if full_range { v } else { (v * 876.0 + 64.0) / 1023.0 });
     let table: Vec<f64> = (0..SIZE).map(|i| lin(i as f64 * step)).collect();
+    let tone = ToneMap::new(lin(1.0));
+    let compress = gamut != Gamut::Rec709;
     for b in 0..SIZE {
         for g in 0..SIZE {
             for r in 0..SIZE {
-                let rgb = [table[r], table[g], table[b]];
-                let o = mul(&m, rgb).map(display);
+                let o = display(mul(&m, [table[r], table[g], table[b]]), &tone, compress);
                 out.push_str(&format!("{:.6} {:.6} {:.6}\n", o[0], o[1], o[2]));
             }
         }
@@ -370,12 +453,102 @@ pub fn cube(curve: LogCurve, gamut: Gamut, full_range: bool, exposure: f32) -> S
     out
 }
 
-/// Scene light to a Rec.709 display code value: a filmic curve (Narkowicz's
-/// fit of the ACES one, so highlights roll off), then gamma 2.4.
-fn display(x: f64) -> f64 {
-    let x = x.max(0.0) * 0.6;
-    let y = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
-    y.clamp(0.0, 1.0).powf(1.0 / 2.4)
+/// Scene light in Rec.709 primaries (1.0 = reference white) to Rec.709
+/// display code values: tone mapping, gamut compression, gamma 2.4.
+fn display(c: [f64; 3], tone: &ToneMap, compress: bool) -> [f64; 3] {
+    let c = tone.apply(c);
+    let c = if compress { gamut_compress(c) } else { c };
+    c.map(|v| v.clamp(0.0, 1.0).powf(1.0 / 2.4))
+}
+
+/// Reference white in cd/m² (ITU-R BT.2408): scene light 1.0.
+const WHITE_NITS: f64 = 203.0;
+/// The most a log curve's peak is taken to be, so BT.2390's knee starts
+/// above mid grey.
+const LOG_PEAK_NITS: f64 = 4000.0;
+
+/// SMPTE ST 2084: cd/m² / 10 000 to the PQ signal, and back.
+fn pq_encode(y: f64) -> f64 {
+    let (m1, m2) = (2610.0 / 16384.0, 2523.0 / 4096.0 * 128.0);
+    let (c1, c2, c3) = (3424.0 / 4096.0, 2413.0 / 4096.0 * 32.0, 2392.0 / 4096.0 * 32.0);
+    let p = y.clamp(0.0, 1.0).powf(m1);
+    ((c1 + c2 * p) / (1.0 + c3 * p)).powf(m2)
+}
+
+fn pq_decode(e: f64) -> f64 {
+    let (m1, m2) = (2610.0 / 16384.0, 2523.0 / 4096.0 * 128.0);
+    let (c1, c2, c3) = (3424.0 / 4096.0, 2413.0 / 4096.0 * 32.0, 2392.0 / 4096.0 * 32.0);
+    let p = e.clamp(0.0, 1.0).powf(1.0 / m2);
+    ((p - c1).max(0.0) / (c2 - c3 * p)).powf(1.0 / m1)
+}
+
+/// ITU-R BT.2390's EETF: `nits` from a display peaking at `src` to one
+/// peaking at `dst`, a Hermite knee in the PQ domain.
+fn bt2390(nits: f64, src: f64, dst: f64) -> f64 {
+    if dst >= src || nits <= 0.0 {
+        return nits.max(0.0).min(src.max(dst));
+    }
+    let pq = |n: f64| pq_encode(n / 10_000.0);
+    let smax = pq(src);
+    let e1 = (pq(nits) / smax).min(1.0);
+    let max_lum = pq(dst) / smax;
+    let ks = 1.5 * max_lum - 0.5;
+    let e2 = if e1 < ks {
+        e1
+    } else {
+        let t = (e1 - ks) / (1.0 - ks);
+        let (t2, t3) = (t * t, t * t * t);
+        (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * (1.0 - ks) + (-2.0 * t3 + 3.0 * t2) * max_lum
+    };
+    pq_decode(e2 * smax) * 10_000.0
+}
+
+/// BT.2390 on max(R, G, B), applied to all three alike (hue and saturation
+/// keep): scene light up to the curve's peak onto reference white.
+struct ToneMap {
+    src_nits: f64,
+}
+
+impl ToneMap {
+    /// `peak`: the scene light of the highest code value.
+    fn new(peak: f64) -> Self {
+        ToneMap { src_nits: (peak * WHITE_NITS).clamp(WHITE_NITS, LOG_PEAK_NITS) }
+    }
+
+    fn apply(&self, c: [f64; 3]) -> [f64; 3] {
+        let m = c[0].max(c[1]).max(c[2]);
+        if m <= 0.0 {
+            return c;
+        }
+        let nits = m * WHITE_NITS;
+        let k = if nits >= self.src_nits { 1.0 / m } else { bt2390(nits, self.src_nits, WHITE_NITS) / nits };
+        c.map(|v| v * k)
+    }
+}
+
+/// Colours outside the target gamut (a negative channel after the matrix)
+/// drawn softly towards grey, after ACES' reference gamut compression: each
+/// channel's distance from the largest, (max − c) / max, is kept below 0.8
+/// and compressed from 0.8–1.25 into 0.8–1.0 with a power-1.2 curve.
+fn gamut_compress(c: [f64; 3]) -> [f64; 3] {
+    const TH: f64 = 0.8;
+    const LIM: f64 = 1.25;
+    const P: f64 = 1.2;
+    let ach = c[0].max(c[1]).max(c[2]);
+    if ach <= 1e-9 {
+        return c.map(|v| v.max(0.0));
+    }
+    // Scaled so that LIM lands on exactly 1.0.
+    let s = (LIM - TH) / (((LIM - TH) / (1.0 - TH)).powf(P) - 1.0).powf(1.0 / P);
+    c.map(|v| {
+        let d = (ach - v) / ach;
+        if d < TH {
+            return v;
+        }
+        let x = (d - TH) / s;
+        let dc = TH + s * x / (1.0 + x.powf(P)).powf(1.0 / P);
+        ach - dc * ach
+    })
 }
 
 type M3 = [[f64; 3]; 3];
@@ -437,6 +610,11 @@ mod tests {
             (LogCurve::FLog2, 400.0),
             (LogCurve::LogC3, 400.0),
             (LogCurve::SLog2, 347.0),
+            (LogCurve::LogC4, 0.2784 * 1023.0),
+            // Canon and Apple give grey as video-range IRE.
+            (LogCurve::CanonLog2, 0.398 * 876.0 + 64.0),
+            (LogCurve::CanonLog3, 0.343 * 876.0 + 64.0),
+            (LogCurve::AppleLog, 0.488 * 876.0 + 64.0),
         ] {
             let lin = curve.to_linear(cv / 1023.0);
             assert!((lin - 0.18).abs() < 0.01, "{curve:?}: {lin}");
@@ -462,10 +640,14 @@ mod tests {
         assert_eq!(from_camera(Some("s-log3"), Some("s-gamut3")), Some((LogCurve::SLog3, Gamut::SGamut3)));
         assert_eq!(from_camera(Some("rec709"), None), None);
         assert_eq!(from_camera(None, Some("s-gamut3")), None);
-        // Grey on the display: around 40–48%.
-        let v = display(0.18);
-        assert!((0.40..0.48).contains(&v), "{v}");
-        assert!(display(40.0) <= 1.0 && display(-1.0) == 0.0);
+        // Below the knee grey stays 18%: 0.18^(1/2.4) on the display.
+        let tone = ToneMap::new(LogCurve::SLog3.to_linear(1.0));
+        let v = display([0.18; 3], &tone, true);
+        assert!(v.iter().all(|v| (v - 0.18f64.powf(1.0 / 2.4)).abs() < 0.005), "{v:?}");
+        assert!(display([40.0; 3], &tone, true)[0] <= 1.0 && display([-1.0; 3], &tone, true)[0] == 0.0);
+        // A bright orange keeps its hue: the ratio of its channels.
+        let o = tone.apply([8.0, 4.0, 0.5]);
+        assert!(o[0] < 1.0 && (o[1] / o[0] - 0.5).abs() < 1e-9 && (o[2] / o[0] - 0.0625).abs() < 1e-9, "{o:?}");
         let text = cube(LogCurve::SLog3, Gamut::SGamut3Cine, false, 0.0);
         assert_eq!(text.lines().filter(|l| l.starts_with(|c: char| c.is_ascii_digit())).count(), SIZE * SIZE * SIZE);
     }

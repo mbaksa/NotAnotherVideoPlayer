@@ -5954,12 +5954,12 @@ impl PlayerView {
                     .child(self.row("Deinterlacing", Some("Automatic only processes interlaced material (DVDs, TV)"), self.choice("deint", vec![("Automatic".into(), Deinterlace::Auto), ("Always".into(), Deinterlace::On), ("Off".into(), Deinterlace::Off)], s.deinterlace, |t, v, _| t.settings.deinterlace = v, cx)))
                     .child(self.row(
                         "Log footage",
-                        Some("Shows log recordings (S-Log3, V-Log, F-Log…) in normal colours. Automatic reads the camera's metadata (Sony). Files, folders, cameras, sequences and playlists can have their own: Video › Color Transform"),
+                        Some("Shows log recordings (S-Log3, V-Log, F-Log…) in normal colours. Automatic reads the camera's metadata (Sony). Files, folders, cameras, sequences and playlists can have their own: Video › Color Transform, or Interpret Footage in a playlist item's menu"),
                         {
-                            let mut options = crate::engine::color::LogCurve::ALL
+                            let mut options = crate::engine::color::LogCurve::PAIRS
                                 .into_iter()
-                                .map(|curve| {
-                                    let t = crate::engine::color::ColorTransform::Log { curve, gamut: curve.usual_gamut() };
+                                .map(|(curve, gamut)| {
+                                    let t = crate::engine::color::ColorTransform::Log { curve, gamut };
                                     (t.label(), t)
                                 })
                                 .collect::<Vec<_>>();
