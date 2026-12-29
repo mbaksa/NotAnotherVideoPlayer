@@ -89,6 +89,12 @@ impl PlayerView {
                 }
             }
         }
+        // One group (a folder's videos, most often) is no grouping: no header.
+        if groups.len() <= 1 {
+            let shown: Vec<usize> = groups.into_iter().flat_map(|(_, items)| items).collect();
+            let rows = (0..shown.len()).map(PlRow::Item).collect();
+            return (shown, rows);
+        }
         groups.sort_by(|a, b| a.0.order.cmp(&b.0.order).then_with(|| a.0.label.cmp(&b.0.label)));
         let mut shown = Vec::new();
         let mut rows = Vec::new();

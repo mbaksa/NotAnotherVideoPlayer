@@ -745,10 +745,14 @@ fn drift_shows(clip: &Clip, fps: f64) -> bool {
     clip.drift.is_some_and(|(_, error)| error.abs() >= 0.5 / fps.max(1.0))
 }
 
-/// What the hover card says about a clip: its file, how it was placed, its
-/// clock's drift. `true`: worth a warning color.
-fn clip_lines(clip: &Clip, fps: f64) -> Vec<(String, bool)> {
+/// What the hover card says about a clip: its file, how it was placed (when
+/// not every clip was placed so: `one_way`), its clock's drift. `true`:
+/// worth a warning color.
+fn clip_lines(clip: &Clip, fps: f64, one_way: bool) -> Vec<(String, bool)> {
     let mut lines = vec![(clip.name.clone(), false)];
+    if one_way && clip.timing.as_deref() != Some("audio") {
+        return lines;
+    }
     let placed = match clip.timing.as_deref() {
         Some("audio") => match clip.confidence {
             Some(c) => format!("Placed by its sound · match {:.0}%", c * 100.0),
@@ -3387,7 +3391,11 @@ impl PlayerView {
         let clip_info = hover_thumb.filter(|(_, _, on_row)| *on_row).and_then(|(at, row, _)| {
             let track = SequencePlayback::camera_track(seq.cameras.get(row)?)?;
             let clip = seq.model.tracks[track].clips.iter().find(|c| c.start <= at && at < c.end())?;
-            Some(clip_lines(clip, seq.model.fps))
+            // Every clip placed the same way (a multicam by time of day): no
+            // need to say so on each.
+            let timings = || seq.model.tracks.iter().flat_map(|t| &t.clips).map(|c| c.timing.as_deref());
+            let one_way = timings().all(|timing| timing == clip.timing.as_deref());
+            Some(clip_lines(clip, seq.model.fps, one_way))
         });
         // A sound-only row under the pointer: its sound there, not a picture.
         let hover_sound = hover_thumb
@@ -3418,9 +3426,10 @@ impl PlayerView {
             Some((waves.get(&clip.path)?.clone(), clip.file_time(at)))
         });
         let model = seq.model.clone();
-        // The time under the pointer goes above the timeline, in the card with
-        // the picture when there is one: on the ruler it hid the ruler's own
-        // times, and it wasn't clear which numbers to read.
+        // The time under the pointer goes above the timeline, at the bottom of
+        // the card with the picture when there is one (so it stays in about
+        // the same place): on the ruler it hid the ruler's own times, and it
+        // wasn't clear which numbers to read.
         let hover_time = seq.hover_x.filter(|_| lanes_w > 0.).map(|x| {
             let at = a + (x / lanes_w).clamp(0., 1.) as f64 * (b - a);
             let text = model.clock_label(at);
@@ -3448,15 +3457,6 @@ impl PlayerView {
                             .border_color(t.border)
                             .flex()
                             .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_center()
-                                    .pb(px(2.))
-                                    .text_size(px(11.))
-                                    .text_color(t.text)
-                                    .child(text.clone()),
-                            )
                             .children(hover_thumb.as_ref().map(|(preview, exact)| {
                                 let h = w * preview.height as f32 / preview.width.max(1) as f32;
                                 div()
@@ -3498,7 +3498,18 @@ impl PlayerView {
                                     })
                                     .truncate()
                                     .child(line.clone())
-                            })),
+                            }))
+                            // Last, at the card's bottom edge: where the time
+                            // stands alone when there is no card.
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_center()
+                                    .pt(px(2.))
+                                    .text_size(px(11.))
+                                    .text_color(t.text)
+                                    .child(text.clone()),
+                            ),
                     )
                 })
                 .when(!card, |d| {
