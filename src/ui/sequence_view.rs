@@ -1236,7 +1236,13 @@ impl PlayerView {
                 let shape = seq.thumbs.shapes.get(&clip.path).copied().unwrap_or(16. / 9.);
                 // Whole pixels wide, so pictures along a clip don't shimmer.
                 let w = ((inner * shape * scale).round() / scale).max(1.);
-                let time_at = |x: f32| clip.file_time((a + (x / width) as f64 * span).clamp(clip.start, clip.end()));
+                // Measured from the clip's start, which moves by whole pixels
+                // with the rest: the same place in the clip is the same
+                // moment however it scrolls (from the view's start, pixel
+                // rounding moved it across a picture's border and back).
+                let time_at = |x: f32| {
+                    clip.file_time((clip.start + ((x - x0) / width) as f64 * span).clamp(clip.start, clip.end()))
+                };
                 // The places: (left edge, the moment wanted).
                 let mut places: Vec<(f32, f64)> = Vec::new();
                 let narrow = x1 - x0 < w;
@@ -4782,7 +4788,9 @@ fn paint_lanes(
                 let grey: Hsla = rgb(0x707070).into();
                 row_rect(x, y + 3., w, lane - 6., grey.opacity(0.3));
                 match look.waves.get(&clip.path) {
-                    Some(wave) => paint_wave(&mut row_rect, clip, wave, (x, w), (y + 3., lane - 6.), width, dim(grey)),
+                    Some(wave) => {
+                        paint_wave(&mut row_rect, clip, wave, (x, w), (y + 3., lane - 6.), (width, scale), dim(grey))
+                    }
                     None => row_rect(x, y + 3., w * done, lane - 6., dim(grey)),
                 }
                 if w > 6. {
@@ -4795,7 +4803,7 @@ fn paint_lanes(
             row_rect(x, y + 3., w, lane - 6., color);
             if let Some(wave) = look.waves.get(&clip.path) {
                 let ink: Hsla = rgb(0x101010).into();
-                paint_wave(&mut row_rect, clip, wave, (x, w), (y + 3., lane - 6.), width, ink.opacity(0.4));
+                paint_wave(&mut row_rect, clip, wave, (x, w), (y + 3., lane - 6.), (width, scale), ink.opacity(0.4));
             }
             // Its clock drifts enough to move its ends half a frame or more:
             // an orange notch at each end.
@@ -5324,7 +5332,7 @@ fn paint_wave(
     (peaks, duration): &Wave,
     (x, w): (f32, f32),
     (y, h): (f32, f32),
-    width: f32,
+    (width, scale): (f32, f32),
     color: Hsla,
 ) {
     let bins = peaks.len();
@@ -5332,11 +5340,17 @@ fn paint_wave(
         return;
     }
     let bin_of = |seconds: f64| ((seconds / duration) * bins as f64).clamp(0., bins as f64) as usize;
-    let per_px = clip.duration / w as f64;
-    let (from, to) = (x.max(0.).floor() as i32, (x + w).min(width).ceil() as i32);
-    for col in from..to {
-        let into = (col as f32 - x).max(0.) as f64 * per_px;
-        let (b0, b1) = (bin_of(clip.source_start + into), bin_of(clip.source_start + into + per_px));
+    // Columns a device pixel wide counted from the clip's start (which is
+    // on the pixel grid): each shows the same stretch of sound however the
+    // timeline scrolls (columns on the screen's grid shimmered).
+    let step = 1. / scale.max(1.);
+    let per_col = clip.duration / w as f64 * step as f64;
+    let first = ((0. - x) / step).floor().max(0.) as i32;
+    let last = (((x + w).min(width) - x) / step).ceil() as i32;
+    for i in first..last {
+        let col = x + i as f32 * step;
+        let into = i as f64 * per_col;
+        let (b0, b1) = (bin_of(clip.source_start + into), bin_of(clip.source_start + into + per_col));
         let peak = peaks[b0.min(bins - 1)..b1.max(b0 + 1).min(bins)]
             .iter()
             .map(|[lo, hi]| (*lo as i32).abs().max((*hi as i32).abs()))
@@ -5345,7 +5359,7 @@ fn paint_wave(
             / 32768.;
         let bar = (h - 4.) * peak.min(1.);
         if bar >= 0.5 {
-            rect(col as f32, y + (h - bar) / 2., 1., bar, color);
+            rect(col, y + (h - bar) / 2., step, bar, color);
         }
     }
 }
