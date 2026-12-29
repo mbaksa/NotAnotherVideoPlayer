@@ -130,6 +130,15 @@ def lut_folder():
     return ""
 
 
+def same_file(a, b):
+    """Whether two files hold the same bytes (a LUT of the same name may
+    have been made by an older NAVP)."""
+    if os.path.getsize(a) != os.path.getsize(b):
+        return False
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        return fa.read() == fb.read()
+
+
 def install_luts(paths):
     """Copies NAVP's LUTs into Resolve's LUT folder, subfolder "Not Another
     Video Player" (named like NAVP's Scripts menu folder), so Resolve finds
@@ -145,7 +154,7 @@ def install_luts(paths):
         target = os.path.join(folder, "Not Another Video Player", os.path.basename(path))
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)
-            if not os.path.isfile(target) or os.path.getsize(target) != os.path.getsize(path):
+            if not os.path.isfile(target) or not same_file(target, path):
                 shutil.copyfile(path, target)
             found[path] = target
         except OSError as error:

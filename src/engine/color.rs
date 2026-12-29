@@ -403,7 +403,7 @@ pub fn format_stops(ev: f32) -> String {
 /// LUT points per side.
 const SIZE: usize = 33;
 /// Bumped when the LUTs' maths changes, so old files aren't used.
-const VERSION: u32 = 2;
+const VERSION: u32 = 1;
 
 /// NAVP's LUT for `curve` and `gamut` in `dir`, written if it isn't there.
 pub fn lut_file(curve: LogCurve, gamut: Gamut, full_range: bool, exposure: f32, dir: &Path) -> anyhow::Result<PathBuf> {
