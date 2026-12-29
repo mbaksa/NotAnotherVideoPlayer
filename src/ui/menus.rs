@@ -349,6 +349,17 @@ impl PlayerView {
         M::submenu("Sort items", items)
     }
 
+    fn playlist_group_menu(&self) -> M {
+        let items = crate::settings::PlaylistGroup::ALL
+            .into_iter()
+            .map(|group| {
+                M::action(group.label(), move |this, _, cx| this.set_playlist_group(group, cx))
+                    .selected(self.settings.playlist_group == group)
+            })
+            .collect();
+        M::submenu("Group items", items)
+    }
+
     fn collection_order_menu(&self) -> M {
         let mut items: Vec<_> = CollectionPlaylistSort::ALL
             .into_iter()
@@ -384,6 +395,7 @@ impl PlayerView {
         let mut items = self.playlist_commands_menu(cx, true);
         items.push(M::Separator);
         items.push(self.playlist_order_menu());
+        items.push(self.playlist_group_menu());
         items.push(
             M::action("Lock item order", |this, _, cx| this.toggle_playlist_order_lock(cx))
                 .checked(self.settings.playlist_order_locked),

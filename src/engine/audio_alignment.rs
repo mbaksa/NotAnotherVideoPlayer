@@ -913,6 +913,19 @@ fn place(sources: &mut [Source], anchor: usize, index: usize, found: &Pairing) {
     };
 }
 
+/// The track synchronizing `path` would put it on (its key and label), from
+/// what NAVP knows of the file (the playlist's grouping by sync tracks).
+pub(crate) fn sync_track(path: &Path, media: &MediaInfo) -> (String, String) {
+    let video = media.tracks_of(TrackKind::Video).any(|track| !track.is_cover_art);
+    camera_group(path, media, video)
+}
+
+/// When the file was recorded (camera metadata or the container's creation
+/// time), as seconds since 1970 (UTC).
+pub(crate) fn recorded_at(media: &MediaInfo) -> Option<i64> {
+    recording_time(media).map(|t| t / waveform::SYNC_RATE as i64)
+}
+
 /// The camera's track: its key and label. A camera's recordings in another
 /// gamma or gamut (S-Log3 and S-Cinetone, say) go on a track of their own,
 /// as each needs its own color transform.
@@ -949,7 +962,10 @@ fn picture_look(media: &MediaInfo) -> Option<String> {
         Some(words.join("-").replace(".cine", ".Cine"))
     };
     let gamma = name(&camera.capture_gamma)?;
-    Some(name(&camera.capture_gamut).map_or_else(|| gamma.clone(), |gamut| format!("{gamma} / {gamut}")))
+    Some(match name(&camera.capture_gamut) {
+        Some(gamut) if gamut != gamma => format!("{gamma} / {gamut}"),
+        _ => gamma,
+    })
 }
 
 fn camera_only(path: &Path, parent: &Path, media: &MediaInfo) -> (String, String) {

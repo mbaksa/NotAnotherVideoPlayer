@@ -817,6 +817,8 @@ pub struct PlayerView {
     pub(super) last_subclip: Option<PathBuf>,
     /// What the name dialog (`Dialog::NewName`) is for.
     pub(super) pending_new: Option<super::naming::NewThing>,
+    /// Items' playlist groups, remembered (`playlist_groups.rs`).
+    pub(super) playlist_group_memo: super::playlist_groups::GroupMemo,
     /// The program is choosing the camera (no message, recording untouched).
     pub(super) program_switching: bool,
     /// The Resolve node setting last applied (`apply_settings`).
@@ -1443,6 +1445,7 @@ impl PlayerView {
             in_out: (None, None),
             last_subclip: None,
             pending_new: None,
+            playlist_group_memo: Default::default(),
             program_switching: false,
             resolve_last_node_written: true,
             media_overrides: {
@@ -3296,8 +3299,14 @@ impl PlayerView {
         .detach();
     }
 
-    /// The display indices are also used by keyboard navigation and selection.
+    /// The display indices are also used by keyboard navigation and selection
+    /// (grouped, without folded groups' items: `playlist_groups.rs`).
     pub(super) fn visible_playlist_indices(&self, cx: &App) -> Vec<usize> {
+        self.playlist_grouped(self.ungrouped_playlist_indices(cx)).0
+    }
+
+    /// The items shown, filtered and sorted, before grouping.
+    pub(super) fn ungrouped_playlist_indices(&self, cx: &App) -> Vec<usize> {
         let query = if self.playlist_filter_open {
             self.inputs.get("playlist_filter").map(|input| input.read(cx).text()).unwrap_or_default()
         } else {
@@ -3320,6 +3329,7 @@ impl PlayerView {
         self.playlist_library.writable
             && !self.settings.playlist_order_locked
             && self.settings.playlist_item_sort == crate::settings::PlaylistItemSort::Manual
+            && self.settings.playlist_group == crate::settings::PlaylistGroup::None
             && !(self.playlist_filter_open
                 && self.inputs.get("playlist_filter").is_some_and(|input| !input.read(cx).text().trim().is_empty()))
     }
@@ -3334,7 +3344,8 @@ impl PlayerView {
         self.playlist_scrub_bounds.borrow_mut().clear();
         let visible = self.visible_playlist_indices(cx);
         let lead = self.playlist_selection.lead();
-        if let Some(row) = visible.iter().position(|&i| Some(self.playlist.items[i].id) == lead) {
+        if let Some(place) = visible.iter().position(|&i| Some(self.playlist.items[i].id) == lead) {
+            let row = self.playlist_list_row(place, cx);
             self.pl_scroll.scroll_to_item(row, gpui::ScrollStrategy::Top);
         } else {
             self.pl_scroll.0.borrow().base_handle.set_offset(gpui::point(px(0.), px(0.)));
@@ -3553,8 +3564,9 @@ impl PlayerView {
             target
         };
         self.playlist_selection.click_visible(&self.playlist.items, &visible, visible[target], false, extend);
+        let row = self.playlist_list_row(target, cx);
         self.pl_scroll
-            .scroll_to_item(target, if delta < 0 { gpui::ScrollStrategy::Top } else { gpui::ScrollStrategy::Bottom });
+            .scroll_to_item(row, if delta < 0 { gpui::ScrollStrategy::Top } else { gpui::ScrollStrategy::Bottom });
         self.playlist_previews.hover = None;
         self.refresh_playlist_hover(cx);
     }
@@ -3575,7 +3587,8 @@ impl PlayerView {
         let visible = self.visible_playlist_indices(cx);
         if let Some(&i) = visible.get(first.min(visible.len().saturating_sub(1))) {
             self.playlist_selection.single(self.playlist.items[i].id);
-            self.pl_scroll.scroll_to_item(first.min(visible.len() - 1), gpui::ScrollStrategy::Bottom);
+            let row = self.playlist_list_row(first.min(visible.len() - 1), cx);
+            self.pl_scroll.scroll_to_item(row, gpui::ScrollStrategy::Bottom);
         }
     }
 

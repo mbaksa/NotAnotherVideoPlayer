@@ -2630,8 +2630,16 @@ impl PlayerView {
         } else {
             None
         };
-        let filtered = self.visible_playlist_indices(cx);
+        let (filtered, rows) = self.playlist_grouped(self.ungrouped_playlist_indices(cx));
         let count = filtered.len();
+        let row_count = rows.len();
+        let rows = Rc::new(rows);
+        let header_rows = rows.clone();
+        // The item at a list row (headers have none).
+        let item_at = move |row: usize| match rows.get(row) {
+            Some(super::playlist_groups::PlRow::Item(place)) => Some(*place),
+            _ => None,
+        };
         let total: f64 = self.playlist.items.iter().filter_map(|i| i.duration).sum();
         let selected_count = self.playlist_selection.ids(&self.playlist.items).len();
         let collection_bounds = Rc::new(Cell::new(Bounds::default()));
@@ -2833,7 +2841,7 @@ impl PlayerView {
         let can_reorder = self.playlist_can_reorder(cx);
         let list = gpui::uniform_list(
             "playlist-items",
-            count,
+            row_count,
             cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
                 this.playlist_row_bounds.borrow_mut().clear();
                 this.playlist_scrub_bounds.borrow_mut().clear();
@@ -2841,8 +2849,8 @@ impl PlayerView {
                 let mut badge_entries: Vec<_> = range
                     .clone()
                     .filter_map(|i| {
-                        filtered
-                            .get(i)
+                        item_at(i)
+                            .and_then(|place| filtered.get(place))
                             .and_then(|&j| this.playlist.items.get(j))
                             .and_then(|it| super::cache_badges::Entry::new(it, &this.settings))
                     })
@@ -2880,14 +2888,14 @@ impl PlayerView {
                 if super::playlist_thumbnails::PlaylistPreviews::mode(&this.settings).inline() {
                     use super::playlist_thumbnails::{PREFETCH_ROWS, RepresentativeRow};
                     let row = |i| {
-                        filtered
-                            .get(i)
+                        item_at(i)
+                            .and_then(|place| filtered.get(place))
                             .and_then(|&j| this.playlist.items.get(j))
                             .and_then(|it| RepresentativeRow::new(it, &this.settings))
                     };
                     let visible = range.clone().filter_map(&row).collect();
                     let before = range.start.saturating_sub(PREFETCH_ROWS)..range.start;
-                    let after = range.end..range.end.saturating_add(PREFETCH_ROWS).min(filtered.len());
+                    let after = range.end..range.end.saturating_add(PREFETCH_ROWS).min(row_count);
                     let prefetch = after.chain(before.rev()).filter_map(&row).collect();
                     let playlist = this.playlist_library.active_playlist_id();
                     let all = this.playlist_previews.needs_pack_rows(playlist).then(|| {
@@ -2899,7 +2907,16 @@ impl PlayerView {
                     }
                 }
                 range
-                    .map(|display_index| {
+                    .map(|list_row| {
+                        let display_index = match item_at(list_row) {
+                            Some(place) => place,
+                            None => match header_rows.get(list_row) {
+                                Some(super::playlist_groups::PlRow::Header(header)) => {
+                                    return this.playlist_group_header(header, cx);
+                                }
+                                _ => return div().into_any_element(),
+                            },
+                        };
                         let i = filtered[display_index];
                         let it = &this.playlist.items[i];
                         let is_cur = current == Some(i);
@@ -3484,6 +3501,7 @@ impl PlayerView {
                                     cx.stop_propagation();
                                 }),
                             )
+                            .into_any_element()
                     })
                     .collect::<Vec<_>>()
             }),

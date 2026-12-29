@@ -656,6 +656,33 @@ impl PlaylistItemSort {
     }
 }
 
+/// How the playlist groups its items (`ui/playlist_groups.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PlaylistGroup {
+    #[default]
+    None,
+    /// What synchronizing them would put on one track: a camera (and its
+    /// gamma and gamut), or a sound recorder's folder.
+    SyncTracks,
+    Folder,
+    RecordingDate,
+    MediaType,
+}
+
+impl PlaylistGroup {
+    pub const ALL: [Self; 5] = [Self::None, Self::SyncTracks, Self::Folder, Self::RecordingDate, Self::MediaType];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "No groups",
+            Self::SyncTracks => "Sync tracks (camera)",
+            Self::Folder => "Folder",
+            Self::RecordingDate => "Recording date",
+            Self::MediaType => "Media type",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaylistThumbnails {
     None,
@@ -1082,6 +1109,9 @@ pub struct Settings {
     pub playlist_order_locked: bool,
     pub playlist_item_sort: PlaylistItemSort,
     pub playlist_sort_descending: bool,
+    pub playlist_group: PlaylistGroup,
+    /// Folded groups, as `ui/playlist_groups.rs` keys them.
+    pub playlist_groups_folded: Vec<String>,
     pub playlist_thumbnails: PlaylistThumbnails,
     pub playlist_scrub_bitrate: bool,
     pub playlist_compact_prefer_title: bool,
@@ -1313,6 +1343,8 @@ impl Default for Settings {
             playlist_order_locked: false,
             playlist_item_sort: PlaylistItemSort::Manual,
             playlist_sort_descending: false,
+            playlist_group: PlaylistGroup::None,
+            playlist_groups_folded: Vec::new(),
             playlist_thumbnails: PlaylistThumbnails::InlineSide,
             playlist_scrub_bitrate: false,
             playlist_compact_prefer_title: true,

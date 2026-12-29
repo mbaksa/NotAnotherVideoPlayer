@@ -255,6 +255,12 @@ pub(crate) fn cached_color(path: &Path) -> Option<(Option<CameraMetadata>, bool)
     Some((metadata.info.camera, full_range))
 }
 
+/// What the probe cache knows of a file (`None` when it isn't in it), without
+/// opening the file.
+pub(crate) fn cached_info(path: &Path) -> Option<MediaInfo> {
+    Some(cache::snapshot(path, &cache::directory())?.info)
+}
+
 /// Only the cached duration, without stream selection, source stat or FFmpeg.
 /// Metadata uses zero as the unknown-duration sentinel; a runtime caller can
 /// separately supply an explicitly known zero to a playlist summary.

@@ -33,6 +33,7 @@ mod naming;
 pub mod picture;
 pub mod player;
 mod playlist_bitrate;
+mod playlist_groups;
 mod playlist_settings;
 mod playlist_thumbnails;
 mod playlist_window;
