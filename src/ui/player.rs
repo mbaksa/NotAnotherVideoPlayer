@@ -2961,6 +2961,8 @@ impl PlayerView {
         let cache = self.settings.thumbnail_cache_dir();
         let mut options = self.settings.sync_export_options();
         options.tracks = self.chosen_sync_tracks(&ids);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        options.stop = Some(stop.clone());
         self.sequence_export_running = true;
         // In the control bar's ring from the click on, saying what it does.
         let count = paths.len();
@@ -3001,6 +3003,8 @@ impl PlayerView {
                             read: 0,
                             placing: None,
                             resync: false,
+                            stop: stop.clone(),
+                            target: None,
                         });
                     });
                 }
@@ -3040,7 +3044,10 @@ impl PlayerView {
                 // Put in the playlist and opened while it was made.
                 let live = view.live_sync.take().is_some_and(|live| live.opened);
                 use super::background_tasks::TaskState;
+                let stopped =
+                    result.as_ref().is_err_and(|err| err.is::<engine::audio_alignment::SyncCancelled>());
                 match &result {
+                    _ if stopped => view.background_tasks.transition(task, TaskState::Cancelled, None),
                     Err(err) => view.background_tasks.transition(task, TaskState::Failed, Some(format!("{err:#}"))),
                     _ => view.background_tasks.transition(task, TaskState::Completed, None),
                 };
@@ -3151,6 +3158,9 @@ impl PlayerView {
                         view.thumbnails.refresh_cache_stats();
                     }
                     Ok(None) => {}
+                    Err(_) if stopped => {
+                        view.osd("Synchronizing stopped · the recordings are on the timeline by camera", cx)
+                    }
                     Err(err) if by_names => view.osd(format!("Could not build the sequence · {err:#}"), cx),
                     Err(err) => view.osd(format!("Could not synchronize recordings · {err:#}"), cx),
                 }
@@ -8359,6 +8369,10 @@ impl PlayerView {
     /// Route a registered request to its owning generator.
     #[allow(dead_code)] // Used by the Background Tasks panel.
     pub(super) fn cancel_background_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> bool {
+        if self.live_sync.as_ref().is_some_and(|live| live.task == id) {
+            self.sequence_stop_sync(cx);
+            return true;
+        }
         let changed = self.cancel_source_barcode_task(id, cx)
             || self.cancel_thumbnail_task(id, cx)
             || self.cancel_waveform_task(id, cx)
@@ -10775,6 +10789,7 @@ impl PlayerView {
             ExitFullscreen => |this, w, cx| {
                 if this.menu.is_some() { this.close_menu(cx) }
                 else if this.dialog.is_some() { this.close_dialog(w, cx) }
+                else if this.sequence_cancel_pick(cx) {}
                 else if w.is_fullscreen() { w.toggle_fullscreen() }
             },
             Screenshot => |this, _w, cx| this.screenshot(cx),

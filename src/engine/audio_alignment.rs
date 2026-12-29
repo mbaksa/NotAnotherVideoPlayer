@@ -93,6 +93,46 @@ pub(crate) struct ExportOptions {
     /// Tracks the user chose (the playlist's sync groups): a recording's
     /// path, as given, → its track's key and name, instead of its camera's.
     pub tracks: HashMap<PathBuf, (String, String)>,
+    /// Set to stop: the synchronization ends with [`SyncCancelled`].
+    pub stop: Option<std::sync::Arc<AtomicBool>>,
+}
+
+/// A synchronization stopped by the user (`ExportOptions::stop`).
+#[derive(Debug)]
+pub(crate) struct SyncCancelled;
+
+impl std::fmt::Display for SyncCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Synchronizing stopped")
+    }
+}
+
+impl std::error::Error for SyncCancelled {}
+
+thread_local! {
+    /// This thread's synchronization's stop (`ExportOptions::stop`), so that
+    /// every pairing deep down gives up at once.
+    static STOP: std::cell::RefCell<Option<std::sync::Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Puts `ExportOptions::stop` in `STOP` while it lives.
+struct StopWatch;
+
+impl StopWatch {
+    fn new(options: &ExportOptions) -> Self {
+        STOP.with(|stop| *stop.borrow_mut() = options.stop.clone());
+        Self
+    }
+}
+
+impl Drop for StopWatch {
+    fn drop(&mut self) {
+        STOP.with(|stop| *stop.borrow_mut() = None);
+    }
+}
+
+fn stopped() -> bool {
+    STOP.with(|stop| stop.borrow().as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)))
 }
 
 impl Default for ExportOptions {
@@ -102,6 +142,7 @@ impl Default for ExportOptions {
             colors: Colors { synced: None, approximate: Some(ClipColor::Orange), unmatched: Some(ClipColor::Violet) },
             mark_names: true,
             tracks: HashMap::new(),
+            stop: None,
         }
     }
 }
@@ -293,10 +334,14 @@ pub(crate) fn synchronize_to_otio(
     options: &ExportOptions,
     events: &dyn Fn(SyncEvent),
 ) -> anyhow::Result<ExportReport> {
+    let _stop = StopWatch::new(options);
     let mut seen = HashSet::new();
     let mut sources = Vec::new();
     let total = paths.len();
     for (n, path) in paths.into_iter().enumerate() {
+        if stopped() {
+            return Err(SyncCancelled.into());
+        }
         events(SyncEvent::Reading(n, total));
         let chosen = options.tracks.get(&path).cloned();
         let path = path.canonicalize().with_context(|| format!("Could not open {}", path.display()))?;
@@ -338,6 +383,18 @@ pub(crate) fn synchronize_to_otio(
             events(SyncEvent::Sound(path.clone(), std::sync::Arc::new(peaks)));
         }
         events(SyncEvent::Analysing(path, 1.0));
+        if stopped() {
+            break;
+        }
+    }
+    // Stopped: back to the recordings by camera.
+    let give_up = || {
+        otio::write(&by_camera, destination, &ExportOptions { mark_names: false, ..options.clone() })?;
+        events(SyncEvent::Written);
+        Err(SyncCancelled.into())
+    };
+    if stopped() {
+        return give_up();
     }
     let requested_reference = requested_reference.map(std::fs::canonicalize).transpose()?;
     // The timeline as it is placed, at most every 1.5 s: to watch.
@@ -358,6 +415,9 @@ pub(crate) fn synchronize_to_otio(
         last_placed = order.len();
     };
     let assembled = assemble(&mut sources, requested_reference.as_deref(), directory, name.clone(), &mut placing);
+    if stopped() {
+        return give_up();
+    }
     let (sequence, report) = match assembled {
         Ok(done) => done,
         // Nothing in step: the clips stay by camera, a start for an editor.
@@ -374,22 +434,46 @@ pub(crate) fn synchronize_to_otio(
     Ok(ExportReport { summary, ..report })
 }
 
+/// How "Set sync target" places the clips not in step yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetBy {
+    /// By their sound, matched against the target's.
+    Sound,
+    /// The target's camera's other clips, by its clock.
+    Clock,
+}
+
 /// Synchronize again around `target`, a clip of a timeline NAVP made by
-/// synchronizing (`destination`, rewritten): the clips in step with nothing
-/// yet (not synchronized, or placed by a camera clock alone) are matched
-/// against the target, then against each one found so, as an island grows.
-/// What is synchronized already, and the target, stay where they are. The
-/// clips found join the target's island, or a new one; with a target in step
-/// with the timeline, the timeline itself. Same rules as islands: different
-/// cameras only, at a match of `ISLAND_MATCH` or more.
+/// synchronizing (`destination`, rewritten). What is synchronized already,
+/// and the target, stay where they are.
+///
+/// By sound: the clips in step with nothing yet (not synchronized, or placed
+/// by a camera clock alone) are matched against the target, then against
+/// each one found so, as an island grows. The clips found join the target's
+/// island, or a new one; with a target in step with the timeline, the
+/// timeline itself. Same rules as islands: different cameras only, at a
+/// match of `ISLAND_MATCH` or more.
+///
+/// By clock: the target's camera's clips not synchronized are placed by the
+/// camera's clock from the target (approximately, for their order in time).
+///
+/// Stopped (`ExportOptions::stop`), the file is put back as it was.
 pub(crate) fn synchronize_to_target(
     destination: &Path,
     target: &Path,
+    by: TargetBy,
     cfg: &EngineConfig,
     directory: &Path,
     options: &ExportOptions,
     events: &dyn Fn(SyncEvent),
 ) -> anyhow::Result<ExportReport> {
+    let _stop = StopWatch::new(options);
+    let before = std::fs::read(destination)?;
+    let give_up = || {
+        std::fs::write(destination, &before)?;
+        events(SyncEvent::Written);
+        Err(SyncCancelled.into())
+    };
     let model = crate::sequence::Sequence::load(destination)?;
     anyhow::ensure!(model.navp_made, "Not a sequence NAVP synchronized");
     anyhow::ensure!(model.program.is_empty(), "The sequence has a recorded program; synchronizing again would lose it");
@@ -408,10 +492,17 @@ pub(crate) fn synchronize_to_target(
     }
     let total = clips.len();
     let mut sources = Vec::new();
+    // Not in step with anything (`open`), and each recording's camera body
+    // (its group as probed, without the picture look: one clock).
     let mut open = Vec::new();
+    let mut bodies = Vec::new();
     for (n, (name, clip)) in clips.into_iter().enumerate() {
+        if stopped() {
+            return give_up();
+        }
         events(SyncEvent::Reading(n, total));
         let mut source = probe_source(clip.path.clone(), cfg)?;
+        bodies.push(source.group.split(":look:").next().unwrap_or_default().to_owned());
         source.group = name.clone();
         source.label = name;
         let c = &mut source.clip;
@@ -428,13 +519,109 @@ pub(crate) fn synchronize_to_target(
             Some("file_name_time") => c.file_name_time = true,
             _ => {}
         }
-        open.push(matches!(timing, None | Some("unmatched") | Some("recording_timestamp")));
+        open.push(match by {
+            TargetBy::Sound => matches!(timing, None | Some("unmatched") | Some("recording_timestamp")),
+            TargetBy::Clock => matches!(timing, None | Some("unmatched")),
+        });
         sources.push(source);
     }
     let seed = sources.iter().position(|s| s.clip.path == target).context("The clip is not in the sequence")?;
     let reference =
         model.reference.as_ref().and_then(|r| sources.iter().position(|s| &s.clip.path == r)).unwrap_or(seed);
+    let order = match by {
+        TargetBy::Sound => {
+            let order = grow_from_target(
+                &mut sources,
+                &open,
+                seed,
+                reference,
+                &model.name,
+                cfg,
+                directory,
+                options,
+                destination,
+                events,
+            )?;
+            if stopped() {
+                return give_up();
+            }
+            order
+        }
+        TargetBy::Clock => {
+            let recorded = sources[seed].recording_start.context("The clip has no recording time")?;
+            // A clip in step with nothing that is chosen stays where it is,
+            // placed approximately like the rest.
+            if !sources[seed].clip.placed() {
+                sources[seed].clip.timestamp_aligned = true;
+            }
+            let mut order = vec![seed];
+            for index in 0..sources.len() {
+                if !open[index] || index == seed || bodies[index] != bodies[seed] {
+                    continue;
+                }
+                let Some(delta) = sources[index].recording_start.and_then(|r| r.checked_sub(recorded)) else {
+                    continue;
+                };
+                // A clock set anew (a day or more apart) says nothing.
+                if delta.abs() >= 24 * 3600 * waveform::SYNC_RATE as i64 {
+                    continue;
+                }
+                let from = sources[seed].clip.start;
+                let clip = &mut sources[index].clip;
+                clip.start = from + delta;
+                clip.timestamp_aligned = true;
+                order.push(index);
+            }
+            anyhow::ensure!(order.len() > 1, "No clip of the camera is left to place by its clock");
+            order
+        }
+    };
+    // Where the timeline now begins (a clip found may start before it):
+    // the markers move with the clips.
+    let earliest = sources.iter().filter(|s| s.clip.placed()).map(|s| s.clip.start).min().unwrap_or(0);
+    let sequence = snapshot(&sources, reference, model.name.clone());
+    events(SyncEvent::Placed(order.iter().map(|&i| sources[i].clip.path.clone()).collect()));
+    otio::write(&sequence, destination, options)?;
+    if !model.markers.is_empty() {
+        let shift = earliest as f64 / waveform::SYNC_RATE as f64;
+        let markers: Vec<_> =
+            model.markers.iter().map(|m| crate::sequence::Marker { start: m.start - shift, ..m.clone() }).collect();
+        crate::sequence::write_markers(destination, &markers, model.fps)?;
+    }
+    events(SyncEvent::Written);
+    let summary = options.report.then(|| report::write(&sequence, destination)).transpose()?;
+    let unmatched = sources.iter().filter(|s| !s.clip.placed()).map(|s| file_name(&s.clip.path)).collect();
+    Ok(ExportReport {
+        matched: order.len() - 1,
+        reference: file_name(target),
+        unmatched,
+        summary,
+        placed_order: order.iter().map(|&i| sources[i].clip.path.clone()).collect(),
+        ..ExportReport::default()
+    })
+}
+
+/// "Set sync target" by sound: an island grown from `seed` over the clips
+/// `open`, the timeline written at most every 1.5 s to watch. The clips
+/// placed, the target first.
+#[allow(clippy::too_many_arguments)]
+fn grow_from_target(
+    sources: &mut [Source],
+    open: &[bool],
+    seed: usize,
+    reference: usize,
+    name: &str,
+    cfg: &EngineConfig,
+    directory: &Path,
+    options: &ExportOptions,
+    destination: &Path,
+    events: &dyn Fn(SyncEvent),
+) -> anyhow::Result<Vec<usize>> {
+    let total = sources.len();
     for index in (0..sources.len()).filter(|&i| open[i] || i == seed) {
+        if stopped() {
+            return Ok(Vec::new());
+        }
         let path = sources[index].clip.path.clone();
         analyse(&mut sources[index], cfg, directory, &|done, _| events(SyncEvent::Analysing(path.clone(), done)));
         events(SyncEvent::Analysing(path, 1.0));
@@ -471,13 +658,13 @@ pub(crate) fn synchronize_to_target(
                 continue;
             }
             taken.insert(index);
-            place(sources.as_mut_slice(), anchor, index, &found);
+            place(sources, anchor, index, &found);
             sources[index].clip.island = island;
             queue.push_back(index);
             order.push(index);
             events(SyncEvent::Placing(order.len() - 1, total));
             if last_written.elapsed() >= std::time::Duration::from_millis(1500) {
-                let partial = snapshot(&sources, reference, model.name.clone());
+                let partial = snapshot(sources, reference, name.to_owned());
                 let marks = ExportOptions { mark_names: false, report: false, ..options.clone() };
                 if otio::write(&partial, destination, &marks).is_ok() {
                     events(SyncEvent::Placed(order.iter().map(|&i| sources[i].clip.path.clone()).collect()));
@@ -487,29 +674,7 @@ pub(crate) fn synchronize_to_target(
             }
         }
     }
-    // Where the timeline now begins (a clip found may start before it):
-    // the markers move with the clips.
-    let earliest = sources.iter().filter(|s| s.clip.placed()).map(|s| s.clip.start).min().unwrap_or(0);
-    let sequence = snapshot(&sources, reference, model.name.clone());
-    events(SyncEvent::Placed(order.iter().map(|&i| sources[i].clip.path.clone()).collect()));
-    otio::write(&sequence, destination, options)?;
-    if !model.markers.is_empty() {
-        let shift = earliest as f64 / waveform::SYNC_RATE as f64;
-        let markers: Vec<_> =
-            model.markers.iter().map(|m| crate::sequence::Marker { start: m.start - shift, ..m.clone() }).collect();
-        crate::sequence::write_markers(destination, &markers, model.fps)?;
-    }
-    events(SyncEvent::Written);
-    let summary = options.report.then(|| report::write(&sequence, destination)).transpose()?;
-    let unmatched = sources.iter().filter(|s| !s.clip.placed()).map(|s| file_name(&s.clip.path)).collect();
-    Ok(ExportReport {
-        matched: order.len() - 1,
-        reference: file_name(target),
-        unmatched,
-        summary,
-        placed_order: order.iter().map(|&i| sources[i].clip.path.clone()).collect(),
-        ..ExportReport::default()
-    })
+    Ok(order)
 }
 
 /// A lane's camera, from its name as `lay_out` wrote it: without " ·
@@ -987,7 +1152,7 @@ fn analyse(source: &mut Source, cfg: &EngineConfig, directory: &Path, progress: 
                     if told.replace(now) != now {
                         progress(now as f32 / 100.0, percent.peaks.lock().take());
                     }
-                    true
+                    !stopped()
                 },
             )?;
         }
@@ -1099,6 +1264,9 @@ const NEAR: i64 = 3 * waveform::SYNC_RATE as i64;
 /// for when they have too little to go on, never when they found the music
 /// repeating.
 fn pair(anchor: &Source, candidate: &Source, near: Option<i64>, directory: &Path) -> Option<Pairing> {
+    if stopped() {
+        return None;
+    }
     let window = near.map(|estimate| (estimate - NEAR, estimate + NEAR));
     let outcome = anchor
         .landmarks
@@ -1946,9 +2114,25 @@ mod tests {
                 }
             }
             std::fs::write(&output, serde_json::to_vec(&json)?)?;
+            // Stopped: an error saying so, and the file as it was.
+            let before = std::fs::read(&output)?;
+            let stop =
+                ExportOptions { stop: Some(std::sync::Arc::new(AtomicBool::new(true))), ..ExportOptions::default() };
+            let stopped = synchronize_to_target(
+                &output,
+                &root.join("b/island.wav"),
+                TargetBy::Sound,
+                &EngineConfig::default(),
+                &root,
+                &stop,
+                &|_| {},
+            );
+            assert!(stopped.is_err_and(|err| err.is::<SyncCancelled>()));
+            assert_eq!(std::fs::read(&output)?, before);
             let report = synchronize_to_target(
                 &output,
                 &root.join("b/island.wav"),
+                TargetBy::Sound,
                 &EngineConfig::default(),
                 &root,
                 &ExportOptions::default(),
@@ -2075,12 +2259,23 @@ mod tests {
     #[ignore]
     fn sync_to_a_target_in_a_real_sequence() -> anyhow::Result<()> {
         let started = std::time::Instant::now();
+        // NAVP_SYNC_STOP_AFTER: stopped after that many seconds.
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        if let Some(after) = std::env::var("NAVP_SYNC_STOP_AFTER").ok().and_then(|s| s.parse().ok()) {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs_f64(after));
+                stop.store(true, Ordering::Relaxed);
+            });
+        }
+        let options = ExportOptions { stop: Some(stop), ..ExportOptions::default() };
         let report = synchronize_to_target(
             Path::new(&std::env::var("NAVP_SYNC_OUTPUT")?),
             Path::new(&std::env::var("NAVP_SYNC_TARGET")?),
+            if std::env::var_os("NAVP_SYNC_BY_CLOCK").is_some() { TargetBy::Clock } else { TargetBy::Sound },
             &EngineConfig::default(),
             Path::new(&std::env::var("NAVP_SYNC_CACHE")?),
-            &ExportOptions::default(),
+            &options,
             &|_| {},
         )?;
         eprintln!(

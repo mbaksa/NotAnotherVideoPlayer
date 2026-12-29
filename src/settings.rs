@@ -1483,6 +1483,7 @@ impl Settings {
             },
             mark_names: self.sync_mark_names,
             tracks: Default::default(),
+            stop: None,
         }
     }
 

@@ -95,6 +95,9 @@ pub enum Icon {
     /// Choosing the clip to synchronize the others to (NAVP's own: a
     /// target's crosshair).
     SyncTarget,
+    /// Choosing the clip whose camera's clock places the others (NAVP's
+    /// own: a clock in a target's ticks).
+    ClockTarget,
     Barcode,
     Copy,
     LinkedFolder,
@@ -177,6 +180,7 @@ impl Icon {
             AudioFollowsVideo => "navp-audio-follows-video",
             SkipGaps => "navp-skip-gaps",
             SyncTarget => "navp-sync-target",
+            ClockTarget => "navp-clock-target",
             Barcode => "navp-barcode",
             LinkedFolder => "navp-linked-folder",
             ControlsBeside => "view-bottom-pane",
@@ -314,6 +318,7 @@ const ALL: &[Icon] = &[
     Icon::AudioFollowsVideo,
     Icon::SkipGaps,
     Icon::SyncTarget,
+    Icon::ClockTarget,
     Icon::Barcode,
     Icon::Copy,
     Icon::LinkedFolder,
@@ -534,6 +539,9 @@ impl AssetSource for Assets {
             if name == "navp-sync-target" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></svg>"#)));
             }
+            if name == "navp-clock-target" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><path d="M12 8v4l2.5 2"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3"/></svg>"#)));
+            }
             if name == "navp-barcode" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-width="2" d="M3 5v14M9 5v14M15 5v14M21 5v14"/><path d="M6 5v14M12 5v14M18 5v14"/></svg>"#)));
             }
@@ -591,6 +599,7 @@ impl AssetSource for Assets {
             "navp-audio-follows-video",
             "navp-skip-gaps",
             "navp-sync-target",
+            "navp-clock-target",
         ] {
             let asset = format!("icons/{name}.svg");
             if asset.starts_with(path) && !BUNDLED_ICONS.iter().any(|(n, _)| *n == name) {
