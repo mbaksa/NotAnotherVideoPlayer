@@ -103,7 +103,7 @@ impl FilterEntry {
         let mut fields = vec![
             SearchField::new(&item.metadata_title()),
             SearchField::new(&item.source.display_name()),
-            SearchField::new(&item.source.key()),
+            SearchField::literal(&item.source.key()),
         ];
         if let Some(artist) = &item.artist {
             fields.push(SearchField::new(artist));
@@ -164,11 +164,18 @@ impl FilterCache {
             self.query = text.to_owned();
             self.sort = sort;
             self.descending = descending;
+            let mut scores = vec![0u64; self.entries.len()];
             self.visible = self
                 .entries
                 .iter()
                 .enumerate()
-                .filter_map(|(i, entry)| (query.is_empty() || query.score(&entry.fields).is_some()).then_some(i))
+                .filter_map(|(i, entry)| {
+                    if query.is_empty() {
+                        return Some(i);
+                    }
+                    scores[i] = query.score(&entry.fields)?;
+                    Some(i)
+                })
                 .collect();
             let direction = |order: Ordering| if descending { order.reverse() } else { order };
             match sort {
@@ -195,6 +202,11 @@ impl FilterCache {
                         (None, None) => Ordering::Equal,
                     }
                 }),
+            }
+            // While filtering, the best matches first (whole words, then parts
+            // of words, then letters in order), each kind in the order chosen.
+            if !query.is_empty() {
+                self.visible.sort_by_key(|&i| std::cmp::Reverse(scores[i]));
             }
         }
         self.visible.clone()
@@ -2572,12 +2584,14 @@ mod tests {
     }
 
     #[test]
-    fn playlist_fuzzy_filter_preserves_order_and_searches_metadata() {
+    fn playlist_filter_puts_whole_words_first_and_searches_metadata() {
         let mut p = pl(&["/films/Mountain Landscape.mp4", "other.mp4", "mtn lnd.mp4"]);
         p.items[1].title = Some("Landscape".into());
         p.items[1].artist = Some("Mountain".into());
         let mut cache = FilterCache::default();
-        assert_eq!(cache.visible_indices(&p.items, "MTN LND"), [0, 1, 2]);
+        // The words themselves first; letters in order after, in list order.
+        assert_eq!(cache.visible_indices(&p.items, "MTN LND"), [2, 0, 1]);
+        assert_eq!(cache.visible_indices(&p.items, "landscape"), [0, 1]);
         assert_eq!(cache.visible_indices(&p.items, "films mtn"), [0]);
         assert_eq!(cache.visible_indices(&p.items, "other mountain"), [1]);
         assert!(cache.visible_indices(&p.items, "xyz").is_empty());

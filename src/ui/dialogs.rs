@@ -7779,7 +7779,7 @@ fn ffmpeg_version() -> String {
 
 fn trash_entry_matches(query: &SearchQuery, playlist: &str, title: Option<&str>, source: &str) -> bool {
     query
-        .score(&[SearchField::new(playlist), SearchField::new(title.unwrap_or("")), SearchField::new(source)])
+        .score(&[SearchField::new(playlist), SearchField::new(title.unwrap_or("")), SearchField::literal(source)])
         .is_some()
 }
 
