@@ -59,15 +59,14 @@ fn lanes_top(seq: &SequencePlayback) -> f32 {
 /// A lane's height, by the user's choice (`Settings::sequence_lane_height`).
 pub(super) const LANE_MIN: f32 = 14.;
 pub(super) const LANE_MAX: f32 = 96.;
-/// The lanes take at most this much height (or three lanes, if more); more
-/// of them scroll. Twice what it was: a multicam sequence's timeline is
-/// worth room.
+/// The lanes' most height until the screen is known (`rows_most`); more
+/// of them scroll.
 const LANES_MAX_H: f32 = 432.;
+/// The lanes' most height on any screen.
+const LANES_MIN_MOST: f32 = 120.;
 /// A lane's height in a sequence being synchronized (`SequencePlayback::tall`):
 /// tall enough for pictures, as the timeline is what there is to see then.
 const SYNC_LANE: f32 = 64.;
-/// The lanes' height then, at most.
-const SYNC_LANES_MAX_H: f32 = 432.;
 const BAR_H: f32 = 10.;
 const DAY: f64 = 86_400.;
 
@@ -443,6 +442,11 @@ pub(super) struct SequencePlayback {
     /// Made by a synchronization just now: tall lanes ([`SYNC_LANE`]) until
     /// the user sets their height.
     pub tall: bool,
+    /// The most height the lanes take: the control bar up to half the
+    /// screen (`sequence_fit_rows`); more lanes scroll.
+    rows_most: f32,
+    /// Alt and the wheel's height change not yet a whole pixel.
+    lane_wheel: f32,
     /// Plays the sound when it doesn't come from the camera on screen.
     audio_player: Option<Player>,
     video: Lane,
@@ -572,6 +576,8 @@ impl SequencePlayback {
             program: Default::default(),
             slides: Default::default(),
             tall: false,
+            rows_most: LANES_MAX_H,
+            lane_wheel: 0.,
             audio_player: None,
             video: Lane::default(),
             sound: Lane::blind(),
@@ -871,6 +877,9 @@ const TILE_FRAME: f32 = 3.;
 
 /// The lanes' scroll bar's width.
 const VBAR_W: f32 = 8.;
+/// The strip the lanes' scroll bar takes at the right, when they don't all
+/// fit: the timeline's time runs left of it.
+const VBAR_GUTTER: f32 = VBAR_W + 2.;
 
 /// The lanes' scroll bar's thumb: its top and height, for lanes `total` high
 /// shown `shown` high from `top`, scrolled by `scroll`.
@@ -1214,7 +1223,7 @@ impl PlayerView {
         for row in rows.0..rows.1 {
             let y = top + row as f32 * lane - scroll;
             let Some(track) = seq.cameras[row].video else { continue };
-            if y + lane < top || y > top + SYNC_LANES_MAX_H.max(LANES_MAX_H) {
+            if y + lane < top || y > top + seq.rows_most {
                 continue;
             }
             for clip in &seq.model.tracks[track].clips {
@@ -1788,7 +1797,7 @@ impl PlayerView {
         if let Some(seq) = self.sequence.as_ref().filter(|seq| seq.tall) {
             // As tall as they fit, many of them lower, never too low for pictures.
             let rows = seq.cameras.len().max(1) as f32;
-            return (SYNC_LANES_MAX_H / rows).floor().clamp(TILE_LANE, SYNC_LANE);
+            return (seq.rows_most / rows).floor().clamp(TILE_LANE, SYNC_LANE);
         }
         let surveillance = self.sequence.as_ref().is_some_and(|seq| seq.model.wall_clock.is_some());
         let height =
@@ -1801,7 +1810,29 @@ impl PlayerView {
     /// them scroll (with very many, they scroll at the least height anyway).
     pub(super) fn sequence_lane_most(&self) -> f32 {
         let rows = self.sequence.as_ref().map_or(1, |seq| seq.cameras.len().max(1)) as f32;
-        (LANES_MAX_H / rows).floor().clamp(LANE_MIN, LANE_MAX)
+        let most = self.sequence.as_ref().map_or(LANES_MAX_H, |seq| seq.rows_most);
+        (most / rows).floor().clamp(LANE_MIN, LANE_MAX)
+    }
+
+    /// Alt and the wheel over the tracks' names: `by` pixels taller (or
+    /// lower), kept in step with the wheel's fine steps.
+    fn sequence_lane_wheel(&mut self, lane: f32, by: f32, cx: &mut Context<Self>) {
+        let most = self.sequence_lane_most();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.lane_wheel += by;
+        let steps = seq.lane_wheel.trunc();
+        if steps == 0. {
+            return;
+        }
+        seq.lane_wheel -= steps;
+        // The user's height from now on, not a synchronization's.
+        seq.tall = false;
+        let to = (lane + steps).clamp(LANE_MIN, most);
+        if to != lane {
+            self.set_sequence_lane_h(to.round() as u32);
+            self.settings.save();
+            cx.notify();
+        }
     }
 
     /// Sets the lanes' height the user chose, for the kind of sequence open
@@ -1814,10 +1845,10 @@ impl PlayerView {
         }
     }
 
-    /// The height the lanes take on screen (at most [`LANES_MAX_H`], and
-    /// never less than one lane).
+    /// The height the lanes take on screen (at most `rows_most`, and never
+    /// less than one lane).
     fn sequence_rows_h(seq: &SequencePlayback, lane: f32) -> f32 {
-        let most = if seq.tall { SYNC_LANES_MAX_H } else { LANES_MAX_H.max(3. * lane) };
+        let most = if seq.tall { seq.rows_most } else { seq.rows_most.max(3. * lane) };
         (seq.cameras.len().max(1) as f32 * lane).min(most)
     }
 
@@ -1921,6 +1952,26 @@ impl PlayerView {
         seq.panned = Some(Instant::now());
         seq.gliding = Some((speed, Instant::now(), view));
         true
+    }
+
+    /// The lanes' most height: the control bar with them takes up to half
+    /// the screen. The rest of the bar is as it was last laid out.
+    pub(super) fn sequence_fit_rows(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let screen = f32::from(super::player::screen_size(window, cx).height);
+        let lane = self.sequence_lane_h();
+        let bar = f32::from(self.control_bounds.get().size.height);
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let rest = if bar > 0. {
+            bar - Self::sequence_rows_h(seq, lane)
+        } else {
+            // Not laid out yet: the header, ruler, seek bar and buttons.
+            28. + lanes_top(seq) + BAR_H + super::render::FULLSCREEN_CONTROL_BAR_H
+        };
+        let most = (screen / 2. - rest).floor().max(LANES_MIN_MOST);
+        if (most - seq.rows_most).abs() >= 1. {
+            seq.rows_most = most;
+            cx.notify();
+        }
     }
 
     fn sequence_scroll_max(seq: &SequencePlayback, lane: f32) -> f32 {
@@ -3804,6 +3855,12 @@ impl PlayerView {
                 cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
                     let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
                     let lane = this.sequence_lane_h();
+                    // Alt: the lanes' height, 4 px a notch.
+                    if ev.modifiers.alt {
+                        cx.stop_propagation();
+                        this.sequence_lane_wheel(lane, dy / 5., cx);
+                        return;
+                    }
                     let Some(seq) = this.sequence.as_mut() else { return };
                     let max = Self::sequence_scroll_max(seq, lane);
                     let to = (seq.lane_scroll - dy).clamp(0., max);
@@ -4071,9 +4128,14 @@ impl PlayerView {
             slides: Self::sequence_slide_positions(seq),
             analysed: self.live_sync_of(seq).filter(|live| !live.placed).map(|live| live.analysed.clone()),
         };
+        let gutter = if seq.cameras.len() as f32 * lane > rows_h + 0.5 { VBAR_GUTTER } else { 0. };
         let lanes_canvas = canvas(
             move |bounds, window, _| {
-                lane_bounds.set(bounds);
+                // The time runs left of the scroll bar: everything placed
+                // by time (ruler, events, lanes, the pointer) goes by this.
+                let mut axis = bounds;
+                axis.size.width = (bounds.size.width - px(gutter)).max(px(1.));
+                lane_bounds.set(axis);
                 pixel_scale.set(window.scale_factor());
                 // Gliding: the next step with the next frame.
                 if gliding {
@@ -4096,7 +4158,7 @@ impl PlayerView {
                     (a, b),
                     playhead,
                     (step, origin),
-                    (lane, scroll),
+                    (lane, scroll, gutter),
                     in_out,
                     program.as_deref(),
                     &look,
@@ -4128,10 +4190,7 @@ impl PlayerView {
                         let (x, y) = (ev.position.x - bounds.left(), ev.position.y - bounds.top());
                         let (top, shown) = (lanes_top(seq), Self::sequence_rows_h(seq, lane));
                         let total = seq.cameras.len() as f32 * lane;
-                        if total > shown + 0.5
-                            && f32::from(x) >= f32::from(bounds.size.width) - VBAR_W - 2.
-                            && f32::from(y) >= top
-                        {
+                        if total > shown + 0.5 && f32::from(x) >= f32::from(bounds.size.width) && f32::from(y) >= top {
                             let max = Self::sequence_scroll_max(seq, lane);
                             let (thumb, h) = vbar_thumb(top, shown, total, seq.lane_scroll.clamp(0., max));
                             // A press beside the thumb brings it there first.
@@ -4728,13 +4787,14 @@ fn paint_lanes(
     (a, b): (f64, f64),
     playhead: f64,
     (step, origin): (f64, f64),
-    (lane, scroll): (f32, f32),
+    (lane, scroll, gutter): (f32, f32, f32),
     in_out: (Option<f64>, Option<f64>),
     program: Option<&[super::program::Cut]>,
     look: &LaneLook,
     t: Theme,
 ) {
-    let width = f32::from(bounds.size.width);
+    // The scroll bar's strip (`gutter`) is right of the time.
+    let width = f32::from(bounds.size.width) - gutter;
     if width <= 0. {
         return;
     }
@@ -4867,14 +4927,6 @@ fn paint_lanes(
             }
         }
     }
-    // Where the lanes are scrolled to, when they don't all fit.
-    let total = cameras.len() as f32 * lane;
-    let shown = rows_bottom - rows_top;
-    if total > shown + 0.5 {
-        let (y, h) = vbar_thumb(rows_top, shown, total, scroll);
-        rect(width - VBAR_W, rows_top, VBAR_W, shown, t.text_dim.opacity(0.12));
-        rect(width - VBAR_W + 1., y, VBAR_W - 2., h, t.text_dim.opacity(0.7));
-    }
     // In–Out: shaded between, a line at each with a flag at the top
     // pointing into the range (In's to the right, Out's to the left).
     let height = f32::from(bounds.size.height);
@@ -4924,6 +4976,18 @@ fn paint_lanes(
     if !look.tiles.is_empty() && (0. ..=width).contains(&x) {
         let at = Bounds::new(bounds.origin + gpui::point(px(x - 1.), px(0.)), gpui::size(px(2.), bounds.size.height));
         window.paint_quad(fill(at, t.accent));
+    }
+    // Where the lanes are scrolled to, when they don't all fit.
+    let total = cameras.len() as f32 * lane;
+    let shown = f32::from(bounds.size.height) - rows_top;
+    if total > shown + 0.5 {
+        let (y, h) = vbar_thumb(rows_top, shown, total, scroll);
+        let right = bounds.right();
+        let mut bar = |x: f32, y: f32, w: f32, h: f32, color: Hsla| {
+            window.paint_quad(fill(Bounds::new(point(right - px(x), bounds.top() + px(y)), size(px(w), px(h))), color));
+        };
+        bar(VBAR_W, rows_top, VBAR_W, shown, t.text_dim.opacity(0.12));
+        bar(VBAR_W - 1., y, VBAR_W - 2., h, t.text_dim.opacity(0.7));
     }
 }
 

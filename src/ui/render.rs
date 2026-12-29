@@ -5662,6 +5662,7 @@ impl PlayerView {
             .when(client_decor, |d| d.child(self.titlebar(window, cx)))
             .when(show_menubar, |d| d.child(self.menubar(cx)))
             .child(main);
+        self.sequence_fit_rows(window, cx);
         if !fullscreen {
             let panel = self.sequence.is_some().then(|| self.sequence_panel(false, cx));
             root = root.child(self.control_bar(t, false, panel, window, cx));

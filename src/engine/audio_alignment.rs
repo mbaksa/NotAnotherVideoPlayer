@@ -296,6 +296,13 @@ pub(crate) fn synchronize_to_otio(
             sources.push(source);
         }
     }
+    // Groups the user chose are named already.
+    tell_cameras_apart(
+        sources
+            .iter_mut()
+            .filter(|s| !options.tracks.values().any(|(group, _)| *group == s.group))
+            .map(|s| (s.group.as_str(), &mut s.label)),
+    );
     anyhow::ensure!(sources.len() >= 2, "Select at least two distinct local recordings");
     // At once: the recordings by camera, to watch while their sound is analysed.
     let name = file_name(destination);
@@ -978,6 +985,45 @@ fn picture_look(media: &MediaInfo) -> Option<String> {
     })
 }
 
+/// A serial number that names one body. Sony's consumer cameras (A7 IV,
+/// A6500) write 4294967295, all bits set, when they have none to give.
+fn real_serial(serial: &str) -> Option<&str> {
+    let serial = serial.trim();
+    let none = serial.is_empty()
+        || serial == "4294967295"
+        || serial.eq_ignore_ascii_case("ffffffff")
+        || serial.chars().all(|c| c == '0');
+    (!none).then_some(serial)
+}
+
+/// Cameras told apart by their serial numbers are named by their model
+/// alone, unless several of that model recorded: then each name gets its
+/// serial (`PXW-X200 · 0421240`). `groups`: each recording's (key, name),
+/// as `sync_track` gives them.
+pub(crate) fn tell_cameras_apart<'a>(groups: impl IntoIterator<Item = (&'a str, &'a mut String)>) {
+    // `camera:{model}:{serial}`, then perhaps `:look:…`.
+    let body = |key: &str| {
+        let base = key.strip_prefix("camera:")?;
+        let base = base.split_once(":look:").map_or(base, |(base, _)| base);
+        base.rsplit_once(':').map(|(model, serial)| (model.to_owned(), serial.to_owned()))
+    };
+    let groups: Vec<_> = groups.into_iter().filter_map(|(key, label)| Some((body(key)?, label))).collect();
+    let mut serials: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for ((model, serial), _) in &groups {
+        serials.entry(model).or_default().insert(serial);
+    }
+    let several: HashSet<String> =
+        serials.into_iter().filter(|(_, s)| s.len() > 1).map(|(model, _)| model.to_owned()).collect();
+    for ((model, serial), label) in groups {
+        if several.contains(&model) {
+            *label = match label.split_once(" · ") {
+                Some((name, look)) => format!("{name} · {serial} · {look}"),
+                None => format!("{label} · {serial}"),
+            };
+        }
+    }
+}
+
 fn camera_only(path: &Path, parent: &Path, media: &MediaInfo) -> (String, String) {
     let model = media.camera.as_ref().and_then(|camera| camera.model.as_deref());
     let serial = media
@@ -987,12 +1033,13 @@ fn camera_only(path: &Path, parent: &Path, media: &MediaInfo) -> (String, String
             matches!(
                 key.to_ascii_lowercase().as_str(),
                 "camera_serial_number" | "serial_number" | "com.apple.proapps.serialnumber"
-            ) && !value.trim().is_empty()
+            ) && real_serial(value).is_some()
         })
         .map(|(_, value)| value.trim())
-        .or_else(|| media.camera.as_ref().and_then(|camera| camera.serial.as_deref()));
+        .or_else(|| media.camera.as_ref().and_then(|camera| camera.serial.as_deref()).and_then(real_serial));
     if let Some(serial) = serial {
-        let label = model.map_or_else(|| format!("Camera {serial}"), |model| format!("{model} · {serial}"));
+        // The serial only where it is needed: `tell_cameras_apart`.
+        let label = model.unwrap_or("Camera").to_owned();
         return (format!("camera:{model:?}:{serial}"), label);
     }
     // Spot the root of a copied card even when its clips are in DCIM/100MEDIA or PRIVATE/M4ROOT/CLIP.
@@ -1358,7 +1405,18 @@ mod tests {
         let other = camera_group(Path::new(&clip("KARTICA 1", "OPUS_0001")), &body("0421288"), true);
         assert_eq!(a, b);
         assert_ne!(a.0, other.0);
-        assert_eq!(a.1, "PXW-X200 · 0421240");
+        // The serial in the name only with several of that model.
+        assert_eq!(a.1, "PXW-X200");
+        let mut groups = [a.clone(), b.clone(), other.clone()];
+        tell_cameras_apart(groups.iter_mut().map(|(key, label)| (key.as_str(), label)));
+        assert_eq!(groups[0].1, "PXW-X200 · 0421240");
+        assert_eq!(groups[2].1, "PXW-X200 · 0421288");
+        let mut alone = [a.clone()];
+        tell_cameras_apart(alone.iter_mut().map(|(key, label)| (key.as_str(), label)));
+        assert_eq!(alone[0].1, "PXW-X200");
+        // "No serial" (all bits set) is no body's: such clips go by card.
+        let unknown = camera_group(Path::new(&clip("KARTICA 1", "OPUS_0001")), &body("4294967295"), true);
+        assert!(unknown.0.starts_with("video:"), "{}", unknown.0);
         // No metadata: the camera alone, as before.
         assert!(!camera_group(path, &MediaInfo::default(), true).0.contains(":look:"));
     }

@@ -329,6 +329,8 @@ impl PlayerView {
         if mode != PlaylistGroup::SyncTracks {
             return groups;
         }
+        // Several cameras of one model: their serial numbers in their names.
+        crate::engine::audio_alignment::tell_cameras_apart(groups.iter_mut().map(|g| (g.key.as_str(), &mut g.label)));
         let chosen = self.sync_groups();
         if chosen.is_empty() {
             return groups;

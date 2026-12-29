@@ -11160,7 +11160,7 @@ impl WindowSizeWish {
     }
 }
 
-fn screen_size(window: &Window, cx: &App) -> gpui::Size<Pixels> {
+pub(super) fn screen_size(window: &Window, cx: &App) -> gpui::Size<Pixels> {
     window
         .display(cx)
         .or_else(|| cx.primary_display())
