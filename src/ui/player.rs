@@ -10794,6 +10794,8 @@ impl PlayerView {
                 this.settings.bitrate_auto_playback = !this.settings.bitrate_auto_playback;
                 this.apply_settings(cx);
             },
+            PlaylistExpandAllGroups => |this, _w, cx| this.fold_all_playlist_groups(false, cx),
+            PlaylistCollapseAllGroups => |this, _w, cx| this.fold_all_playlist_groups(true, cx),
             TogglePlaylistScrubBitrate => |this, _w, cx| {
                 this.settings.playlist_scrub_bitrate = !this.settings.playlist_scrub_bitrate;
                 this.apply_settings(cx);

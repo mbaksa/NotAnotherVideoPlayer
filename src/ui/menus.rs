@@ -356,7 +356,11 @@ impl PlayerView {
                 M::action(group.label(), move |this, _, cx| this.set_playlist_group(group, cx))
                     .selected(self.settings.playlist_group == group)
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let mut items = items;
+        let grouped = self.settings.playlist_group != crate::settings::PlaylistGroup::None;
+        items.push(M::Separator);
+        items.extend(super::playlist_groups::fold_all_items().map(|item| item.enabled(grouped)));
         M::submenu("Group items", items)
     }
 

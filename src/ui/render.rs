@@ -2633,6 +2633,20 @@ impl PlayerView {
         let (filtered, rows) = self.playlist_grouped(self.ungrouped_playlist_indices(cx));
         let count = filtered.len();
         let row_count = rows.len();
+        // Folding groups (or anything else) can leave the list scrolled past
+        // its new end, which shows nothing at all: keep it in reach.
+        {
+            let handle = self.pl_scroll.0.borrow().base_handle.clone();
+            let viewport = handle.bounds().size.height;
+            if viewport > px(0.) {
+                let content = px(row_count as f32 * self.playlist_row_height() + 2. * LIST_PAD);
+                let lowest = -(content - viewport).max(px(0.));
+                let offset = handle.offset();
+                if offset.y < lowest {
+                    handle.set_offset(point(offset.x, lowest));
+                }
+            }
+        }
         let rows = Rc::new(rows);
         let header_rows = rows.clone();
         // The item at a list row (headers have none).
@@ -3625,7 +3639,7 @@ impl PlayerView {
                 }))
                 .drag_over::<ExternalPaths>(|s, _, _, _| s)
                 .into_any_element()
-        } else if count == 0 {
+        } else if row_count == 0 {
             div()
                 .flex_1()
                 .flex()

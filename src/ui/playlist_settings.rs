@@ -7,7 +7,7 @@ use super::thumbnails::Preview;
 use super::widgets::{icon, scrollbar, tooltip};
 use crate::icons::Icon;
 use crate::playlist::collections::{PlaylistId, artwork::PlaylistArtwork};
-use crate::settings::{CollectionPlaylistSort, PlaylistItemSort, PlaylistThumbnails as P};
+use crate::settings::{CollectionPlaylistSort, PlaylistGroup, PlaylistItemSort, PlaylistThumbnails as P};
 use gpui::{
     AnyElement, Bounds, Context, Div, ExternalPaths, ImageId, MouseButton, PathPromptOptions, SharedString, Window,
     anchored, canvas, div, fill, point, prelude::*, px, rgb, size,
@@ -299,6 +299,46 @@ impl PlayerView {
                 },
                 cx,
             ))
+        })
+    }
+
+    /// Group items: no groups, sync tracks, folder, recording date, media type.
+    fn playlist_group_controls(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let mut controls = div().flex().flex_col().gap_1();
+        for pair in PlaylistGroup::ALL.chunks(2) {
+            let mut row = div().flex().gap_1();
+            for &group in pair {
+                let selected = self.settings.playlist_group == group;
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("playlist-group-{group:?}")))
+                        .flex_1()
+                        .min_w_0()
+                        .p_1()
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(if selected { t.accent } else { t.border })
+                        .bg(if selected { t.accent_soft } else { t.surface_alt })
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .child(group.label())
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_playlist_group(group, cx))),
+                );
+            }
+            controls = controls.child(row);
+        }
+        let grouped = self.settings.playlist_group != PlaylistGroup::None;
+        let [expand, collapse] = super::playlist_groups::fold_all_items();
+        controls.when(grouped, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(div().flex_1().child(self.playlist_action_button(10010, &expand, cx)))
+                    .child(div().flex_1().child(self.playlist_action_button(10011, &collapse, cx))),
+            )
         })
     }
 
@@ -841,7 +881,9 @@ impl PlayerView {
                     cx,
                 ))
                 .child(heading("ITEM ORDER", t))
-                .child(self.playlist_order_controls(cx));
+                .child(self.playlist_order_controls(cx))
+                .child(heading("GROUP ITEMS", t))
+                .child(self.playlist_group_controls(cx));
         }
         let management_target = menu.playlist_management;
         let management_valid = management_target.is_none_or(|id| {
@@ -948,6 +990,15 @@ impl PlayerView {
             })
             .enabled(self.playlist_library.writable);
             body = body.child(self.playlist_action_button(10004, &rules, cx));
+            // Order and groups of the list shown (also when the playlist has a
+            // window of its own, where the menu bar isn't).
+            if menu.playlist_properties {
+                body = body
+                    .child(heading("ITEM ORDER", t))
+                    .child(self.playlist_order_controls(cx))
+                    .child(heading("GROUP ITEMS", t))
+                    .child(self.playlist_group_controls(cx));
+            }
         }
         if menu.collection_settings {
             body = body

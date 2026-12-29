@@ -85,6 +85,8 @@ actions!(
         ToggleTimelineBitrateAudio,
         ToggleAutomaticVideoBitrate,
         TogglePlaylistScrubBitrate,
+        PlaylistExpandAllGroups,
+        PlaylistCollapseAllGroups,
         BitratePreviousStream,
         BitrateNextStream,
         BitrateToggleCombined,

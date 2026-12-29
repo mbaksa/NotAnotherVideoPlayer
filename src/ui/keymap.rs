@@ -181,6 +181,8 @@ commands! {
         ToggleAutomaticVideoBitrate, "Analyze video bitrate automatically on playback", [];
         TogglePlaylistScrubBitrate, "Show bitrate while scrubbing playlist items", ["secondary-alt-b"];
         PlaylistFilter, "Filter playlist", ["f3"];
+        PlaylistExpandAllGroups, "Expand all playlist groups", [];
+        PlaylistCollapseAllGroups, "Collapse all playlist groups", [];
         ToggleMenubar, "Show / hide menu bar", ["secondary-alt-m"];
         ToggleControlsBeside, "Controls don't cover the picture (fullscreen)", ["secondary-alt-c"];
         ToggleControlsAutohide, "Autohide controls", ["secondary-alt-h"];

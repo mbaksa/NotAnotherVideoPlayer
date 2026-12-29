@@ -188,7 +188,7 @@ impl PlayerView {
                             .truncate()
                             .text_size(px(12.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.text)
+                            .text_color(t.accent)
                             .child(header.label.clone()),
                     )
                     .child(
@@ -207,24 +207,32 @@ impl PlayerView {
                     this.toggle_playlist_group_fold(&key, cx);
                 }
             }))
+            .on_mouse_down(MouseButton::Right, {
+                let group = header.editable.then(|| header.group.clone());
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let mut items = match &group {
+                        Some(group) => {
+                            let mut items = this.sync_group_menu(group, cx);
+                            items.push(MenuItem::Separator);
+                            items
+                        }
+                        None => Vec::new(),
+                    };
+                    items.extend(fold_all_items());
+                    this.open_menu(items, ev.position, None, cx);
+                    cx.stop_propagation();
+                })
+            })
             .when(header.editable, |d| {
-                let group = header.group.clone();
                 let dropped = header.group.clone();
-                d.drag_over::<PlaylistDrag>(move |s, _, _, _| s.bg(t.accent_soft))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            let items = this.sync_group_menu(&group, cx);
-                            this.open_menu(items, ev.position, None, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_drop(cx.listener(move |this, drag: &PlaylistDrag, _, cx| {
+                d.drag_over::<PlaylistDrag>(move |s, _, _, _| s.bg(t.accent_soft)).on_drop(cx.listener(
+                    move |this, drag: &PlaylistDrag, _, cx| {
                         this.playlist_dragging = false;
                         this.pl_drop = None;
                         this.move_to_sync_group(&drag.ids, &dropped, cx);
                         cx.stop_propagation();
-                    }))
+                    },
+                ))
             })
             .into_any_element()
     }
@@ -525,6 +533,30 @@ impl PlayerView {
             .collect()
     }
 
+    /// Folds every group shown, or unfolds every group of this grouping.
+    pub(super) fn fold_all_playlist_groups(&mut self, fold: bool, cx: &mut Context<Self>) {
+        let mode = self.settings.playlist_group;
+        if mode == PlaylistGroup::None {
+            return;
+        }
+        let prefix = fold_key(mode, "");
+        let shown: Vec<String> = self
+            .playlist_rows(cx)
+            .into_iter()
+            .filter_map(|row| match row {
+                PlRow::Header(header) => Some(header.key),
+                _ => None,
+            })
+            .collect();
+        let folded = &mut self.settings.playlist_groups_folded;
+        folded.retain(|key| !key.starts_with(&prefix));
+        if fold {
+            folded.extend(shown);
+        }
+        self.settings.save();
+        cx.notify();
+    }
+
     fn group_of(&self, item: &PlaylistItem, mode: PlaylistGroup) -> GroupOf {
         let memo_key = (mode, item.source.key());
         if let Some(found) = self.playlist_group_memo.borrow().get(&memo_key) {
@@ -547,6 +579,17 @@ pub(super) enum SyncGroupEdit {
     /// A new group of these items.
     New(Vec<u64>),
     Rename(String),
+}
+
+/// Expand all and Collapse all, for menus.
+pub(super) fn fold_all_items() -> [MenuItem; 2] {
+    use super::actions::{PlaylistCollapseAllGroups, PlaylistExpandAllGroups};
+    [
+        MenuItem::action("Expand all groups", |this, _, cx| this.fold_all_playlist_groups(false, cx))
+            .shortcut_of(&PlaylistExpandAllGroups),
+        MenuItem::action("Collapse all groups", |this, _, cx| this.fold_all_playlist_groups(true, cx))
+            .shortcut_of(&PlaylistCollapseAllGroups),
+    ]
 }
 
 /// What folding remembers a group by.
