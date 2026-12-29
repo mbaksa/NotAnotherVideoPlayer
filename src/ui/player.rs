@@ -3000,6 +3000,7 @@ impl PlayerView {
                             total: count,
                             read: 0,
                             placing: None,
+                            resync: false,
                         });
                     });
                 }

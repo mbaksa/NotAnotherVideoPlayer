@@ -442,6 +442,8 @@ pub(super) struct SequencePlayback {
     /// Made by a synchronization just now: tall lanes ([`SYNC_LANE`]) until
     /// the user sets their height.
     pub tall: bool,
+    /// "Set sync target": the next click on a clip chooses it.
+    pub picking_target: bool,
     /// The most height the lanes take: the control bar up to half the
     /// screen (`sequence_fit_rows`); more lanes scroll.
     rows_most: f32,
@@ -576,6 +578,7 @@ impl SequencePlayback {
             program: Default::default(),
             slides: Default::default(),
             tall: false,
+            picking_target: false,
             rows_most: LANES_MAX_H,
             lane_wheel: 0.,
             audio_player: None,
@@ -833,8 +836,8 @@ fn clip_lines(clip: &Clip, fps: f64, one_way: bool) -> Vec<(String, bool)> {
         Some("recording_timestamp") => "Placed by its recording time (approximately)".to_owned(),
         Some("file_name_time") => "Placed by the time in its name".to_owned(),
         Some("island") => match clip.island {
-            Some(n) => format!("Synchronized only with island {n} (after the end)"),
-            None => "Synchronized only with its island (after the end)".to_owned(),
+            Some(n) => format!("Synchronized only with island {n}"),
+            None => "Synchronized only with its island".to_owned(),
         },
         Some("unmatched") => "Not synchronized".to_owned(),
         _ => return lines,
@@ -935,6 +938,9 @@ pub(super) struct LiveSync {
     pub read: usize,
     /// While the clips are being placed: how many are, of all.
     pub placing: Option<(usize, usize)>,
+    /// Synchronizing again to a target in a sequence already open
+    /// (`sequence_sync_to_target`): its clips keep their look meanwhile.
+    pub resync: bool,
 }
 
 impl LiveSync {
@@ -1279,7 +1285,7 @@ impl PlayerView {
             .sequence
             .as_ref()
             .and_then(|seq| self.live_sync_of(seq))
-            .filter(|live| !live.placed)
+            .filter(|live| !live.placed && !live.resync)
             .map(|live| live.analysed.clone());
         let ui_wake = self.player.ui_waker();
         let Some(seq) = self.sequence.as_mut() else { return tiles };
@@ -1424,7 +1430,7 @@ impl PlayerView {
     fn sequence_lane_waves(&mut self, (a, b): (f64, f64)) -> std::collections::HashMap<PathBuf, Wave> {
         let mut waves = std::collections::HashMap::new();
         let Some(seq) = self.sequence.as_ref() else { return waves };
-        if let Some(live) = self.live_sync_of(seq).filter(|live| !live.placed) {
+        if let Some(live) = self.live_sync_of(seq).filter(|live| !live.placed && !live.resync) {
             for clip in seq.model.tracks.iter().flat_map(|t| &t.clips) {
                 if let Some(peaks) = live.sound.get(&clip.path) {
                     waves.insert(clip.path.clone(), (peaks.clone(), clip.source_start + clip.duration));
@@ -3472,6 +3478,27 @@ impl PlayerView {
                 d.child(div().text_size(px(11.)).text_color(t.accent).child(status))
             })
             .child(div().flex_1())
+            // A sequence NAVP synchronized: the clip to synchronize the
+            // ones not in step yet to.
+            .when(seq.source.is_some() && model.reference.is_some() && self.live_sync.is_none(), |d| {
+                d.child(self.sequence_icon_chip(
+                    "seq-sync-target",
+                    Icon::SyncTarget,
+                    seq.picking_target,
+                    "Set sync target: click a clip, and the clips not synchronized yet are synchronized to it · click here again to cancel",
+                    cx,
+                    |this, cx| {
+                        if let Some(seq) = this.sequence.as_mut() {
+                            seq.picking_target = !seq.picking_target;
+                            let picking = seq.picking_target;
+                            if picking {
+                                this.osd("Click the clip to synchronize the others to", cx);
+                            }
+                        }
+                        cx.notify();
+                    },
+                ))
+            })
             .child(self.sequence_icon_chip(
                 "seq-skip",
                 Icon::SkipGaps,
@@ -4202,7 +4229,10 @@ impl PlayerView {
             tiles,
             waves,
             slides: Self::sequence_slide_positions(seq),
-            analysed: self.live_sync_of(seq).filter(|live| !live.placed).map(|live| live.analysed.clone()),
+            analysed: self
+                .live_sync_of(seq)
+                .filter(|live| !live.placed && !live.resync)
+                .map(|live| live.analysed.clone()),
         };
         let gutter = if seq.cameras.len() as f32 * lane > rows_h + 0.5 { VBAR_GUTTER } else { 0. };
         let lanes_canvas = canvas(
@@ -4250,7 +4280,8 @@ impl PlayerView {
             .relative()
             .w_full()
             .h(px(lanes_h))
-            .cursor_pointer()
+            .when(!seq.picking_target, |d| d.cursor_pointer())
+            .when(seq.picking_target, |d| d.cursor(gpui::CursorStyle::Crosshair))
             .child(lanes_canvas)
             .child(ruler)
             .children(hover_time)
@@ -4259,6 +4290,21 @@ impl PlayerView {
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus);
+                    // "Set sync target": this click chooses the clip.
+                    if this.sequence.as_ref().is_some_and(|s| s.picking_target) {
+                        cx.stop_propagation();
+                        match this.sequence_clip_at(ev.position) {
+                            Some(path) => {
+                                if let Some(seq) = this.sequence.as_mut() {
+                                    seq.picking_target = false;
+                                }
+                                this.sequence_sync_to_target(path, window, cx);
+                            }
+                            None => this.osd("Click a clip to synchronize the others to", cx),
+                        }
+                        cx.notify();
+                        return;
+                    }
                     // The lanes' scroll bar, when they don't all fit.
                     let lane = this.sequence_lane_h();
                     if let Some(seq) = this.sequence.as_mut() {
@@ -4839,6 +4885,120 @@ impl PlayerView {
         seq.view = seq.clamp_view((to, to + span));
         seq.panned = Some(Instant::now());
         cx.notify();
+    }
+
+    /// The clip under `position` in the lanes, if any.
+    fn sequence_clip_at(&self, position: gpui::Point<Pixels>) -> Option<PathBuf> {
+        let seq = self.sequence.as_ref()?;
+        let lane = self.sequence_lane_h();
+        let at = self.sequence_time_at(position.x)?;
+        let bounds = seq.lanes.get();
+        let scroll = seq.lane_scroll.clamp(0., Self::sequence_scroll_max(seq, lane));
+        let y = f32::from(position.y - bounds.top()) - lanes_top(seq);
+        if y < 0. || y > Self::sequence_rows_h(seq, lane) {
+            return None;
+        }
+        let row = ((y + scroll) / lane).floor() as usize;
+        let track = SequencePlayback::camera_track(seq.cameras.get(row)?)?;
+        let clip = seq.model.tracks[track].clips.iter().find(|c| c.start <= at && at < c.end())?;
+        Some(clip.path.clone())
+    }
+
+    /// Synchronizes the open sequence's clips not in step yet to `target`
+    /// (`synchronize_to_target`), in the background, the clips sliding to
+    /// their places as they are found.
+    fn sequence_sync_to_target(&mut self, target: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.sequence.as_ref().and_then(|seq| seq.source.clone()) else { return };
+        if self.sequence_export_running || self.live_sync.is_some() {
+            self.osd("A synchronization is running already", cx);
+            return;
+        }
+        let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let config = self.settings.engine_config();
+        let cache = self.settings.thumbnail_cache_dir();
+        let options = self.settings.sync_export_options();
+        self.sequence_export_running = true;
+        let count = self.sequence.as_ref().map_or(0, |seq| {
+            let mut paths: Vec<&PathBuf> =
+                seq.model.tracks.iter().flat_map(|t| t.clips.iter().map(|c| &c.path)).collect();
+            paths.sort();
+            paths.dedup();
+            paths.len()
+        });
+        let task = self.background_tasks.insert(super::background_tasks::TaskInfo {
+            kind: super::background_tasks::TaskKind::Sequence,
+            path: target.clone(),
+            stream: None,
+            cache_directory: cache.clone(),
+            description: format!("Synchronizing to {name} · starting"),
+        });
+        self.background_tasks.transition(task, super::background_tasks::TaskState::Running, None);
+        self.live_sync = Some(LiveSync {
+            path: path.clone(),
+            analysed: Default::default(),
+            sound: Default::default(),
+            order: Vec::new(),
+            opened: true,
+            placed: false,
+            task,
+            total: count,
+            read: 0,
+            placing: None,
+            resync: true,
+        });
+        self.osd(format!("Synchronizing the clips not in step yet to {name}…"), cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let (send, receive) = futures::channel::oneshot::channel();
+            let (events, mut heard) = futures::channel::mpsc::unbounded();
+            let destination = path.clone();
+            let spawned = std::thread::Builder::new().name("audio-alignment".into()).spawn(move || {
+                super::background_priority::lower();
+                let result = crate::engine::audio_alignment::synchronize_to_target(
+                    &destination,
+                    &target,
+                    &config,
+                    &cache,
+                    &options,
+                    &|event| {
+                        let _ = events.unbounded_send(event);
+                    },
+                );
+                drop(events);
+                let _ = send.send(result);
+            });
+            if spawned.is_ok() {
+                while let Some(event) = heard.next().await {
+                    let _ = this.update_in(cx, |view, window, cx| view.live_sync_event(event, 0, window, cx));
+                }
+            }
+            let result = match spawned {
+                Ok(_) => receive.await.unwrap_or_else(|_| Err(anyhow::anyhow!("The synchronization stopped"))),
+                Err(err) => Err(err.into()),
+            };
+            let _ = this.update_in(cx, |view, _, cx| {
+                view.sequence_export_running = false;
+                view.live_sync = None;
+                use super::background_tasks::TaskState;
+                match &result {
+                    Err(err) => view.background_tasks.transition(task, TaskState::Failed, Some(format!("{err:#}"))),
+                    Ok(_) => view.background_tasks.transition(task, TaskState::Completed, None),
+                };
+                match result {
+                    Ok(report) => {
+                        let rest = if report.unmatched.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {} still not synchronized", report.unmatched.len())
+                        };
+                        view.osd(format!("{} clips synchronized to {}{rest}", report.matched, report.reference), cx);
+                    }
+                    Err(err) => view.osd(format!("Could not synchronize · {err:#}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn sequence_time_at(&self, x: Pixels) -> Option<f64> {

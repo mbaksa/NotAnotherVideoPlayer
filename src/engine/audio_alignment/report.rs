@@ -60,7 +60,7 @@ fn status(clip: &SequenceClip) -> &'static str {
     if !clip.placed() {
         "not synchronized"
     } else if clip.island.is_some() {
-        "audio, only with its island (after the end)"
+        "audio, only with its island"
     } else if clip.file_name_time {
         "file-name time"
     } else if clip.timestamp_aligned {
@@ -163,8 +163,8 @@ fn render(sequence: &Sequence, timeline: &Path) -> String {
     section(
         &mut out,
         "Islands (~n): synchronized only among themselves",
-        "They share sound with each other but not with the timeline, and no camera clock ties them to it: \
-         each island is after the end of the sequence, its clips in step. ~1, ~2… number the islands.",
+        "They share sound with each other but not with the timeline: each island's clips are in step, \
+         the island itself after the end of the sequence or where its sync target was. ~1, ~2… number the islands.",
         &|clip| clip.island.is_some(),
     );
     section(

@@ -92,6 +92,9 @@ pub enum Icon {
     /// Skipping the time between recordings (NAVP's own: an arrow over a
     /// gap between two clips).
     SkipGaps,
+    /// Choosing the clip to synchronize the others to (NAVP's own: a
+    /// target's crosshair).
+    SyncTarget,
     Barcode,
     Copy,
     LinkedFolder,
@@ -173,6 +176,7 @@ impl Icon {
             Pip => "navp-pip",
             AudioFollowsVideo => "navp-audio-follows-video",
             SkipGaps => "navp-skip-gaps",
+            SyncTarget => "navp-sync-target",
             Barcode => "navp-barcode",
             LinkedFolder => "navp-linked-folder",
             ControlsBeside => "view-bottom-pane",
@@ -309,6 +313,7 @@ const ALL: &[Icon] = &[
     Icon::Pip,
     Icon::AudioFollowsVideo,
     Icon::SkipGaps,
+    Icon::SyncTarget,
     Icon::Barcode,
     Icon::Copy,
     Icon::LinkedFolder,
@@ -526,6 +531,9 @@ impl AssetSource for Assets {
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
+            if name == "navp-sync-target" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M12 1.5v4M12 18.5v4M1.5 12h4M18.5 12h4"/></svg>"#)));
+            }
             if name == "navp-barcode" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-width="2" d="M3 5v14M9 5v14M15 5v14M21 5v14"/><path d="M6 5v14M12 5v14M18 5v14"/></svg>"#)));
             }
@@ -582,6 +590,7 @@ impl AssetSource for Assets {
             "navp-pip",
             "navp-audio-follows-video",
             "navp-skip-gaps",
+            "navp-sync-target",
         ] {
             let asset = format!("icons/{name}.svg");
             if asset.starts_with(path) && !BUNDLED_ICONS.iter().any(|(n, _)| *n == name) {
