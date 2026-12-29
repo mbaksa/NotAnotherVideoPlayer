@@ -913,12 +913,46 @@ fn place(sources: &mut [Source], anchor: usize, index: usize, found: &Pairing) {
     };
 }
 
+/// The camera's track: its key and label. A camera's recordings in another
+/// gamma or gamut (S-Log3 and S-Cinetone, say) go on a track of their own,
+/// as each needs its own color transform.
 fn camera_group(path: &Path, media: &MediaInfo, has_video: bool) -> (String, String) {
     let parent = path.parent().unwrap_or(Path::new("."));
     if !has_video {
         let label = parent.file_name().and_then(|name| name.to_str()).unwrap_or("Recorder");
         return (format!("audio:{}", parent.display()), label.to_owned());
     }
+    let (key, label) = camera_only(path, parent, media);
+    match picture_look(media) {
+        Some(look) => (format!("{key}:look:{}", look.to_ascii_lowercase()), format!("{label} · {look}")),
+        None => (key, label),
+    }
+}
+
+/// The gamma and gamut the camera says it recorded in (Sony's metadata),
+/// short as cameras show them: `S-Log3 / S-Gamut3.Cine`, `S-Cinetone / Rec709`.
+fn picture_look(media: &MediaInfo) -> Option<String> {
+    let camera = media.camera.as_ref()?;
+    let name = |value: &Option<String>| {
+        let value = value.as_deref().map(str::trim).filter(|v| !v.is_empty())?;
+        let value = match value.strip_suffix("-cine") {
+            Some(base) => format!("{base}.cine"),
+            None => value.to_owned(),
+        };
+        let words: Vec<String> = value
+            .split('-')
+            .map(|word| {
+                let mut chars = word.chars();
+                chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+            })
+            .collect();
+        Some(words.join("-").replace(".cine", ".Cine"))
+    };
+    let gamma = name(&camera.capture_gamma)?;
+    Some(name(&camera.capture_gamut).map_or_else(|| gamma.clone(), |gamut| format!("{gamma} / {gamut}")))
+}
+
+fn camera_only(path: &Path, parent: &Path, media: &MediaInfo) -> (String, String) {
     let model = media.camera.as_ref().and_then(|camera| camera.model.as_deref());
     let serial = media
         .metadata
@@ -1259,6 +1293,31 @@ pub fn surveillance_sequence(path: &Path, duration: Option<f64>) -> Option<crate
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cameras_gammas_go_on_tracks_of_their_own() {
+        let media = |gamma: &str, gamut: &str| MediaInfo {
+            camera: Some(crate::engine::CameraMetadata {
+                model: Some("ILCE-7M4".into()),
+                capture_gamma: Some(gamma.into()),
+                capture_gamut: Some(gamut.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let path = Path::new("/card/PRIVATE/M4ROOT/CLIP/C0001.MP4");
+        let log = camera_group(path, &media("s-log3", "s-gamut3"), true);
+        let log_cine = camera_group(path, &media("s-log3-cine", "s-gamut3-cine"), true);
+        let cinetone = camera_group(path, &media("s-cinetone", "rec709"), true);
+        assert_ne!(log.0, log_cine.0);
+        assert_ne!(log.0, cinetone.0);
+        assert_eq!(log, camera_group(path, &media("s-log3", "s-gamut3"), true));
+        assert!(log.1.ends_with("· S-Log3 / S-Gamut3"), "{}", log.1);
+        assert!(cinetone.1.ends_with("· S-Cinetone / Rec709"), "{}", cinetone.1);
+        assert!(log_cine.1.ends_with("· S-Log3.Cine / S-Gamut3.Cine"), "{}", log_cine.1);
+        // No metadata: the camera alone, as before.
+        assert!(!camera_group(path, &MediaInfo::default(), true).0.contains(":look:"));
+    }
 
     #[test]
     fn lenses_of_one_camera_end_together() {
