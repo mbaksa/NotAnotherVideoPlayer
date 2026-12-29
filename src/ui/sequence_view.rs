@@ -3519,6 +3519,9 @@ impl PlayerView {
                             .bottom(px(lanes_h + 30.))
                             .left(px((x - label_w / 2.).clamp(0., (lanes_w - label_w).max(0.))))
                             .px_1()
+                            // The card's padding: the time stands exactly where
+                            // it stands in the card, so it seems to glide on.
+                            .py(px(2.))
                             .rounded(px(3.))
                             .bg(t.popup)
                             .border_1()
