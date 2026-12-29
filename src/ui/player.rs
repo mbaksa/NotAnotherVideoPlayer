@@ -1964,6 +1964,14 @@ impl PlayerView {
 
     pub fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sample_frame_rate();
+        // The pointer left the window over the fullscreen controls (onto
+        // another screen below): the hover-exit may never come, or come
+        // while the window still counts as hovered at the last position.
+        // Without this the controls stayed up for good.
+        if self.pointer_over_controls && !window.is_window_hovered() && self.drag.is_none() {
+            self.pointer_over_controls = false;
+            cx.notify();
+        }
         // Sound alone brings no frames: its time moves on with the tick.
         self.update_time_readout(None, cx);
         // The playlist playing, for settings made for it (`media_overrides`).
@@ -3066,6 +3074,14 @@ impl PlayerView {
                         } else {
                             format!(" · {} unmatched at the end", report.unmatched.len())
                         };
+                        for (n, names) in report.islands.iter().enumerate() {
+                            log::info!("Island {} in {}: {}", n + 1, path.display(), names.join(", "));
+                        }
+                        let islands = match report.islands.len() {
+                            0 => String::new(),
+                            1 => format!(" · {} in step only with each other, after the end", report.islands[0].len()),
+                            n => format!(" · {n} groups in step only within themselves, after the end"),
+                        };
                         let timestamps = if report.timestamp_aligned == 0 {
                             String::new()
                         } else {
@@ -3124,7 +3140,7 @@ impl PlayerView {
                             )
                         } else {
                             format!(
-                                "Sequence “{name}” · in the playlist · {} clips synced to {}{timestamps}{edited}{unmatched}{drift}",
+                                "Sequence “{name}” · in the playlist · {} clips synced to {}{timestamps}{edited}{islands}{unmatched}{drift}",
                                 report.matched,
                                 report.reference
                             )
