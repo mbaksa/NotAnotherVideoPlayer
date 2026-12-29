@@ -8,13 +8,41 @@
 /// A normalized searchable field. Reuse it across queries when the data is unchanged.
 pub(crate) struct SearchField {
     chars: Vec<char>,
+    /// Where words start: after a space or `.`, `_`, `-`…, at a capital
+    /// inside a word (`KlapaKmeti`), and where letters and digits meet
+    /// (`Kmeti2024`, `C0324`), as file names avoid spaces.
+    starts: Vec<bool>,
     /// Whether letters in order count (names), or only the word itself (paths).
     loose: bool,
 }
 
 impl SearchField {
     pub(crate) fn new(text: &str) -> Self {
-        Self { chars: text.to_lowercase().chars().collect(), loose: true }
+        let original: Vec<char> = text.chars().collect();
+        let mut chars = Vec::with_capacity(original.len());
+        let mut starts = Vec::with_capacity(original.len());
+        for (i, &c) in original.iter().enumerate() {
+            let before = i.checked_sub(1).map(|j| original[j]);
+            let after = original.get(i + 1).copied();
+            let start = match before {
+                None => true,
+                Some(b) if !b.is_alphanumeric() => true,
+                Some(b) if !c.is_alphanumeric() => !b.is_alphanumeric(),
+                // camelCase, and the last capital of a run before lower case (`HTTPServer`).
+                Some(b)
+                    if c.is_uppercase()
+                        && (b.is_lowercase() || (b.is_uppercase() && after.is_some_and(char::is_lowercase))) =>
+                {
+                    true
+                }
+                Some(b) => b.is_numeric() != c.is_numeric(),
+            };
+            for (k, lower) in c.to_lowercase().enumerate() {
+                chars.push(lower);
+                starts.push(start && k == 0);
+            }
+        }
+        Self { chars, starts, loose: true }
     }
 
     /// A field matched by what was typed as it is (a path: in a long one,
@@ -43,14 +71,17 @@ impl SearchQuery {
     pub(crate) fn score(&self, fields: &[SearchField]) -> Option<u64> {
         let mut total = 0u64;
         for token in &self.tokens {
-            let best = fields.iter().filter_map(|field| token_score(token, &field.chars, field.loose)).max()?;
+            let best = fields.iter().filter_map(|field| token_score(token, field)).max()?;
             total = total.saturating_add(best);
         }
         Some(total)
     }
 }
 
-fn token_score(token: &[char], text: &[char], loose: bool) -> Option<u64> {
+fn token_score(token: &[char], field: &SearchField) -> Option<u64> {
+    let (text, loose) = (&field.chars[..], field.loose);
+    // A word starts at `i` (or the text ends there).
+    let word_at = |i: usize| text.get(i).is_none_or(|c| !c.is_alphanumeric()) || field.starts[i];
     if token.len() > text.len() {
         return None;
     }
@@ -63,8 +94,8 @@ fn token_score(token: &[char], text: &[char], loose: bool) -> Option<u64> {
     let mut best = None;
     for (start, window) in text.windows(token.len()).enumerate() {
         if window == token {
-            let starts = start == 0 || !text[start - 1].is_alphanumeric();
-            let ends = text.get(start + token.len()).is_none_or(|c| !c.is_alphanumeric());
+            let starts = field.starts[start];
+            let ends = word_at(start + token.len());
             let score = match (starts, ends) {
                 (true, true) => 450,
                 (true, false) => 400,
@@ -88,7 +119,7 @@ fn token_score(token: &[char], text: &[char], loose: bool) -> Option<u64> {
             if matched == 0 {
                 first = i;
             }
-            initials &= i == 0 || !text[i - 1].is_alphanumeric();
+            initials &= field.starts[i];
             matched += 1;
             if matched == token.len() {
                 let gaps = i - first + 1 - matched;
@@ -144,6 +175,18 @@ mod tests {
         assert_eq!(score("kmeti", &["Kmetija"]), Some(500));
         assert_eq!(score("kmeti", &["Kmetija u selu"]), Some(500));
         assert_eq!(score("meti", &["Kmetija"]), Some(300));
+    }
+
+    #[test]
+    fn file_names_have_words_without_spaces() {
+        for name in ["Klapa_Kmeti.mp4", "klapa-kmeti-2024", "KlapaKmeti", "Kmeti2024", "KMETIVideo"] {
+            assert_eq!(score("kmeti", &[name]).map(|s| s >= 450), Some(true), "{name}");
+        }
+        assert_eq!(score("0324", &["C0324.MP4"]), Some(450));
+        assert_eq!(score("video", &["KMETIVideo"]), Some(450));
+        // Inside a word it is still only part of one.
+        assert_eq!(score("meti", &["Kmetija"]), Some(300));
+        assert_eq!(score("kk", &["KlapaKmeti"]).map(|s| s > 0), Some(true));
     }
 
     #[test]
