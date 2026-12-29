@@ -297,9 +297,9 @@ pub enum LaneThumbnails {
 /// the picture there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HoverPicture {
-    #[default]
     Show,
     /// Not while the timeline is dragged or glides on (kinetic scrolling).
+    #[default]
     NotWhileScrolling,
     Hide,
 }
