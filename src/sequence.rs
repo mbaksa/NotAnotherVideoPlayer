@@ -56,8 +56,11 @@ pub struct Clip {
     pub source_start: f64,
     /// The color NAVP gave it (a Resolve clip color name), if any.
     pub color: Option<String>,
-    /// How NAVP placed it: "audio", "recording_timestamp", "file_name_time", "unmatched".
+    /// How NAVP placed it: "audio", "recording_timestamp", "file_name_time",
+    /// "island" (in step only with its island, after the end), "unmatched".
     pub timing: Option<String>,
+    /// Its island's number (from 1), when `timing` is "island".
+    pub island: Option<usize>,
     /// How sure NAVP was of its sound's match, 0 to 1.
     pub confidence: Option<f64>,
     /// How fast its clock runs against the reference's, in parts per
@@ -174,6 +177,7 @@ impl Sequence {
                         source_start,
                         color: navp["color"].as_str().map(str::to_owned),
                         timing: navp["timing"].as_str().map(str::to_owned),
+                        island: navp["island"].as_u64().map(|n| n as usize),
                         confidence: navp["audio_match"].as_f64(),
                         drift: navp["drift_ppm"]
                             .as_f64()

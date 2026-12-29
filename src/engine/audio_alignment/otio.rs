@@ -103,11 +103,14 @@ fn clip_json(
     let target = clip.path.to_str().unwrap_or(url.as_str());
     let file = clip.path.file_name().unwrap_or(clip.path.as_os_str()).to_string_lossy();
     // OTIO carries no clip color that Resolve reads, so the name shows
-    // how the clip was placed: "*" approximately, "x" not at all.
+    // how the clip was placed: "*" approximately, "~" only with the others
+    // of its island (after the timeline's end), "x" not at all.
     let name = if !options.mark_names {
         file.to_string()
     } else if !clip.placed() {
         format!("x {file}")
+    } else if let Some(island) = clip.island {
+        format!("~{island} {file}")
     } else if clip.approximate() {
         format!("* {file}")
     } else {
@@ -119,7 +122,9 @@ fn clip_json(
     };
     let trim = source_range(duration);
     let available = source_range(time(available, source.rate));
-    let timing = if clip.file_name_time {
+    let timing = if clip.island.is_some() {
+        "island"
+    } else if clip.file_name_time {
         "file_name_time"
     } else if clip.timestamp_aligned {
         "recording_timestamp"
@@ -129,7 +134,7 @@ fn clip_json(
         "unmatched"
     };
     let mut metadata = json!({"navp": {"audio_match": clip.confidence, "stream_index": stream, "timing": timing,
-        "edited": clip.edited, "drift_ppm": clip.drift_ppm, "drift_error_seconds": clip.drift_error(),
+        "edited": clip.edited, "island": clip.island, "drift_ppm": clip.drift_ppm, "drift_error_seconds": clip.drift_error(),
         "color": options.colors.of(clip).map(|color| color.name())}});
     if clip.video.is_some() && clip.audio.is_some() {
         metadata["Resolve_OTIO"] = json!({"Link Group ID": group});
@@ -189,6 +194,7 @@ mod tests {
             drift_ppm: None,
             edited: false,
             file_name_time: false,
+            island: None,
         };
         let mut next = clip.clone();
         next.start = 881 * SYNC_RATE as i64 + 7_000;
@@ -214,6 +220,7 @@ mod tests {
             drift_ppm: None,
             edited: false,
             file_name_time: false,
+            island: None,
         };
         let mut next = clip.clone();
         next.start = 98 * (SYNC_RATE as i64 / 25);
@@ -255,6 +262,7 @@ mod tests {
                         drift_ppm: None,
                         edited: false,
                         file_name_time: false,
+                        island: None,
                     }],
                 },
                 SequenceTrack {
@@ -272,6 +280,7 @@ mod tests {
                         drift_ppm: None,
                         edited: false,
                         file_name_time: false,
+                        island: None,
                     }],
                 },
             ],

@@ -832,6 +832,10 @@ fn clip_lines(clip: &Clip, fps: f64, one_way: bool) -> Vec<(String, bool)> {
         },
         Some("recording_timestamp") => "Placed by its recording time (approximately)".to_owned(),
         Some("file_name_time") => "Placed by the time in its name".to_owned(),
+        Some("island") => match clip.island {
+            Some(n) => format!("Synchronized only with island {n} (after the end)"),
+            None => "Synchronized only with its island (after the end)".to_owned(),
+        },
         Some("unmatched") => "Not synchronized".to_owned(),
         _ => return lines,
     };

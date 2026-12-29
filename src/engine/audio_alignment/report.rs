@@ -59,6 +59,8 @@ pub(super) fn track_labels(tracks: &[SequenceTrack]) -> Vec<String> {
 fn status(clip: &SequenceClip) -> &'static str {
     if !clip.placed() {
         "not synchronized"
+    } else if clip.island.is_some() {
+        "audio, only with its island (after the end)"
     } else if clip.file_name_time {
         "file-name time"
     } else if clip.timestamp_aligned {
@@ -112,12 +114,16 @@ fn render(sequence: &Sequence, timeline: &Path) -> String {
     if by_name > 0 {
         let _ = writeln!(out, "  Placed by file-name time: {by_name} (to the second the recorder wrote)");
     }
-    let audio = count(|c| c.confidence.is_some() && !c.edited);
+    let audio = count(|c| c.confidence.is_some() && !c.edited && c.island.is_none());
+    let islands = count(|c| c.island.is_some());
     let approximate = count(|c| c.placed() && c.approximate());
     let lost = count(|c| !c.placed());
     if by_name == 0 || audio + approximate > 0 {
         let _ = writeln!(out, "  Synchronized by audio:  {audio}");
         let _ = writeln!(out, "  Approximate (*):        {approximate}");
+    }
+    if islands > 0 {
+        let _ = writeln!(out, "  Only with their island (~): {islands}");
     }
     let _ = writeln!(out, "  Not synchronized (x):   {lost}");
     let _ = writeln!(out);
@@ -153,6 +159,13 @@ fn render(sequence: &Sequence, timeline: &Path) -> String {
         "Approximate (*): check these",
         "Placed by the camera clock (to about a second), or only the larger part of an edited clip matches.",
         &|clip| clip.placed() && clip.approximate(),
+    );
+    section(
+        &mut out,
+        "Islands (~n): synchronized only among themselves",
+        "They share sound with each other but not with the timeline, and no camera clock ties them to it: \
+         each island is after the end of the sequence, its clips in step. ~1, ~2… number the islands.",
+        &|clip| clip.island.is_some(),
     );
     section(
         &mut out,
@@ -222,6 +235,7 @@ mod tests {
             drift_ppm: None,
             edited: false,
             file_name_time: false,
+            island: None,
         }
     }
 

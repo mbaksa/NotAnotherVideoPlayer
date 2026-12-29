@@ -160,6 +160,9 @@ struct SequenceClip {
     edited: bool,
     /// Placed by the time stamp in its file name (surveillance cameras).
     file_name_time: bool,
+    /// Synchronized only with others that share no sound with the main
+    /// timeline (an "island", numbered from 1), after the timeline's end.
+    island: Option<usize>,
 }
 
 impl SequenceClip {
@@ -253,6 +256,9 @@ pub(crate) struct ExportReport {
     pub failed: Option<String>,
     /// The clips in the order they were placed (the reference first).
     pub placed_order: Vec<PathBuf>,
+    /// Recordings synchronized only among themselves, each island's names:
+    /// after the timeline's end, as nothing ties them to it.
+    pub islands: Vec<Vec<String>>,
 }
 
 /// How a synchronization goes, as it goes (`synchronize_to_otio`).
@@ -539,6 +545,7 @@ pub(crate) fn sequence_from_names_to_otio(
                 drift_ppm: None,
                 edited: false,
                 file_name_time: false,
+                island: None,
             },
             time,
             fps,
@@ -723,6 +730,7 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
             drift_ppm: None,
             edited: false,
             file_name_time: false,
+            island: None,
         },
         group,
         label,
@@ -913,6 +921,95 @@ fn pair(anchor: &Source, candidate: &Source, near: Option<i64>, directory: &Path
         drift_ppm: timing.filter(|t| t.drift_ppm != 0.0).map(|t| t.drift_ppm),
         edited,
     })
+}
+
+/// How strongly a recording asks to be the reference: the longest links the
+/// most clips. A separate recorder wins over a camera of about the same
+/// length, but songs cut from the desk do not stand in for a camera that
+/// ran all evening.
+fn reference_weight(source: &Source) -> u64 {
+    let samples = source.features.as_ref().map_or(0, |f| f.samples);
+    if source.clip.video.is_none() { samples.saturating_mul(5) / 4 } else { samples }
+}
+
+/// The least match that joins recordings into an island. On the BFS shoot
+/// true matches were 0.71 and more, wrong ones 0.43 and less.
+const ISLAND_MATCH: f32 = 0.6;
+
+/// One recording of an island: (index, start within the island, match,
+/// drift in ppm, edited).
+type IslandMember = (usize, i64, f32, Option<f64>, bool);
+
+/// Recordings that share no sound with the timeline may share it with each
+/// other (a stretch no camera recorded with the reference): each such group
+/// is synchronized around its own longest recording, as the timeline is
+/// around the reference. An island a camera clock ties to the timeline (one
+/// of its recordings by a camera placed there) goes there; the others are
+/// returned, to go after the timeline's end.
+fn islands(sources: &mut [Source], directory: &Path) -> Vec<Vec<IslandMember>> {
+    let mut floating = Vec::new();
+    // Tried as a seed, or in an island already.
+    let mut taken: HashSet<usize> = HashSet::new();
+    loop {
+        let free = |taken: &HashSet<usize>| -> Vec<usize> {
+            (0..sources.len())
+                .filter(|i| !taken.contains(i) && !sources[*i].clip.placed())
+                .filter(|&i| sources[i].features.as_ref().is_some_and(Features::usable))
+                .collect()
+        };
+        let candidates = free(&taken);
+        if candidates.len() < 2 {
+            break;
+        }
+        let Some(&seed) = candidates.iter().max_by_key(|&&i| reference_weight(&sources[i])) else { break };
+        taken.insert(seed);
+        let mut members: Vec<IslandMember> = vec![(seed, 0, 1.0, None, false)];
+        let mut queue = VecDeque::from([0usize]);
+        while let Some(at) = queue.pop_front() {
+            let (anchor, anchor_start, _, anchor_drift, _) = members[at];
+            let group = &sources[anchor].group;
+            // Stricter than the timeline: no reference vouches for the
+            // stretch, and a camera's own clips follow one another (on the
+            // BFS shoot, weak matches between them were all wrong).
+            let found: Vec<_> = free(&taken)
+                .into_iter()
+                .filter(|&i| sources[i].group != *group)
+                .filter_map(|i| Some((i, pair(&sources[anchor], &sources[i], None, directory)?)))
+                .filter(|(_, pairing)| pairing.confidence >= ISLAND_MATCH)
+                .collect();
+            for (index, pairing) in found {
+                taken.insert(index);
+                let drift = match (anchor_drift, pairing.drift_ppm) {
+                    (None, None) => None,
+                    (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+                };
+                members.push((index, anchor_start + pairing.offset, pairing.confidence, drift, pairing.edited));
+                queue.push_back(members.len() - 1);
+            }
+        }
+        if members.len() < 2 {
+            continue;
+        }
+        // A camera clock ties it to the timeline: where its clips by a
+        // camera already there say.
+        let tie =
+            members.iter().find_map(|&(index, at, ..)| Some(estimate_from_same_camera(&sources[index], sources)? - at));
+        match tie {
+            Some(shift) => {
+                for (index, at, confidence, drift_ppm, edited) in members {
+                    let clip = &mut sources[index].clip;
+                    clip.start = shift + at;
+                    clip.confidence = Some(confidence);
+                    clip.drift_ppm = drift_ppm;
+                    clip.edited = edited;
+                    // By the clock, as far as the timeline is concerned.
+                    clip.timestamp_aligned = true;
+                }
+            }
+            None => floating.push(members),
+        }
+    }
+    floating
 }
 
 /// Put `index` on the timeline as `found` places it against `anchor`.
@@ -1166,15 +1263,7 @@ fn assemble(
     let reference = if let Some(path) = requested_reference {
         eligible.find(|(_, s)| s.clip.path == path).context("The selected reference clip has no usable audio")?
     } else {
-        eligible
-            // The longest recording links the most clips. A separate recorder
-            // wins over a camera of about the same length, but songs cut from
-            // the desk do not stand in for a camera that ran all evening.
-            .max_by_key(|(_, s)| {
-                let samples = s.features.as_ref().map_or(0, |f| f.samples);
-                if s.clip.video.is_none() { samples.saturating_mul(5) / 4 } else { samples }
-            })
-            .context("No usable reference audio was found")?
+        eligible.max_by_key(|(_, s)| reference_weight(s)).context("No usable reference audio was found")?
     }
     .0;
     let mut aligned = VecDeque::from([reference]);
@@ -1210,17 +1299,39 @@ fn assemble(
         }
     }
     place_by_recording_times(sources);
+    let floating = islands(sources, directory);
     let mut by_time: Vec<usize> =
         (0..sources.len()).filter(|i| !order.contains(i) && sources[*i].clip.placed()).collect();
     by_time.sort_by_key(|&i| sources[i].clip.start);
     order.extend(by_time);
-    let placed_order = order.iter().map(|&i| sources[i].clip.path.clone()).collect();
-    let matched = sources.iter().filter(|s| s.clip.confidence.is_some()).count();
-    anyhow::ensure!(matched > 1, "No reliable shared audio was found between the selected recordings");
     let timestamp_aligned = sources.iter().filter(|s| s.clip.timestamp_aligned).count();
     let placed = |s: &&Source| s.clip.placed();
     let earliest = sources.iter().filter(placed).map(|s| s.clip.start).min().unwrap_or(0);
-    let after = sources.iter().filter(placed).map(|s| s.clip.start + s.clip.duration - earliest).max().unwrap_or(0);
+    let mut after = sources.iter().filter(placed).map(|s| s.clip.start + s.clip.duration - earliest).max().unwrap_or(0);
+    // Islands no clock ties to the timeline: one after another after its end.
+    let mut island_names = Vec::new();
+    for (number, members) in floating.into_iter().enumerate() {
+        let first = members.iter().map(|m| m.1).min().unwrap_or(0);
+        let start = earliest + after + waveform::SYNC_RATE as i64 - first;
+        let mut names = Vec::new();
+        for &(index, at, confidence, drift_ppm, edited) in &members {
+            let clip = &mut sources[index].clip;
+            clip.start = start + at;
+            clip.confidence = Some(confidence);
+            clip.drift_ppm = drift_ppm;
+            clip.edited = edited;
+            clip.island = Some(number + 1);
+            after = after.max(clip.start + clip.duration - earliest);
+            names.push(file_name(&clip.path));
+        }
+        let mut members: Vec<_> = members.iter().map(|m| m.0).collect();
+        members.sort_by_key(|&i| sources[i].clip.start);
+        order.extend(members);
+        island_names.push(names);
+    }
+    let placed_order = order.iter().map(|&i| sources[i].clip.path.clone()).collect();
+    let matched = sources.iter().filter(|s| s.clip.confidence.is_some()).count();
+    anyhow::ensure!(matched > 1, "No reliable shared audio was found between the selected recordings");
     let fps = sources.iter().filter_map(|s| s.fps).next().unwrap_or(25.0);
     let mut tracks = Vec::new();
     let reference_path = sources[reference].clip.path.clone();
@@ -1267,6 +1378,7 @@ fn assemble(
         corrected: Vec::new(),
         failed: None,
         placed_order,
+        islands: island_names,
     };
     Ok((Sequence { name, fps, reference: reference_path, tracks, markers: Vec::new(), wall_clock: None }, report))
 }
@@ -1331,6 +1443,7 @@ pub fn surveillance_sequence(path: &Path, duration: Option<f64>) -> Option<crate
         source_start: 0.0,
         color: None,
         timing: Some("file_name_time".to_owned()),
+        island: None,
         confidence: None,
         drift: None,
     };
@@ -1518,6 +1631,7 @@ mod tests {
                 drift_ppm: None,
                 edited: false,
                 file_name_time: false,
+                island: None,
             },
             group: group.into(),
             label: group.into(),
@@ -1535,6 +1649,67 @@ mod tests {
             estimate_from_same_camera(&candidate, &[inconsistent, source("Camera A", 100, 8_000, Some(0.9))]),
             None
         );
+    }
+
+    #[test]
+    fn recordings_sharing_sound_only_with_each_other_make_an_island() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("navp-island-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let result = (|| {
+            // Bursts of noise; `spacing` sets their rhythm, so the two
+            // recordings share nothing.
+            let noise = |seed: u32, seconds: usize, spacing: usize| {
+                let mut rng = seed;
+                (0..waveform::SYNC_RATE * seconds)
+                    .map(|i| {
+                        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                        ((rng >> 16) as i16) / if i % (spacing + i / 950) < 510 { 1 } else { 6 }
+                    })
+                    .collect::<Vec<i16>>()
+            };
+            let (main, other) = (noise(1340, 12, 3000), noise(977, 10, 4300));
+            let rate = waveform::SYNC_RATE;
+            // The island's two in folders of their own: two recorders.
+            let files = [
+                ("main.wav", &main[..]),
+                ("main part.wav", &main[3 * rate..7 * rate]),
+                ("b/island.wav", &other[..]),
+                ("c/island part.wav", &other[2 * rate..6 * rate]),
+            ];
+            for (name, pcm) in files {
+                let path = root.join(name);
+                std::fs::create_dir_all(path.parent().unwrap())?;
+                write_wav(&path, pcm)?;
+            }
+            let output = root.join("synced.otio");
+            let report = synchronize_to_otio(
+                files.iter().map(|(name, _)| root.join(name)).collect(),
+                None,
+                &EngineConfig::default(),
+                &root,
+                &output,
+                &ExportOptions::default(),
+                &|_| {},
+            )?;
+            assert!(report.failed.is_none());
+            assert_eq!(report.reference, "main");
+            assert!(report.unmatched.is_empty(), "{:?}", report.unmatched);
+            assert_eq!(report.islands.len(), 1);
+            let sequence = crate::sequence::Sequence::load(&output)?;
+            let clip = |name: &str| {
+                sequence.tracks.iter().flat_map(|t| &t.clips).find(|c| c.path.ends_with(name)).cloned().unwrap()
+            };
+            let (island, part) = (clip("island.wav"), clip("island part.wav"));
+            assert_eq!(island.timing.as_deref(), Some("island"));
+            assert_eq!(island.island, Some(1));
+            // In step with each other, after the timeline's end.
+            assert!((part.start - island.start - 2.0).abs() < 0.01, "{} {}", part.start, island.start);
+            assert!(island.start >= clip("main.wav").start + 12.0);
+            assert_eq!(clip("main part.wav").timing.as_deref(), Some("audio"));
+            anyhow::Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&root);
+        result
     }
 
     #[test]
@@ -1669,12 +1844,13 @@ mod tests {
             &|_| {},
         )?;
         eprintln!(
-            "{:.1} s: {} matched to {}, {} by recording time, edited {:?}, unmatched {:?}, largest drift {:?}",
+            "{:.1} s: {} matched to {}, {} by recording time, edited {:?}, islands {:?}, unmatched {:?}, largest drift {:?}",
             started.elapsed().as_secs_f64(),
             report.matched,
             report.reference,
             report.timestamp_aligned,
             report.edited,
+            report.islands,
             report.unmatched,
             report.largest_drift
         );
