@@ -1023,12 +1023,12 @@ pub struct Settings {
     pub waveform_auto_audio: bool,
     pub waveform_auto_video: bool,
     pub audio_sync_import: bool,
-    /// Sync Files: write a .txt report next to an exported synchronized timeline.
+    /// Multicam & Sync: write a .txt report next to an exported synchronized timeline.
     pub sync_report: bool,
-    /// Sync Files: keep NAVP's script, which imports an exported timeline and colours
+    /// Multicam & Sync: keep NAVP's script, which imports an exported timeline and colours
     /// its clips, in Resolve's Workspace › Scripts › Edit › Not Another Video Player menu.
     pub sync_resolve_menu: bool,
-    /// Sync Files: begin clip names with "*" (approximate) or "x" (not synchronized).
+    /// Multicam & Sync: begin clip names with "*" (approximate) or "x" (not synchronized).
     pub sync_mark_names: bool,
     pub sync_color_synced: Option<ClipColor>,
     pub sync_color_approximate: Option<ClipColor>,

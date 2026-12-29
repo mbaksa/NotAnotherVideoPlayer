@@ -79,7 +79,7 @@ const SETTINGS_TABS: &[&str] = &[
     "Advanced",
     "Import Rules",
     "Barcode Quality",
-    "Sync Files",
+    "Multicam & Sync",
 ];
 
 /// A control bar button being dragged to another place in Preferences' list.
