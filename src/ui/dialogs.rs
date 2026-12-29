@@ -6579,9 +6579,9 @@ impl PlayerView {
                         self.choice(
                             "stream-quality",
                             vec![
-                                ("High".to_owned(), crate::settings::StreamQuality::High),
-                                ("Low in the grid".to_owned(), crate::settings::StreamQuality::Grid),
-                                ("Low".to_owned(), crate::settings::StreamQuality::Low),
+                                ("High (HQ)".to_owned(), crate::settings::StreamQuality::High),
+                                ("Adaptive: low in the grid (AQ)".to_owned(), crate::settings::StreamQuality::Grid),
+                                ("Low (LQ)".to_owned(), crate::settings::StreamQuality::Low),
                             ],
                             s.stream_quality,
                             |t, v, cx| {

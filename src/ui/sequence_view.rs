@@ -3251,11 +3251,11 @@ impl PlayerView {
                 d.child(div().text_size(px(11.)).text_color(t.accent).child(status))
             })
             .child(div().flex_1())
-            .child(self.sequence_chip(
+            .child(self.sequence_icon_chip(
                 "seq-skip",
-                if seq.skip_gaps { "Skip gaps ✓" } else { "Skip gaps" },
+                Icon::SkipGaps,
                 seq.skip_gaps,
-                "Skip the time between recordings (G)",
+                &format!("Skip the time between recordings (G): {}", if seq.skip_gaps { "on" } else { "off" }),
                 cx,
                 |this, cx| this.sequence_toggle_skip_gaps(cx),
             ))
@@ -3270,11 +3270,11 @@ impl PlayerView {
                 }))
             })
             .when(seq.grid_cameras().len() > 1, |d| {
-                d.child(self.sequence_chip(
+                d.child(self.sequence_icon_chip(
                     "seq-grid",
-                    "All cameras",
+                    Icon::CameraGrid,
                     seq.grid,
-                    "Show every camera at once (W) · click a picture to choose it, double-click to show it alone",
+                    "All cameras: show every camera at once (W) · click a picture to choose it, double-click to show it alone",
                     cx,
                     |this, cx| this.sequence_toggle_grid(cx),
                 ))
@@ -3288,25 +3288,34 @@ impl PlayerView {
                 ))
             })
             .when(seq.two_streams, |d| {
-                use StreamQuality::*;
-                let (label, next) = match self.settings.stream_quality {
-                    High => ("Quality: high", Grid),
-                    Grid => ("Quality: low in grid", Low),
-                    Low => ("Quality: low", High),
-                };
-                d.child(self.sequence_chip(
-                    "seq-quality",
-                    label,
-                    false,
-                    "Which stream of the cameras plays: the main one, or the smaller copy (easier to decode) · click for the next",
-                    cx,
-                    move |this, cx| {
-                        this.settings.stream_quality = next;
-                        this.settings.save();
-                        this.sequence_tick(cx);
-                        cx.notify();
-                    },
-                ))
+                let (label, what) = quality_label(self.settings.stream_quality);
+                d.child(
+                    div()
+                        .id("seq-quality")
+                        .flex_none()
+                        .px_1()
+                        .py(px(2.))
+                        .rounded(px(5.))
+                        .text_size(px(11.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .child(label)
+                        .tooltip(tooltip(
+                            format!(
+                                "{what} · which stream of the cameras plays: the main one, or the smaller copy (easier to decode)"
+                            ),
+                            t,
+                        ))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.open_stream_quality_menu(ev.position, cx);
+                            }),
+                        ),
+                )
             })
             .child(self.sequence_chip(
                 "seq-follow",
@@ -4276,6 +4285,55 @@ impl PlayerView {
         }
     }
 
+    /// A switch in the timeline's header as an icon, lit when on.
+    fn sequence_icon_chip(
+        &self,
+        id: &'static str,
+        icon: Icon,
+        on: bool,
+        tip: &str,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let t = self.theme;
+        div()
+            .id(id)
+            .flex_none()
+            .size(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .when(on, |d| d.bg(t.accent_soft))
+            .when(!on, |d| d.hover(|s| s.bg(t.hover)))
+            .child(super::widgets::icon(icon, px(14.), if on { t.text } else { t.text_dim }))
+            .tooltip(tooltip(tip.to_owned(), t))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
+            .into_any_element()
+    }
+
+    /// Which stream of surveillance cameras plays.
+    fn open_stream_quality_menu(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        use super::menu::MenuItem as M;
+        let now = self.settings.stream_quality;
+        let items = [StreamQuality::High, StreamQuality::Grid, StreamQuality::Low]
+            .into_iter()
+            .map(|choice| {
+                let (label, what) = quality_label(choice);
+                M::action(format!("{label}  {what}"), move |this, _, cx| {
+                    this.settings.stream_quality = choice;
+                    this.settings.save();
+                    this.sequence_tick(cx);
+                    cx.notify();
+                })
+                .selected(now == choice)
+            })
+            .collect();
+        self.open_menu_above(items, at, cx);
+    }
+
     fn sequence_chip(
         &self,
         id: &'static str,
@@ -4386,13 +4444,10 @@ impl PlayerView {
             let whole = (hi - lo).max(1e-3);
             let (a, b) = seq.view;
             let (tw, tx) = bar_thumb(w, ((a - lo) / whole) as f32, ((b - a) / whole) as f32);
-            if x < tx || x > tx + tw {
-                let at = lo + (x / w) as f64 * whole;
-                let half = (b - a) / 2.0;
-                seq.view = seq.clamp_view((at - half, at + half));
-            }
-            // Near an end of the thumb: that end moves (zoom); elsewhere the whole thumb.
-            let (tw, tx) = bar_thumb(w, ((seq.view.0 - lo) / whole) as f32, ((seq.view.1 - seq.view.0) / whole) as f32);
+            // Near an end of the thumb (where the resize cursor shows, a
+            // little outside it too): that end moves (zoom). Judged first,
+            // before a press beside the thumb brings it there, which left a
+            // narrow thumb (zoomed far in) never resized.
             let edge = if tw < 3.0 * GRIP {
                 None
             } else if (x - tx).abs() <= GRIP {
@@ -4402,6 +4457,11 @@ impl PlayerView {
             } else {
                 None
             };
+            if edge.is_none() && (x < tx || x > tx + tw) {
+                let at = lo + (x / w) as f64 * whole;
+                let half = (b - a) / 2.0;
+                seq.view = seq.clamp_view((at - half, at + half));
+            }
             seq.bar_drag = Some(BarDrag { from: x, view: seq.view, edge });
         }
         seq.panned = Some(Instant::now());
@@ -5267,4 +5327,15 @@ fn legend_chip(label: &str, swatch: Hsla, off: bool, t: Theme) -> gpui::Div {
         .when(off, |d| d.line_through())
         .child(mark)
         .child(label.to_owned())
+}
+
+/// A stream quality's short label in the timeline's header, and what it means.
+fn quality_label(quality: StreamQuality) -> (&'static str, &'static str) {
+    match quality {
+        StreamQuality::High => ("HQ", "High quality: the main stream"),
+        StreamQuality::Grid => {
+            ("AQ", "Adaptive quality: the main stream for the chosen camera, the smaller copy for the grid's others")
+        }
+        StreamQuality::Low => ("LQ", "Low quality: the smaller copy"),
+    }
 }

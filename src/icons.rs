@@ -81,6 +81,11 @@ pub enum Icon {
     /// Shown (an open eye) and hidden (a closed one).
     Reveal,
     Conceal,
+    /// Every camera at once (NAVP's own: four screens).
+    CameraGrid,
+    /// Skipping the time between recordings (NAVP's own: an arrow over a
+    /// gap between two clips).
+    SkipGaps,
     Barcode,
     Copy,
     LinkedFolder,
@@ -159,6 +164,8 @@ impl Icon {
             Filmstrip => "navp-filmstrip",
             Reveal => "view-reveal",
             Conceal => "view-conceal",
+            CameraGrid => "navp-camera-grid",
+            SkipGaps => "navp-skip-gaps",
             Barcode => "navp-barcode",
             LinkedFolder => "navp-linked-folder",
             ControlsBeside => "view-bottom-pane",
@@ -292,6 +299,8 @@ const ALL: &[Icon] = &[
     Icon::Filmstrip,
     Icon::Reveal,
     Icon::Conceal,
+    Icon::CameraGrid,
+    Icon::SkipGaps,
     Icon::Barcode,
     Icon::Copy,
     Icon::LinkedFolder,
@@ -494,6 +503,12 @@ impl AssetSource for Assets {
             if name == "navp-filmstrip" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M7 3v18M17 3v18M3 8h4m-4 8h4m10-8h4m-4 8h4M7 12h10"/></svg>"#)));
             }
+            if name == "navp-camera-grid" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="2.5" y="4" width="8.5" height="7" rx="1"/><rect x="13" y="4" width="8.5" height="7" rx="1"/><rect x="2.5" y="13" width="8.5" height="7" rx="1"/><rect x="13" y="13" width="8.5" height="7" rx="1"/></svg>"#)));
+            }
+            if name == "navp-skip-gaps" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
+            }
             if name == "navp-barcode" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-width="2" d="M3 5v14M9 5v14M15 5v14M21 5v14"/><path d="M6 5v14M12 5v14M18 5v14"/></svg>"#)));
             }
@@ -545,6 +560,8 @@ impl AssetSource for Assets {
             "navp-filmstrip",
             "navp-barcode",
             "navp-linked-folder",
+            "navp-camera-grid",
+            "navp-skip-gaps",
         ] {
             let asset = format!("icons/{name}.svg");
             if asset.starts_with(path) && !BUNDLED_ICONS.iter().any(|(n, _)| *n == name) {
