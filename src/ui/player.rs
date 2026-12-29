@@ -2999,6 +2999,7 @@ impl PlayerView {
                             task,
                             total: count,
                             read: 0,
+                            placing: None,
                         });
                     });
                 }

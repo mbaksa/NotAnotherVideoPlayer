@@ -933,6 +933,8 @@ pub(super) struct LiveSync {
     /// How many recordings there are, and how many were read so far.
     pub total: usize,
     pub read: usize,
+    /// While the clips are being placed: how many are, of all.
+    pub placing: Option<(usize, usize)>,
 }
 
 impl LiveSync {
@@ -946,6 +948,9 @@ impl LiveSync {
         }
         if self.placed {
             return ("Placing the clips".to_owned(), 99);
+        }
+        if let Some((n, of)) = self.placing.filter(|(_, of)| *of > 0) {
+            return (format!("Placing the clips · {n} of {of}"), (95 + 4 * n / of) as u8);
         }
         let done = self.analysed.values().filter(|d| **d >= 1.0).count();
         if done >= total {
@@ -1071,6 +1076,19 @@ impl PlayerView {
                 live.analysed.insert(path, done);
             }
             SyncEvent::Placed(order) => live.order = order,
+            SyncEvent::Placing(n, of) => {
+                // Many a second: the ring's words only when they change.
+                if live.placing == Some((n, of)) {
+                    return;
+                }
+                live.placing = Some((n, of));
+            }
+            // The timeline so far: its clips slide to where they are now.
+            SyncEvent::Rewritten if live.opened => {
+                let (path, order) = (live.path.clone(), std::mem::take(&mut live.order));
+                self.sequence_swap_placed(&path, &order, cx);
+            }
+            SyncEvent::Rewritten => {}
             SyncEvent::Sound(path, peaks) => {
                 live.sound.insert(path, peaks);
             }
@@ -1139,6 +1157,57 @@ impl PlayerView {
         // The view shows the whole timeline: the clips may go anywhere in it.
         seq.view = seq.fit_all();
         let end = seq.model.duration();
+        self.sequence_seek(position.min(end), cx);
+        self.sequence_slide_frames(cx);
+    }
+
+    /// The timeline so far of a synchronization placing its clips: the new
+    /// model in place of the old, its players and pictures kept (reopening
+    /// every few seconds would make them flicker), the clips sliding as in
+    /// `sequence_reopen_placed`.
+    fn sequence_swap_placed(&mut self, path: &Path, order: &[PathBuf], cx: &mut Context<Self>) {
+        const STAGGER: Duration = Duration::from_millis(90);
+        const LONGEST: Duration = Duration::from_millis(1200);
+        let Ok(model) = Sequence::load(path) else { return };
+        let position = self.sequence_position().unwrap_or(0.0);
+        let Some(seq) = self.sequence.as_mut().filter(|seq| seq.source.as_deref() == Some(path)) else { return };
+        let before: std::collections::HashMap<PathBuf, f64> =
+            seq.model.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.path.clone(), c.start))).collect();
+        let rows_before = clip_rows(&seq.model, &seq.cameras);
+        let chosen = seq.cameras.get(seq.active).map(|c| c.name.clone());
+        let cameras = model.cameras();
+        seq.active = chosen
+            .and_then(|name| cameras.iter().position(|c| c.name == name))
+            .or_else(|| cameras.iter().position(|c| c.video.is_some()))
+            .unwrap_or(0);
+        if matches!(seq.audio, AudioSource::Camera(_)) {
+            seq.audio = model.reference_camera(&cameras).map_or(AudioSource::FollowVideo, AudioSource::Camera);
+        }
+        seq.cameras = cameras;
+        seq.model = Arc::new(model);
+        let now = Instant::now();
+        let rows_now = clip_rows(&seq.model, &seq.cameras);
+        let moved: Vec<(&PathBuf, Option<usize>)> = order
+            .iter()
+            .chain(before.keys().filter(|p| !order.contains(p)))
+            .filter_map(|p| {
+                let to = seq.model.tracks.iter().flat_map(|t| &t.clips).find(|c| &c.path == p)?.start;
+                let from = *before.get(p)?;
+                let row = rows_before.get(p).copied().filter(|row| rows_now.get(p) != Some(row));
+                ((to - from).abs() > 1e-3 || row.is_some()).then_some((p, row))
+            })
+            .collect();
+        let step = if moved.len() > 1 { STAGGER.min(LONGEST / moved.len() as u32) } else { STAGGER };
+        for (i, (p, from_row)) in moved.into_iter().enumerate() {
+            seq.slides.insert(p.clone(), Slide { from: before[p], from_row, begin: now + step * i as u32 });
+        }
+        seq.view = seq.fit_all();
+        let end = seq.model.duration();
+        let grid = seq.grid;
+        // Cameras may have changed places: the grid's tiles follow theirs.
+        if grid {
+            self.sequence_set_tiles(position.min(end), cx);
+        }
         self.sequence_seek(position.min(end), cx);
         self.sequence_slide_frames(cx);
     }

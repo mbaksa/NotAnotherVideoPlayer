@@ -275,6 +275,13 @@ pub(crate) enum SyncEvent {
     Sound(PathBuf, std::sync::Arc<waveform::Peaks>),
     /// The order clips were placed in, before the timeline with them is written.
     Placed(Vec<PathBuf>),
+    /// How many recordings are placed so far, of all, while they are being
+    /// placed; each time the timeline so far is written, `Placed` and
+    /// `Rewritten` follow.
+    Placing(usize, usize),
+    /// The timeline in the destination file again, with the clips placed so
+    /// far (the rest after its end, by camera); `Written` comes at the end.
+    Rewritten,
 }
 
 pub(crate) fn synchronize_to_otio(
@@ -333,7 +340,25 @@ pub(crate) fn synchronize_to_otio(
         events(SyncEvent::Analysing(path, 1.0));
     }
     let requested_reference = requested_reference.map(std::fs::canonicalize).transpose()?;
-    let (sequence, report) = match assemble(&mut sources, requested_reference.as_deref(), directory, name) {
+    // The timeline as it is placed, at most every 1.5 s: to watch.
+    let mut last_written = std::time::Instant::now();
+    let mut last_placed = 0;
+    let mut placing = |sources: &[Source], reference: usize, order: &[usize]| {
+        events(SyncEvent::Placing(order.len(), sources.len()));
+        if order.len() == last_placed || last_written.elapsed() < std::time::Duration::from_millis(1500) {
+            return;
+        }
+        let partial = snapshot(sources, reference, name.clone());
+        let marks = ExportOptions { mark_names: false, report: false, ..options.clone() };
+        if otio::write(&partial, destination, &marks).is_ok() {
+            events(SyncEvent::Placed(order.iter().map(|&i| sources[i].clip.path.clone()).collect()));
+            events(SyncEvent::Rewritten);
+        }
+        last_written = std::time::Instant::now();
+        last_placed = order.len();
+    };
+    let assembled = assemble(&mut sources, requested_reference.as_deref(), directory, name.clone(), &mut placing);
+    let (sequence, report) = match assembled {
         Ok(done) => done,
         // Nothing in step: the clips stay by camera, a start for an editor.
         Err(err) => {
@@ -380,6 +405,48 @@ fn by_camera(sources: &[Source], name: String) -> Sequence {
         }
     }
     let reference = sources.first().map(|s| s.clip.path.clone()).unwrap_or_default();
+    Sequence { name, fps, reference, tracks, markers: Vec::new(), wall_clock: None }
+}
+
+/// The timeline while it is being placed: what is placed where it goes (the
+/// earliest at the start, as at the end), the rest after it, each camera's
+/// one after another, as `by_camera` has them.
+fn snapshot(sources: &[Source], reference: usize, name: String) -> Sequence {
+    let second = waveform::SYNC_RATE as i64;
+    let placed = |s: &&Source| s.clip.placed();
+    let earliest = sources.iter().filter(placed).map(|s| s.clip.start).min().unwrap_or(0);
+    let after = sources.iter().filter(placed).map(|s| s.clip.start + s.clip.duration - earliest).max().unwrap_or(0);
+    let reference_group = &sources[reference].group;
+    let mut rest: Vec<usize> = (0..sources.len()).filter(|&i| !sources[i].clip.placed()).collect();
+    rest.sort_by(|&a, &b| {
+        let (a, b) = (&sources[a], &sources[b]);
+        (a.recording_start.is_none(), a.recording_start, &a.clip.path).cmp(&(
+            b.recording_start.is_none(),
+            b.recording_start,
+            &b.clip.path,
+        ))
+    });
+    let mut ends: HashMap<&str, i64> = HashMap::new();
+    let mut entries = Vec::new();
+    let placed_first =
+        std::iter::once(reference).chain((0..sources.len()).filter(|&i| i != reference && sources[i].clip.placed()));
+    for index in placed_first.chain(rest) {
+        let source = &sources[index];
+        let mut clip = source.clip.clone();
+        if clip.placed() {
+            clip.start -= earliest;
+        } else {
+            let end = ends.entry(source.group.as_str()).or_insert(after + second);
+            clip.start = *end;
+            *end += clip.duration + second;
+        }
+        let label = if index == reference { format!("{} · Reference", source.label) } else { source.label.clone() };
+        let guide = source.group != *reference_group && clip.video.is_some();
+        entries.push((label, source.group.clone(), clip, guide));
+    }
+    let fps = sources.iter().filter_map(|s| s.fps).next().unwrap_or(25.0);
+    let tracks = lay_out(entries, fps, 3);
+    let reference = sources[reference].clip.path.clone();
     Sequence { name, fps, reference, tracks, markers: Vec::new(), wall_clock: None }
 }
 
@@ -1253,11 +1320,16 @@ fn lay_out(entries: Vec<(String, String, SequenceClip, bool)>, fps: f64, overlap
     tracks
 }
 
+/// Hears the clips placed so far: (all sources, the reference, the order
+/// they were placed in).
+type Placing<'a> = dyn FnMut(&[Source], usize, &[usize]) + 'a;
+
 fn assemble(
     sources: &mut [Source],
     requested_reference: Option<&Path>,
     directory: &Path,
     name: String,
+    placing: &mut Placing,
 ) -> anyhow::Result<(Sequence, ExportReport)> {
     let mut eligible = sources.iter().enumerate().filter(|(_, s)| s.features.as_ref().is_some_and(Features::usable));
     let reference = if let Some(path) = requested_reference {
@@ -1285,17 +1357,19 @@ fn assemble(
             continue;
         }
         let anchor_group = &sources[anchor].group;
-        let matches: Vec<_> = sources
-            .iter()
-            .enumerate()
-            .filter(|(_, candidate)| !candidate.clip.placed())
-            .filter(|(_, candidate)| anchor == reference || candidate.group != *anchor_group)
-            .filter_map(|(index, candidate)| Some((index, pair(&sources[anchor], candidate, None, directory)?)))
+        let candidates: Vec<usize> = (0..sources.len())
+            .filter(|&i| !sources[i].clip.placed())
+            .filter(|&i| anchor == reference || sources[i].group != *anchor_group)
             .collect();
-        for (index, found) in matches {
-            place(sources, anchor, index, &found);
-            aligned.push_back(index);
-            order.push(index);
+        // Each placed as it is found (a pairing reads only the anchor and
+        // the candidate), so the timeline can be watched filling.
+        for index in candidates {
+            if let Some(found) = pair(&sources[anchor], &sources[index], None, directory) {
+                place(sources, anchor, index, &found);
+                aligned.push_back(index);
+                order.push(index);
+                placing(sources, reference, &order);
+            }
         }
     }
     place_by_recording_times(sources);
@@ -1746,7 +1820,11 @@ mod tests {
                     seen.lock().unwrap().push(match event {
                         SyncEvent::Written => "written".to_owned(),
                         SyncEvent::Analysing(path, done) if done >= 1.0 => format!("analysed {}", file_name(&path)),
-                        SyncEvent::Analysing(..) | SyncEvent::Reading(..) | SyncEvent::Sound(..) => return,
+                        SyncEvent::Analysing(..)
+                        | SyncEvent::Reading(..)
+                        | SyncEvent::Sound(..)
+                        | SyncEvent::Placing(..)
+                        | SyncEvent::Rewritten => return,
                         SyncEvent::Placed(order) => {
                             format!("placed {:?}", order.iter().map(|p| file_name(p)).collect::<Vec<_>>())
                         }
