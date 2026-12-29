@@ -37,6 +37,7 @@ mod playlist_settings;
 mod playlist_thumbnails;
 mod playlist_window;
 mod program;
+mod renaming;
 pub mod render;
 mod search_combo;
 mod sequence_view;

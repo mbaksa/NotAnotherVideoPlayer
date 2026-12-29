@@ -62,6 +62,8 @@ pub enum Dialog {
     SubclipTitle,
     /// The name of a new sequence or multicam (`naming.rs`).
     NewName,
+    /// A new name for playlist item's file, one of NAVP's own (`renaming.rs`).
+    RenameFile(u64),
     About,
     SubtitleFontLicense,
     License,
@@ -233,6 +235,15 @@ impl PlayerView {
                 let input = self.input("playlist_name", "Playlist name", window, cx);
                 let name = self.playlist_library.suggested_name(&format!("{} copy", self.playlist_library.name()));
                 input.update(cx, |i, cx| i.set_text(name, cx));
+                window.focus(&input.focus_handle(cx));
+            }
+            Dialog::RenameFile(id) => {
+                let input = self.input("rename_file", "File name", window, cx);
+                let stem = self
+                    .renamable_file(id)
+                    .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                    .unwrap_or_default();
+                input.update(cx, |i, cx| i.set_text(stem, cx));
                 window.focus(&input.focus_handle(cx));
             }
             Dialog::NewName => {
@@ -409,6 +420,11 @@ impl PlayerView {
             "subclip_title" => {
                 self.close_dialog(window, cx);
                 self.retitle_subclip(text, cx);
+            }
+            "rename_file" => {
+                if let Some(Dialog::RenameFile(id)) = self.dialog {
+                    self.rename_file(id, &text, window, cx);
+                }
             }
             "new_name" => {
                 self.close_dialog(window, cx);
@@ -3922,6 +3938,28 @@ impl PlayerView {
                 self.modal("Delete playlist", 420., body, Some(footer), cx)
             }
             Dialog::MarkerEdit(start) => self.marker_dialog(start, cx),
+            Dialog::RenameFile(_) => {
+                let body = div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_size(px(13.)).text_color(t.text_dim).child(
+                        "The file in NAVP's store and the timeline's name. Other playlists and timelines that use it won't find it under the new name.",
+                    ))
+                    .child(self.input_box_width("rename_file", 380.))
+                    .into_any_element();
+                let footer = self
+                    .text_button(
+                        "rename-file-ok",
+                        "Rename",
+                        true,
+                        |this, _, w, cx| this.on_input_submit("rename_file", w, cx),
+                        cx,
+                    )
+                    .into_any_element();
+                self.modal("Rename file", 420., body, Some(footer), cx)
+            }
             Dialog::NewName => {
                 let title = self.pending_new.as_ref().map_or("Name", |t| t.title());
                 let body = div().p_4().child(self.input_box_width("new_name", 380.)).into_any_element();

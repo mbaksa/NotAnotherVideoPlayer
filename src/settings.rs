@@ -1992,6 +1992,14 @@ impl ResumeStore {
         }
     }
 
+    /// The position kept under `from` moves to `to` (a renamed file).
+    pub fn rename(&mut self, from: &str, to: &str) {
+        if let Some(pos) = self.positions.get(from).copied() {
+            self.forget(from);
+            self.insert(to.to_owned(), pos);
+        }
+    }
+
     pub fn forget(&mut self, key: &str) {
         if self.positions.remove(key).is_none() {
             return;

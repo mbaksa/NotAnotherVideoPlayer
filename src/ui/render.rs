@@ -4795,6 +4795,14 @@ impl PlayerView {
                 this.show_dialog(super::dialogs::Dialog::EditPlaylistItemTitle(item_id), w, cx)
             })
             .enabled(self.playlist_library.writable && count == 1),
+        ];
+        if count == 1 && self.renamable_file(item_id).is_some() {
+            v.push(
+                M::action("Rename file…", move |this, w, cx| this.ask_file_rename(item_id, w, cx))
+                    .enabled(self.playlist_library.writable),
+            );
+        }
+        v.extend([
             M::Header("ORGANIZE".into()),
             M::action("Move Up", move |this, _, cx| this.move_playlist_items(&up, true, cx))
                 .icon(Icon::Up)
@@ -4807,7 +4815,7 @@ impl PlayerView {
             })
             .icon(Icon::Remove)
             .enabled(self.playlist_library.writable),
-        ];
+        ]);
         v.push(M::Header("HISTORY".into()));
         v.extend(self.history_menu_items(cx));
         let copy = ids.clone();
