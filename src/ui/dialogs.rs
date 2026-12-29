@@ -480,7 +480,9 @@ impl PlayerView {
                 }
             }
             "collection_filter" => {
+                // As Enter in the list: the playlist selected (or the first found).
                 window.focus(&self.collection_panel.focus);
+                self.collection_key("enter", window, cx);
                 cx.notify();
             }
             "playlist_switch" => self.combo_submit(window, cx),
