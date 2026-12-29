@@ -495,12 +495,13 @@ pub(super) struct SequencePlayback {
     /// it last moved, and the view it left (anything else moving the view
     /// ends it). Moved a step each frame the screen draws.
     gliding: Option<(f64, Instant, (f64, f64))>,
-    /// The legend's entries as last laid out (kind → bounds), one held
-    /// (its kind, the pointer's x it is judged from, whether it swapped
-    /// yet: a press that didn't is a click), and entries sliding to their
+    /// The legend's entries as last laid out (kind → bounds), one held by
+    /// its name (its kind, and where and which way it last swapped: it
+    /// swaps back only once the pointer has come back a little), and
+    /// entries sliding to their
     /// new places after a swap (kind → offset from there, when).
     legend_bounds: Rc<std::cell::RefCell<std::collections::HashMap<String, Bounds<Pixels>>>>,
-    legend_held: Option<(String, f32, bool)>,
+    legend_held: Option<(String, Option<(f32, i8)>)>,
     legend_slides: std::collections::HashMap<String, (f32, Instant)>,
     /// A jump while playing: everything waits, paused, from then until each
     /// camera shows its picture there, and then starts at once. Otherwise the
@@ -2603,13 +2604,9 @@ impl PlayerView {
                 return;
             }
             let _ = view.update(cx, |this, cx| {
-                let Some((kind, _, swapped)) = this.sequence.as_mut().and_then(|s| s.legend_held.take()) else {
-                    return;
-                };
-                if !swapped {
-                    this.toggle_event_kind(&kind, cx);
+                if this.sequence.as_mut().and_then(|s| s.legend_held.take()).is_some() {
+                    cx.notify();
                 }
-                cx.notify();
             });
         });
     }
@@ -2620,7 +2617,7 @@ impl PlayerView {
     /// widths, not from a layout that may not have caught up yet.
     fn legend_move(&mut self, x: f32, cx: &mut Context<Self>) {
         let Some(seq) = self.sequence.as_ref() else { return };
-        let Some((kind, _, _)) = seq.legend_held.clone() else { return };
+        let Some((kind, last)) = seq.legend_held.clone() else { return };
         let mut legend: Vec<String> = self.event_legend(&seq.model).into_iter().map(|(k, _)| k).collect();
         let shown = legend.len().min(6);
         let bounds = seq.legend_bounds.borrow().clone();
@@ -2649,14 +2646,24 @@ impl PlayerView {
         };
         let before = lefts(&widths);
         let mut moved = false;
+        let mut swapped = last;
         loop {
             let Some(i) = widths.iter().position(|(k, _)| *k == kind) else { return };
             let now = lefts(&widths);
-            let middle = |j: usize| now[&widths[j].0] + widths[j].1 / 2.;
-            if i > 0 && x < middle(i - 1) {
+            // A quarter into a neighbour swaps; back the way it last
+            // swapped only once the pointer has come back 8 px (a narrow
+            // entry beside a wide one would swap to and fro otherwise).
+            let into = |j: usize, dir: f32| {
+                let (left, w) = (now[&widths[j].0], widths[j].1);
+                if dir < 0. { x < left + w * 0.75 } else { x > left + w * 0.25 }
+            };
+            let back_ok = |dir: i8| last.is_none_or(|(lx, ld)| ld != -dir || (x - lx) * f32::from(dir) >= 8.);
+            if i > 0 && into(i - 1, -1.) && back_ok(-1) {
                 widths.swap(i, i - 1);
-            } else if i + 1 < widths.len() && x > middle(i + 1) {
+                swapped = Some((x, -1));
+            } else if i + 1 < widths.len() && into(i + 1, 1.) && back_ok(1) {
                 widths.swap(i, i + 1);
+                swapped = Some((x, 1));
             } else {
                 break;
             }
@@ -2687,7 +2694,7 @@ impl PlayerView {
                 seq.legend_slides.insert(k.clone(), (shift + showing, now));
             }
         }
-        seq.legend_held = Some((kind, x, true));
+        seq.legend_held = Some((kind, swapped));
         cx.notify();
     }
 
@@ -3503,11 +3510,8 @@ impl PlayerView {
                     .children(legend.into_iter().take(6).enumerate().map(|(i, (kind, color))| {
                         let off = hidden.contains(&kind);
                         let swatch: Hsla = rgb(clip_color(&color).unwrap_or(0x3d7fd6)).into();
-                        let tip = format!(
-                            "{} {kind}: click to {}, move sideways to change which are drawn over which",
-                            if off { "Hidden" } else { "Shown" },
-                            if off { "show" } else { "hide" }
-                        );
+                        let switch_tip = format!("{} {kind}", if off { "Show" } else { "Hide" });
+                        let toggled = kind.clone();
                         // Sliding to its new place: eased out over LEGEND_SLIDE.
                         let offset = slides.get(&kind).map_or(0., |(from, at)| {
                             let t = (at.elapsed().as_secs_f32() / LEGEND_SLIDE.as_secs_f32()).min(1.);
@@ -3515,6 +3519,7 @@ impl PlayerView {
                         });
                         let measured = legend_bounds.clone();
                         let at_kind = kind.clone();
+                        let held_kind = kind.clone();
                         div()
                             .id(("seq-legend", i))
                             .relative()
@@ -3522,12 +3527,48 @@ impl PlayerView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .px_1()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.hover))
                             .text_size(px(11.))
-                            .child(legend_chip(&kind, swatch, off, t))
+                            // The swatch hides and shows the kind.
+                            .child(
+                                div()
+                                    .id(("seq-legend-switch", i))
+                                    .p(px(3.))
+                                    .rounded(px(3.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.hover))
+                                    .child(legend_swatch(swatch, off, t))
+                                    .tooltip(tooltip(switch_tip, t))
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                                        this.toggle_event_kind(&toggled, cx);
+                                    })),
+                            )
+                            // The name, held, moves it among the others.
+                            .child(
+                                div()
+                                    .id(("seq-legend-name", i))
+                                    .pr_1()
+                                    .rounded(px(3.))
+                                    .cursor(gpui::CursorStyle::ResizeLeftRight)
+                                    .hover(|s| s.bg(t.hover))
+                                    .text_color(if off { t.text_dim.opacity(0.5) } else { t.text_dim })
+                                    .when(off, |d| d.line_through())
+                                    .child(kind.clone())
+                                    .tooltip(tooltip(
+                                        "Move sideways to change which are drawn over which".to_owned(),
+                                        t,
+                                    ))
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(seq) = this.sequence.as_mut() {
+                                                seq.legend_held = Some((held_kind.clone(), None));
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ),
+                            )
                             .child(
                                 canvas(
                                     move |b, _, _| {
@@ -3539,17 +3580,6 @@ impl PlayerView {
                                 )
                                 .absolute()
                                 .size_full(),
-                            )
-                            .tooltip(tooltip(tip, t))
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(seq) = this.sequence.as_mut() {
-                                        seq.legend_held = Some((kind.clone(), f32::from(ev.position.x), false));
-                                        cx.notify();
-                                    }
-                                }),
                             )
                     }))
                     // While one is held, the pointer anywhere moves it; while
@@ -4412,7 +4442,24 @@ impl PlayerView {
             },
         )
         .size_full();
-        let bar = div().id("seq-bar").h(px(BAR_H)).cursor_pointer().child(bar);
+        let bar = div().id("seq-bar").h(px(BAR_H)).cursor_pointer().child(bar).on_scroll_wheel(cx.listener(
+            // The wheel moves the thumb along the bar (down: right), by as
+            // much as it would move a scrolled list.
+            |this, ev: &ScrollWheelEvent, _, cx| {
+                let delta = ev.delta.pixel_delta(px(20.));
+                let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+                let moved = if dx.abs() > dy.abs() { -dx } else { -dy };
+                let Some(seq) = this.sequence.as_mut() else { return };
+                let w = f32::from(seq.lanes.get().size.width).max(1.);
+                let (lo, hi) = seq.bounds();
+                let shift = f64::from(moved / w) * (hi - lo);
+                let (a, b) = seq.view;
+                seq.view = seq.clamp_view((a + shift, b + shift));
+                seq.panned = Some(Instant::now());
+                cx.stop_propagation();
+                cx.notify();
+            },
+        ));
 
         div()
             .id("sequence-panel")
@@ -5434,10 +5481,10 @@ impl PlayerView {
     }
 }
 
-/// A legend entry: its color's swatch and its name; hidden, the swatch
-/// hollow and struck through, the name faded and crossed out.
-fn legend_chip(label: &str, swatch: Hsla, off: bool, t: Theme) -> gpui::Div {
-    let mark = div()
+/// A legend entry's swatch in its kind's color; hidden, hollow and struck
+/// through.
+fn legend_swatch(swatch: Hsla, off: bool, t: Theme) -> gpui::Div {
+    div()
         .relative()
         .size(px(9.))
         .rounded(px(2.))
@@ -5460,15 +5507,7 @@ fn legend_chip(label: &str, swatch: Hsla, off: bool, t: Theme) -> gpui::Div {
                 .absolute()
                 .size_full(),
             )
-        });
-    div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_color(if off { t.text_dim.opacity(0.5) } else { t.text_dim })
-        .when(off, |d| d.line_through())
-        .child(mark)
-        .child(label.to_owned())
+        })
 }
 
 /// How long legend entries take to slide to their places after a swap.
