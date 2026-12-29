@@ -143,3 +143,15 @@ From MavPlayer (`0010-mavplayer-fixes.patch`):
   `proc-macro-error2`, which re-exports a private `extern crate`: Rust warns
   that it will become an error (rust-lang/rust#127909), and no fixed release
   exists.
+
+From MavPlayer 0.5.1 (`0011-wayland-first-configure.patch`):
+
+- Wayland: a window draws nothing until its first configure is acknowledged
+  (`run_frame`); that configure draws. With the frame loop woken by any view
+  asking for a redraw (`frame_waker`), one asking early had a frame drawn
+  before it: KWin showed the window without its state for a moment, or, if
+  the configure hadn't been sent yet, ended the connection with a protocol
+  error.
+- Wayland: a window fullscreen from the start gets its normal size back when
+  it leaves fullscreen and the compositor leaves the size to it (it stayed
+  screen-sized).

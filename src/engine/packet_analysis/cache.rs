@@ -23,6 +23,7 @@ const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 struct Recipe {
+    #[serde(with = "crate::engine::key_path")]
     path: PathBuf,
     stream: usize,
     width_ms: Option<u32>,

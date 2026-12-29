@@ -416,7 +416,12 @@ impl WaylandWindowStatePtr {
         let mut state = self.state.borrow_mut();
         // MavPlayer patch: a hidden window draws nothing (a buffer attached
         // now would map it without a configure). Showing it starts again.
-        if state.hidden {
+        // NAVP patch (from MavPlayer): nor does one not configured yet: a
+        // buffer then mapped it without its state (a fullscreen one appeared
+        // out of place for a frame), and a view asking for a frame early
+        // (`frame_waker`) could have KWin end the connection. Its first
+        // configure draws.
+        if state.hidden || !state.acknowledged_first_configure {
             return;
         }
         // MavPlayer patch: the next frame callback is asked for in
@@ -491,7 +496,12 @@ impl WaylandWindowStatePtr {
                 let mut state = self.state.borrow_mut();
 
                 if let Some(mut configure) = state.in_progress_configure.take() {
-                    let got_unmaximized = state.maximized && !configure.maximized;
+                    // NAVP patch (from MavPlayer): also after leaving
+                    // fullscreen, if the compositor leaves the size to the
+                    // window (one fullscreen from the start): it stayed
+                    // screen-sized.
+                    let got_unmaximized = (state.maximized && !configure.maximized)
+                        || (state.fullscreen && configure.size.is_none());
                     state.fullscreen = configure.fullscreen;
                     state.maximized = configure.maximized;
                     state.tiling = configure.tiling;

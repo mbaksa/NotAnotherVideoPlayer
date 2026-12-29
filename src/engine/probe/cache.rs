@@ -9,7 +9,8 @@ use std::sync::LazyLock;
 use std::time::SystemTime;
 
 // 2: tracks carry their sound's bits a sample.
-const VERSION: u32 = 2;
+// 3: a film's title no longer comes from its first audio track's.
+const VERSION: u32 = 3;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 // Bound the lock table and serialize identical probes even across workers.
 static LOCKS: LazyLock<[parking_lot::Mutex<()>; 64]> =
@@ -34,6 +35,7 @@ impl Stamp {
 #[derive(Serialize, Deserialize)]
 struct Entry {
     version: u32,
+    #[serde(with = "crate::engine::key_path")]
     path: PathBuf,
     stamp: Stamp,
     metadata: Metadata,

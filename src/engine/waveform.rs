@@ -21,6 +21,7 @@ pub type Peaks = Vec<[i16; 2]>;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct Key {
+    #[serde(with = "crate::engine::key_path")]
     path: PathBuf,
     size: u64,
     modified: SystemTime,

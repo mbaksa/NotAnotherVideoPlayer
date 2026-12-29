@@ -342,6 +342,8 @@ pub struct Nav {
     st: Mutex<State>,
     /// The UI pressed a button or called a menu: a still may be over.
     poked: AtomicBool,
+    /// When the disc last took such a command (see [`Nav::stopped_by_command`]).
+    commanded: Mutex<Option<Instant>>,
     pub overlay: Arc<Overlay>,
     disc_title: Option<String>,
     titles: u32,
@@ -433,6 +435,7 @@ impl Nav {
                 clut: None,
             }),
             poked: AtomicBool::new(false),
+            commanded: Mutex::new(None),
             overlay: Arc::new(Overlay::default()),
             disc_title,
             titles: n.max(0) as u32,
@@ -541,9 +544,19 @@ impl Nav {
         drop(g);
         log::debug!("DVD command {cmd:?}: {}", if ok { "ok" } else { "refused" });
         if !matches!(cmd, DvdCommand::Hover(..)) {
+            if ok {
+                *self.commanded.lock() = Some(Instant::now());
+            }
             self.poke();
         }
         ok
+    }
+
+    /// Whether the disc's program, which has just stopped, did so because of
+    /// a command. Some do when a menu is called at a moment they didn't
+    /// expect (after switching to another audio track, say).
+    fn stopped_by_command(&self) -> bool {
+        self.commanded.lock().take().is_some_and(|t| t.elapsed() < Duration::from_secs(5))
     }
 
     /// Updates the button highlight from libdvdnav; true if it changed.
@@ -790,8 +803,10 @@ impl Nav {
     /// Jumps to `t` seconds into the current title.
     fn seek(&self, t: f64) -> bool {
         let mut g = self.st.lock();
-        // A little early: the decoders skip ahead to the exact time.
-        let ticks = ((t - 0.4).max(0.0) * 90000.0) as u64;
+        // Early, and the decoders skip ahead to the exact time: libdvdnav goes
+        // by tables with an entry a second or so, and landed up to 0.6 s late
+        // when asked for 0.4 s before.
+        let ticks = ((t - 1.2).max(0.0) * 90000.0) as u64;
         let ok = unsafe { sys::dvdnav_jump_to_sector_by_time(g.dvd, ticks, 0) } == sys::OK;
         if ok {
             g.stash.clear();
@@ -1160,7 +1175,31 @@ enum Phase {
     /// Waiting until everything queued has been played.
     Draining(After, Instant),
     /// Holding a still picture until this time (`None`: until a button).
-    Still(Option<Instant>),
+    Still(StillTimer),
+}
+
+/// How long a still picture is held yet; the time paused doesn't count.
+struct StillTimer {
+    /// `None`: until a button is pressed.
+    left: Option<Duration>,
+    seen: Instant,
+}
+
+impl StillTimer {
+    /// `secs` as the disc gives it: 255 holds the picture for good.
+    fn new(secs: i32, now: Instant) -> Self {
+        Self { left: (0..255).contains(&secs).then(|| Duration::from_secs(secs as u64)), seen: now }
+    }
+
+    /// Takes in the time since it was last called; says whether it is up.
+    fn tick(&mut self, now: Instant, paused: bool) -> bool {
+        let passed = now - std::mem::replace(&mut self.seen, now);
+        let Some(left) = &mut self.left else { return false };
+        if !paused {
+            *left = left.saturating_sub(passed);
+        }
+        left.is_zero()
+    }
 }
 
 /// Plays a DVD with its menus, or one of its titles (`dvd://N`): the demux
@@ -1224,6 +1263,14 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, path: String, opts: &LoadO
             Outcome::Next => first = false,
             Outcome::Aborted => break,
             Outcome::Ended => {
+                if only.is_none() && nav.stopped_by_command() {
+                    // The viewer asked for something, not for the end: the
+                    // disc starts from the beginning.
+                    log::debug!("the disc stopped at a command: starting it again");
+                    continue;
+                }
+                // An earlier command isn't one to start again now.
+                nav.poked.store(false, Ordering::Release);
                 // A single title in a playlist hands over to the next item
                 // (unless the audio output already did).
                 let advanced = only.is_some() && (!ctx.is_current() || super::advance(&ctx));
@@ -1689,10 +1736,7 @@ fn play_segment(
                     continue;
                 }
                 match after {
-                    After::Still(n) => {
-                        let until = (0..255).contains(&n).then(|| Instant::now() + Duration::from_secs(n as u64));
-                        phase = Phase::Still(until);
-                    }
+                    After::Still(n) => phase = Phase::Still(StillTimer::new(n, Instant::now())),
                     After::WaitSkip => {
                         nav.wait_skip();
                         ctx.eof.store(false, Ordering::Release);
@@ -1708,7 +1752,7 @@ fn play_segment(
                     }
                 }
             }
-            Phase::Still(until) => {
+            Phase::Still(mut timer) => {
                 update_buffering(ctx, comps.audio.is_some());
                 if nav.poked.swap(false, Ordering::AcqRel) {
                     ctx.eof.store(false, Ordering::Release);
@@ -1716,14 +1760,13 @@ fn play_segment(
                     continue;
                 }
                 // The still's timer stops while paused.
-                let until = until.map(|u| if ctx.paused() { u + Duration::from_millis(10) } else { u });
-                if until.is_some_and(|u| Instant::now() >= u) {
+                if timer.tick(Instant::now(), ctx.paused()) {
                     nav.still_skip();
                     ctx.eof.store(false, Ordering::Release);
                     phase = Phase::Reading;
                     continue;
                 }
-                phase = Phase::Still(until);
+                phase = Phase::Still(timer);
                 let mut g = ctx.demux_lock.lock();
                 ctx.demux_cv.wait_for(&mut g, Duration::from_millis(10));
             }
@@ -1851,6 +1894,19 @@ fn update_buffering(ctx: &SessionCtx, has_audio: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn still_timer_stops_while_paused() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut t = StillTimer::new(2, t0);
+        assert!(!t.tick(at(1500), false));
+        assert!(!t.tick(at(9000), true));
+        assert!(!t.tick(at(9400), false));
+        assert!(t.tick(at(9500), false));
+        assert!(StillTimer::new(0, t0).tick(t0, false));
+        assert!(!StillTimer::new(255, t0).tick(at(1_000_000), false));
+    }
 
     #[test]
     fn language_codes() {

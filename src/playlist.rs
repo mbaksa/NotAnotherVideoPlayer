@@ -2143,13 +2143,20 @@ fn scan_dir(
         return;
     }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort_by(|a, b| natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
-    for p in entries {
-        if p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {
-            continue;
-        }
-        if p.is_dir() {
+    // Listing the folder also says what is a folder, except for links (no
+    // look at the disk for every file, which on a network share is slow).
+    let is_dir = |e: &std::fs::DirEntry| match e.file_type() {
+        Ok(t) if !t.is_symlink() => t.is_dir(),
+        _ => e.path().is_dir(),
+    };
+    let mut entries: Vec<(PathBuf, bool)> = rd
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| (e.path(), is_dir(&e)))
+        .collect();
+    entries.sort_by(|(a, _), (b, _)| natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
+    for (p, is_dir) in entries {
+        if is_dir {
             // Not NAVP's own files beside the media (sequences made from
             // these pictures before, subclips).
             if depth < 8 && !crate::navp_files::is_navp_folder(&p) {
@@ -2171,6 +2178,12 @@ fn scan_dir(
 }
 
 pub fn source_for_path(p: &Path) -> MediaSource {
+    // The name of a media file settles it, without a look at the disk (a disc
+    // image may be of a DVD).
+    let iso = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"));
+    if is_media_path(p) && !iso {
+        return MediaSource::File(p.to_path_buf());
+    }
     disc::is_disc_source(p).unwrap_or_else(|| MediaSource::File(p.to_path_buf()))
 }
 

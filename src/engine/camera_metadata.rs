@@ -11,6 +11,7 @@ const MAX_XML_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct SidecarStamp {
+    #[serde(with = "crate::engine::key_path")]
     path: PathBuf,
     size: u64,
     modified: SystemTime,

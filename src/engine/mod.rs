@@ -30,6 +30,7 @@ mod demux;
 pub mod disc;
 mod filters;
 pub mod gpu;
+pub(crate) mod key_path;
 pub mod media_settings;
 #[cfg(has_dvdnav)]
 mod nav;

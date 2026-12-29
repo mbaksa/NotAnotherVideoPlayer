@@ -411,6 +411,24 @@ impl MediaInfo {
     pub fn has_video(&self) -> bool {
         self.tracks_of(TrackKind::Video).any(|t| !t.is_cover_art)
     }
+
+    /// Sound alone (Ogg/Vorbis-style streams keep their tags on the stream):
+    /// the first audio stream's title and artist are the media's, unless it
+    /// has its own. A film's audio tracks name themselves only ("English
+    /// 5.1"), not the film.
+    pub(super) fn take_audio_tags(&mut self, title: Option<String>, artist: Option<String>) {
+        if self.has_video() {
+            return;
+        }
+        if self.title.is_none() && title.is_some() {
+            // Not the track's name as well.
+            for t in self.tracks.iter_mut().filter(|t| t.kind == TrackKind::Audio && t.title == title) {
+                t.title = None;
+            }
+            self.title = title;
+        }
+        self.artist = self.artist.take().or(artist);
+    }
 }
 
 #[derive(Clone, Debug, Default)]

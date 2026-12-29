@@ -277,6 +277,8 @@ pub fn build_media_info(ic: &FormatCtx, source: &MediaSource) -> MediaInfo {
                 title: av::dict_get(ch.metadata, "title").unwrap_or_else(|| format!("Chapter {}", i + 1)),
             });
         }
+        // The first title and artist among the audio streams' tags.
+        let (mut audio_title, mut audio_artist) = (None, None);
         for i in 0..ic.nb_streams() {
             let st = &*ic.stream(i);
             let par = &*st.codecpar;
@@ -286,12 +288,10 @@ pub fn build_media_info(ic: &FormatCtx, source: &MediaSource) -> MediaInfo {
                 ff::AVMediaType::AVMEDIA_TYPE_SUBTITLE => TrackKind::Subtitle,
                 _ => continue,
             };
-            // Ogg/Vorbis-style streams keep tags on the stream.
-            if info.title.is_none() {
-                info.title = av::dict_get(st.metadata, "title").filter(|_| kind == TrackKind::Audio);
-            }
-            if info.artist.is_none() && kind == TrackKind::Audio {
-                info.artist = av::dict_get(st.metadata, "artist");
+            let title = av::dict_get(st.metadata, "title");
+            if kind == TrackKind::Audio {
+                audio_title = audio_title.or_else(|| title.clone());
+                audio_artist = audio_artist.or_else(|| av::dict_get(st.metadata, "artist"));
             }
             let disp = st.disposition;
             let fr = ff::av_guess_frame_rate(ic.0, ic.stream(i), ptr::null_mut());
@@ -300,7 +300,7 @@ pub fn build_media_info(ic: &FormatCtx, source: &MediaSource) -> MediaInfo {
                 kind,
                 codec: av::codec_name(par.codec_id),
                 language: av::dict_get(st.metadata, "language"),
-                title: av::dict_get(st.metadata, "title").filter(|_| kind != TrackKind::Audio || info.title.is_some()),
+                title,
                 default: disp & ff::AV_DISPOSITION_DEFAULT as c_int != 0,
                 forced: disp & ff::AV_DISPOSITION_FORCED as c_int != 0,
                 hearing_impaired: disp & ff::AV_DISPOSITION_HEARING_IMPAIRED as c_int != 0,
@@ -328,7 +328,7 @@ pub fn build_media_info(ic: &FormatCtx, source: &MediaSource) -> MediaInfo {
                 external_path: None,
             });
         }
-        // Don't repeat the container title as every audio track's name.
+        info.take_audio_tags(audio_title, audio_artist);
         info
     }
 }

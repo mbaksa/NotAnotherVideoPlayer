@@ -19,6 +19,7 @@ static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Key {
     revision: u32,
+    #[serde(with = "crate::engine::key_path")]
     path: PathBuf,
     size: u64,
     modified: std::time::SystemTime,

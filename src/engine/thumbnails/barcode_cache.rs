@@ -308,6 +308,7 @@ fn source_revision(mode: crate::settings::TimelineVisualization) -> u32 {
 #[allow(dead_code)] // Connected to the source analysis worker in C.5.6.
 pub(crate) struct SourceKey {
     revision: u32,
+    #[serde(with = "crate::engine::key_path")]
     path: PathBuf,
     size: u64,
     modified: SystemTime,
