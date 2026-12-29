@@ -108,13 +108,43 @@ impl Lane {
         Self { blind: true, ..Self::default() }
     }
 
-    fn options(&self, start_at: Option<f64>, start_paused: bool) -> LoadOptions {
-        LoadOptions { start_at, start_paused, no_audio: self.silent, no_video: self.blind, ..Default::default() }
+    fn options(&self, clip: &Clip, start_at: Option<f64>, start_paused: bool) -> LoadOptions {
+        LoadOptions {
+            start_at,
+            start_paused,
+            no_audio: self.silent,
+            no_video: self.blind,
+            shape: self.shape(clip),
+            ..Default::default()
+        }
     }
 
     /// The file it plays for `clip`: the clip's, or its other stream.
     fn file(&self, clip: &Clip) -> PathBuf {
         crate::engine::audio_alignment::stream_variant(&clip.path, self.low).unwrap_or_else(|| clip.path.clone())
+    }
+
+    /// The shape to show the other stream in: the clip's own file's (the
+    /// smaller stream is the same picture squeezed: Reolink's 896×512 of
+    /// 16:9), so switching streams doesn't change the picture's shape.
+    fn shape(&self, clip: &Clip) -> Option<f64> {
+        static SHAPES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Option<f64>>>> =
+            std::sync::LazyLock::new(Default::default);
+        if self.file(clip) == clip.path {
+            return None;
+        }
+        if let Some(shape) = SHAPES.lock().ok()?.get(&clip.path) {
+            return *shape;
+        }
+        // NAVP's probe cache, else the file's header (read once).
+        let info = crate::engine::probe::cached_info(&clip.path)
+            .or_else(|| crate::engine::probe::sequence_media(&clip.path, &Default::default()).map(|(_, m, _)| m));
+        let shape = info.and_then(|info| {
+            let track = info.tracks_of(crate::engine::TrackKind::Video).find(|t| !t.is_cover_art && t.width > 0)?;
+            (track.height > 0).then(|| f64::from(track.width) / f64::from(track.height))
+        });
+        SHAPES.lock().ok()?.insert(clip.path.clone(), shape);
+        shape
     }
 
     fn clip<'a>(&self, model: &'a Sequence) -> Option<&'a Clip> {
@@ -173,7 +203,7 @@ impl Lane {
             player.seek(at, false, true);
             player.set_paused(paused);
         } else {
-            player.load(MediaSource::File(self.file(clip)), self.options(Some(at), paused));
+            player.load(MediaSource::File(self.file(clip)), self.options(clip, Some(at), paused));
             self.opened = Some(Instant::now());
         }
         true
@@ -246,7 +276,7 @@ impl Lane {
         let Some(next) = model.tracks[track].clips.get(index + 1) else { return };
         if (next.start - clip.end()).abs() < JOIN {
             self.armed = Some(index + 1);
-            let options = self.options(Some(next.source_start).filter(|s| *s > 0.05), false);
+            let options = self.options(next, Some(next.source_start).filter(|s| *s > 0.05), false);
             player.set_next(Some((MediaSource::File(self.file(next)), options)));
         }
     }

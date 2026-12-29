@@ -1316,7 +1316,7 @@ fn prepare(ctx: &SessionCtx, conv: &mut Converter, vf: &VideoFrame, stats: &mut 
     let position = (vf.pts - ctx.start_time.get()).max(0.0);
     // Transparent: the screen draws the backdrop beneath it.
     let backdrop = if super::alpha::has_alpha(vf.frame.format()) { *ctx.backdrop.lock() } else { None };
-    let shape = picture_shape(w, h, vf);
+    let shape = Some(ctx.shape.get()).filter(|s| s.is_finite()).unwrap_or_else(|| picture_shape(w, h, vf));
     Some(PresentedFrame {
         session_id: ctx.id,
         width: dw,
