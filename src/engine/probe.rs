@@ -41,6 +41,10 @@ struct Metadata {
 struct Sidecars {
     directories: Vec<(PathBuf, SystemTime)>,
     paths: Vec<PathBuf>,
+    /// How they were found: 1 leaves out `.SMI` files that aren't SAMI
+    /// subtitles (Sony's XDCAM clip information beside each clip).
+    #[serde(default)]
+    version: u8,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -57,11 +61,12 @@ struct VideoFormat {
 impl Metadata {
     fn refresh_camera(&mut self, path: &Path) -> bool {
         let stamps = super::camera_metadata::candidates(path);
-        if self.camera_reader_version == 1 && self.camera_sidecars.as_ref() == Some(&stamps) {
+        // Version 2: the camera's serial number.
+        if self.camera_reader_version == 2 && self.camera_sidecars.as_ref() == Some(&stamps) {
             return false;
         }
         self.info.camera = super::camera_metadata::read_for_media(path, &stamps);
-        self.camera_reader_version = 1;
+        self.camera_reader_version = 2;
         self.camera_sidecars = Some(stamps);
         true
     }
@@ -93,10 +98,11 @@ impl Metadata {
                 stamp(&dir.join(path.file_stem().unwrap_or_default()));
             }
         }
-        if self.sidecars.as_ref().is_some_and(|s| s.directories == directories) {
+        if self.sidecars.as_ref().is_some_and(|s| s.directories == directories && s.version == 1) {
             return false;
         }
-        self.sidecars = Some(Sidecars { directories, paths: super::subs::find_sidecar_subtitles(path, &[]) });
+        self.sidecars =
+            Some(Sidecars { directories, paths: super::subs::find_sidecar_subtitles(path, &[]), version: 1 });
         true
     }
 

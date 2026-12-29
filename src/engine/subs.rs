@@ -720,6 +720,17 @@ impl SidecarTags {
     }
 }
 
+/// Whether an `.smi` file is SAMI subtitles: Sony's cameras write a SMIL
+/// edit list of the same name beside every XDCAM clip.
+fn is_sami(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 1024];
+    let Ok(n) = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) else { return false };
+    // UTF-16 files too: their zero bytes left out.
+    let text: Vec<u8> = head[..n].iter().copied().filter(|&b| b != 0).collect();
+    String::from_utf8_lossy(&text).to_ascii_lowercase().contains("<sami")
+}
+
 pub const SUB_EXTS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx", "smi", "sup", "ttml", "lrc"];
 
 /// Finds `movie.srt`, `movie.en.srt`, `Subs/movie.srt` and friends, the best
@@ -740,6 +751,10 @@ pub fn find_sidecar_subtitles(media: &Path, langs: &[String]) -> Vec<PathBuf> {
                 if any_name || name == stem || name.starts_with(&format!("{stem}.")) {
                     // `.sub` next to an `.idx` is the VobSub data file, not a track.
                     if ext == "sub" && p.with_extension("idx").exists() {
+                        continue;
+                    }
+                    // `.smi` is SAMI subtitles, or Sony's XDCAM clip information.
+                    if ext == "smi" && !is_sami(&p) {
                         continue;
                     }
                     found.push(p);
@@ -769,6 +784,24 @@ pub fn find_sidecar_subtitles(media: &Path, langs: &[String]) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sonys_smi_clip_information_is_no_subtitle() {
+        let dir = std::env::temp_dir().join(format!("navp-smi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let media = dir.join("C0001.MP4");
+        std::fs::write(&media, b"").unwrap();
+        std::fs::write(
+            dir.join("C0001.SMI"),
+            "<?xml version=\"1.0\"?>\n<smil xmlns=\"urn:schemas-professionalDisc:edl\">",
+        )
+        .unwrap();
+        assert!(super::find_sidecar_subtitles(&media, &[]).is_empty());
+        let sami: Vec<u8> = "\u{feff}<SAMI><BODY>".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        std::fs::write(dir.join("C0001.SMI"), sami).unwrap();
+        assert_eq!(super::find_sidecar_subtitles(&media, &[]).len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
 
     fn bitmap(start: f64, end: f64) -> SubEvent {

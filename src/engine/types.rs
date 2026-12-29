@@ -378,6 +378,10 @@ pub struct CameraMetadata {
     pub codec: Option<String>,
     #[serde(default)]
     pub lens_model: Option<String>,
+    /// The camera body's serial number (Sony's `Device serialNo`): tells
+    /// cameras of one model apart, wherever their cards were copied.
+    #[serde(default)]
+    pub serial: Option<String>,
     #[serde(default)]
     pub embedded: bool,
     pub source: PathBuf,

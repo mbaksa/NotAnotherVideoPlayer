@@ -989,7 +989,8 @@ fn camera_only(path: &Path, parent: &Path, media: &MediaInfo) -> (String, String
                 "camera_serial_number" | "serial_number" | "com.apple.proapps.serialnumber"
             ) && !value.trim().is_empty()
         })
-        .map(|(_, value)| value.trim());
+        .map(|(_, value)| value.trim())
+        .or_else(|| media.camera.as_ref().and_then(|camera| camera.serial.as_deref()));
     if let Some(serial) = serial {
         let label = model.map_or_else(|| format!("Camera {serial}"), |model| format!("{model} · {serial}"));
         return (format!("camera:{model:?}:{serial}"), label);
@@ -1341,6 +1342,23 @@ mod tests {
         assert!(log.1.ends_with("· S-Log3 / S-Gamut3"), "{}", log.1);
         assert!(cinetone.1.ends_with("· S-Cinetone / Rec709"), "{}", cinetone.1);
         assert!(log_cine.1.ends_with("· S-Log3.Cine / S-Gamut3.Cine"), "{}", log_cine.1);
+        // One model's bodies told apart by their serial numbers, wherever
+        // their cards were copied (Sony's XDCAM clips, each in its own folder).
+        let body = |serial: &str| MediaInfo {
+            camera: Some(crate::engine::CameraMetadata {
+                model: Some("PXW-X200".into()),
+                serial: Some(serial.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let clip = |card: &str, name: &str| format!("/BFS/KAMERA 1/{card}/BPAV/CLPR/{name}/{name}.MP4");
+        let a = camera_group(Path::new(&clip("KARTICA 1", "OPUS_0001")), &body("0421240"), true);
+        let b = camera_group(Path::new(&clip("KARTICA 3", "OPUS_0107")), &body("0421240"), true);
+        let other = camera_group(Path::new(&clip("KARTICA 1", "OPUS_0001")), &body("0421288"), true);
+        assert_eq!(a, b);
+        assert_ne!(a.0, other.0);
+        assert_eq!(a.1, "PXW-X200 · 0421240");
         // No metadata: the camera alone, as before.
         assert!(!camera_group(path, &MediaInfo::default(), true).0.contains(":look:"));
     }

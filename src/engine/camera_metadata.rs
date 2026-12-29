@@ -208,6 +208,7 @@ fn parse(xml: &str, path: &Path) -> Option<CameraMetadata> {
     Some(CameraMetadata {
         manufacturer: clean(manufacturer),
         model: device.attribute("modelName").and_then(clean),
+        serial: device.attribute("serialNo").and_then(clean),
         capture_gamma: value("CaptureGammaEquation"),
         capture_gamut: value("CaptureColorPrimaries"),
         coding_equations: value("CodingEquations"),
