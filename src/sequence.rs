@@ -73,6 +73,9 @@ pub struct Clip {
     /// million, and how far off that puts its ends (seconds; it is placed so
     /// that its middle is right).
     pub drift: Option<(f64, f64)>,
+    /// Only this channel of the file's sound is the clip's (an applause
+    /// track made from one channel, `navp.audio_channel`).
+    pub channel: Option<AudioChannel>,
 }
 
 impl Clip {
@@ -194,6 +197,7 @@ impl Sequence {
                         drift: navp["drift_ppm"]
                             .as_f64()
                             .map(|ppm| (ppm, navp["drift_error_seconds"].as_f64().unwrap_or(0.0))),
+                        channel: serde_json::from_value(navp["audio_channel"].clone()).ok(),
                     });
                 }
                 head += duration;

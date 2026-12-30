@@ -131,7 +131,7 @@ impl Lane {
             no_audio: self.silent,
             no_video: self.blind,
             shape: self.shape(clip),
-            audio_channel: self.channel,
+            audio_channel: self.channel.or(clip.channel),
             ..Default::default()
         }
     }
@@ -185,7 +185,7 @@ impl Lane {
     fn plays(&self, player: &Player, clip: &Clip) -> bool {
         let file = self.file(clip);
         player.is_active()
-            && self.opened_with == self.channel
+            && self.opened_with == self.channel.or(clip.channel)
             && player.with_state(|s| s.source.as_ref().is_some_and(|src| *src == MediaSource::File(file)))
     }
 
@@ -223,7 +223,7 @@ impl Lane {
         } else {
             player.load(MediaSource::File(self.file(clip)), self.options(clip, Some(at), paused));
             self.opened = Some(Instant::now());
-            self.opened_with = self.channel;
+            self.opened_with = self.channel.or(clip.channel);
         }
         true
     }

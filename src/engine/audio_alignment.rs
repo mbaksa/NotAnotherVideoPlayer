@@ -2714,6 +2714,7 @@ pub fn surveillance_sequence(path: &Path, duration: Option<f64>) -> Option<crate
         island: None,
         confidence: None,
         drift: None,
+        channel: None,
     };
     let track = |video: bool| crate::sequence::Track {
         name: name.camera.label.clone(),
