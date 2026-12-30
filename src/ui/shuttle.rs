@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 /// The speeds each further press of J or L moves to.
 const RATES: [f64; 3] = [1.0, 2.0, 4.0];
+/// Forward in a surveillance sequence: on to 8×.
+const RATES_FAST: [f64; 4] = [1.0, 2.0, 4.0, 8.0];
 /// How long K counts as held without a sign of it (its press, its key
 /// repeating, a frame step with it), should its key-up never come (the
 /// window lost focus meanwhile and missed it).
@@ -22,12 +24,15 @@ const K_HELD_SIGN: Duration = Duration::from_secs(4);
 /// The speeds Shift+J and Shift+L step through (below zero: backward).
 const FINE: [f64; 13] = [-4.0, -2.0, -1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0];
 
-/// The next speed of `FINE` above `now` (`up`) or below it.
-fn fine_step(now: f64, up: bool) -> f64 {
+/// `FINE` on to 8× forward, for surveillance sequences.
+const FINE_FAST: [f64; 15] = [-4.0, -2.0, -1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0, 2.0, 4.0, 6.0, 8.0];
+
+/// The next speed of `fine` (`FINE` or `FINE_FAST`) above `now` (`up`) or below it.
+fn fine_step(fine: &[f64], now: f64, up: bool) -> f64 {
     if up {
-        FINE.iter().copied().find(|s| *s > now + 1e-6).unwrap_or(FINE[FINE.len() - 1])
+        fine.iter().copied().find(|s| *s > now + 1e-6).unwrap_or(fine[fine.len() - 1])
     } else {
-        FINE.iter().rev().copied().find(|s| *s < now - 1e-6).unwrap_or(FINE[0])
+        fine.iter().rev().copied().find(|s| *s < now - 1e-6).unwrap_or(fine[0])
     }
 }
 
@@ -191,14 +196,21 @@ impl PlayerView {
         // Play): the next rate above the speed it goes at, the fine ones
         // of Shift+J/L included.
         let going = if forward { self.shuttle.dir >= 0 && !self.shuttle_paused() } else { self.shuttle.dir < 0 };
+        let rates = self.shuttle_rates(forward);
         self.shuttle.rate = if going {
             let now = if forward { self.player.speed() } else { self.shuttle.back_speed };
-            RATES.iter().position(|&r| r > now + 1e-6).unwrap_or(RATES.len() - 1)
+            rates.iter().position(|&r| r > now + 1e-6).unwrap_or(rates.len() - 1)
         } else {
             0
         };
-        let rate = RATES[self.shuttle.rate];
+        let rate = rates[self.shuttle.rate];
         self.shuttle_go(if forward { rate } else { -rate }, cx);
+    }
+
+    /// The speeds each press of L (`forward`) or J moves to: on to 8×
+    /// forward in a surveillance sequence.
+    fn shuttle_rates(&self, forward: bool) -> &'static [f64] {
+        if forward && self.sequence_is_surveillance() { &RATES_FAST } else { &RATES }
     }
 
     /// Shift+Space, Shift+click on Play: plays backward at 1×, or pauses
@@ -327,9 +339,10 @@ impl PlayerView {
         } else {
             self.player.speed()
         };
-        let to = fine_step(now, faster);
+        let fine: &[f64] = if self.sequence_is_surveillance() { &FINE_FAST } else { &FINE };
+        let to = fine_step(fine, now, faster);
         // L and J go on faster from the shuttle rate nearest below.
-        self.shuttle.rate = RATES.iter().rposition(|r| *r <= to.abs() + 1e-6).unwrap_or(0);
+        self.shuttle.rate = self.shuttle_rates(to > 0.0).iter().rposition(|r| *r <= to.abs() + 1e-6).unwrap_or(0);
         if (to - now).abs() < 1e-9 {
             return;
         }
@@ -529,18 +542,20 @@ impl PlayerView {
 
 #[cfg(test)]
 mod tests {
-    use super::fine_step;
+    use super::{FINE, FINE_FAST, fine_step};
 
     #[test]
     fn fine_steps_go_through_stop_and_slow_speeds() {
-        assert_eq!(fine_step(2.0, false), 1.0);
-        assert_eq!(fine_step(1.0, false), 0.75);
-        assert_eq!(fine_step(0.25, false), 0.0);
-        assert_eq!(fine_step(0.0, false), -0.25);
-        assert_eq!(fine_step(-1.0, true), -0.75);
-        assert_eq!(fine_step(1.3, false), 1.0);
-        assert_eq!(fine_step(1.3, true), 2.0);
-        assert_eq!(fine_step(4.0, true), 4.0);
-        assert_eq!(fine_step(-4.0, false), -4.0);
+        assert_eq!(fine_step(&FINE, 2.0, false), 1.0);
+        assert_eq!(fine_step(&FINE, 1.0, false), 0.75);
+        assert_eq!(fine_step(&FINE, 0.25, false), 0.0);
+        assert_eq!(fine_step(&FINE, 0.0, false), -0.25);
+        assert_eq!(fine_step(&FINE, -1.0, true), -0.75);
+        assert_eq!(fine_step(&FINE, 1.3, false), 1.0);
+        assert_eq!(fine_step(&FINE, 1.3, true), 2.0);
+        assert_eq!(fine_step(&FINE, 4.0, true), 4.0);
+        assert_eq!(fine_step(&FINE, -4.0, false), -4.0);
+        assert_eq!(fine_step(&FINE_FAST, 4.0, true), 6.0);
+        assert_eq!(fine_step(&FINE_FAST, 8.0, true), 8.0);
     }
 }
