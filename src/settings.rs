@@ -1074,6 +1074,10 @@ pub struct Settings {
     pub full_resolution_multicam: MulticamFullResolution,
     /// Which stream of a surveillance camera plays, where it has two.
     pub stream_quality: StreamQuality,
+    /// Adaptive quality (AQ): grids of this many cells or more play the
+    /// smaller stream (every camera alike); smaller grids, and one camera
+    /// alone, the main one.
+    pub adaptive_low_cells: u32,
     /// The audience track's fades, and the shortest applause on it (seconds).
     pub applause_fade: f64,
     /// Log footage to Rec.709 for everything (files, folders, cameras,
@@ -1356,6 +1360,7 @@ impl Default for Settings {
             full_resolution_single: true,
             full_resolution_multicam: MulticamFullResolution::Adaptive,
             stream_quality: StreamQuality::High,
+            adaptive_low_cells: 4,
             applause_fade: 1.5,
             color_transform: Default::default(),
             log_exposure: 0.0,

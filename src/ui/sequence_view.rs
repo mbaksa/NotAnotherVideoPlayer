@@ -580,6 +580,8 @@ pub(super) struct SequencePlayback {
     wake: Option<Wake>,
     /// The streams playing (surveillance cameras with two).
     quality: crate::settings::StreamQuality,
+    /// `Settings::adaptive_low_cells`, as last applied.
+    low_cells: u32,
     /// Whether any recording has a second stream to choose.
     pub two_streams: bool,
 }
@@ -677,6 +679,7 @@ impl SequencePlayback {
             parked: Vec::new(),
             wake: None,
             quality: Default::default(),
+            low_cells: 4,
             two_streams: false,
         };
         playback.two_streams =
@@ -691,12 +694,44 @@ impl SequencePlayback {
     }
 
     /// Plays the streams `quality` asks for from the next jump on.
-    fn set_quality(&mut self, quality: StreamQuality) {
+    fn set_quality(&mut self, quality: StreamQuality, low_cells: u32) {
         self.quality = quality;
-        self.video.low = quality == StreamQuality::Low;
+        self.low_cells = low_cells;
+        self.video.low = self.low_for(true);
+        let tiles = self.low_for(false);
         for tile in &mut self.tiles {
-            tile.lane.low = quality != StreamQuality::High;
+            tile.lane.low = tiles;
         }
+    }
+
+    /// Whether the main player (`main`) or a grid tile plays the smaller
+    /// stream. Adaptive (AQ): cameras of equal cells alike, the smaller
+    /// stream from `low_cells` cells on; with one camera large, it the main
+    /// stream and the small ones the smaller; one camera alone the main.
+    fn low_for(&self, main: bool) -> bool {
+        match self.quality {
+            StreamQuality::High => false,
+            StreamQuality::Low => true,
+            StreamQuality::Grid if !self.grid => false,
+            StreamQuality::Grid if self.focus => !main,
+            StreamQuality::Grid => {
+                let (cameras, arranged) = self.grid_layout();
+                let cells = arranged.map_or(cameras.len(), |a| a.cols as usize * a.rows as usize);
+                cells >= self.low_cells.max(1) as usize
+            }
+        }
+    }
+
+    /// Whether some player plays another stream than the quality asks for now.
+    fn quality_differs(&self, quality: StreamQuality, low_cells: u32) -> bool {
+        if !self.two_streams {
+            return false;
+        }
+        if self.quality != quality || self.low_cells != low_cells {
+            return true;
+        }
+        let tiles = self.low_for(false);
+        self.video.low != self.low_for(true) || self.tiles.iter().any(|t| t.lane.low != tiles)
     }
 
     fn video_track_of(&self, camera: usize) -> Option<usize> {
@@ -1930,7 +1965,7 @@ impl PlayerView {
                         self.retired.push_back((old.id, super::player::RETIRE_AFTER));
                     }
                     tile.camera = camera;
-                    tile.lane = Lane { low: seq.quality != StreamQuality::High, ..Lane::silent() };
+                    tile.lane = Lane { low: seq.low_for(false), ..Lane::silent() };
                     tile
                 }
                 None => {
@@ -1939,7 +1974,7 @@ impl PlayerView {
                     Tile {
                         camera,
                         player,
-                        lane: Lane { low: seq.quality != StreamQuality::High, ..Lane::silent() },
+                        lane: Lane { low: seq.low_for(false), ..Lane::silent() },
                         frame: None,
                         size: (0, 0),
                         shape: 0.0,
@@ -2952,9 +2987,9 @@ impl PlayerView {
         let speed = self.player.speed();
         let wait_on_jump = self.settings.sequence_wait_on_jump;
         self.sequence_dim_later(cx);
-        let quality = self.settings.stream_quality;
+        let (quality, low_cells) = (self.settings.stream_quality, self.settings.adaptive_low_cells);
         let Some(seq) = self.sequence.as_mut() else { return };
-        seq.set_quality(quality);
+        seq.set_quality(quality, low_cells);
         let model = seq.model.clone();
         let (lo, hi) = seq.bounds();
         let t = t.clamp(lo, hi);
@@ -3605,8 +3640,10 @@ impl PlayerView {
         if self.sequence.as_ref().is_some_and(|s| s.backward) {
             return;
         }
-        // Another stream chosen (Preferences, the panel): open it where we are.
-        if self.sequence.as_ref().is_some_and(|s| s.two_streams && s.quality != self.settings.stream_quality)
+        // Another stream chosen (Preferences, the panel), or the grid
+        // changed so that it asks for another: open it where we are.
+        let (quality, low_cells) = (self.settings.stream_quality, self.settings.adaptive_low_cells);
+        if self.sequence.as_ref().is_some_and(|s| s.quality_differs(quality, low_cells))
             && let Some(t) = self.sequence_position()
         {
             self.sequence_seek_exact(t, cx);
@@ -6761,7 +6798,7 @@ const LEGEND_SLIDE: Duration = Duration::from_millis(160);
 fn quality_label(quality: StreamQuality) -> (&'static str, &'static str) {
     match quality {
         StreamQuality::High => ("HQ", "High quality: main stream"),
-        StreamQuality::Grid => ("AQ", "Adaptive quality: LQ only in grid"),
+        StreamQuality::Grid => ("AQ", "Adaptive quality: LQ in larger grids (Preferences), every camera alike"),
         StreamQuality::Low => ("LQ", "Low quality: low bitrate stream"),
     }
 }

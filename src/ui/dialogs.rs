@@ -6619,6 +6619,27 @@ impl PlayerView {
                             cx,
                         ),
                     ))
+                    .child(self.row(
+                        "Adaptive: low from",
+                        Some("With Adaptive quality (AQ), grids this large or larger play every camera's smaller stream; smaller grids and one camera alone play the main stream. With one camera large, the small ones always play the smaller stream"),
+                        self.choice(
+                            "adaptive-low-cells",
+                            vec![
+                                ("2 × 1".to_owned(), 2),
+                                ("2 × 2".to_owned(), 4),
+                                ("3 × 2".to_owned(), 6),
+                                ("3 × 3".to_owned(), 9),
+                                ("4 × 4".to_owned(), 16),
+                            ],
+                            s.adaptive_low_cells,
+                            |t, v, cx| {
+                                t.settings.adaptive_low_cells = v;
+                                t.settings.save();
+                                cx.notify();
+                            },
+                            cx,
+                        ),
+                    ))
                     .child(self.section("Rough cut"))
                     .child(self.row(
                         "Reaction time",
