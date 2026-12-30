@@ -315,8 +315,15 @@ fn detect(frames: &Frames, options: Options) -> Vec<(f64, f64)> {
         return Vec::new();
     }
     let typical = median(&heard);
-    let hit: Vec<bool> =
-        (0..seconds).map(|s| on[s] && flat[s] > 0.22 && level[s] > typical - 8.0 && unexplained[s] > 0.5).collect();
+    // How flat counts as applause, from how flat the recording usually is:
+    // a concert camera's music is fuller (applause there 0.3 and more); a
+    // conference hall's camera mostly hears speech (0.03), its applause
+    // 0.11–0.17 (BFS, PXW-X200).
+    let usual: Vec<f32> = flat.iter().zip(&on).filter(|(_, on)| **on).map(|(f, _)| *f).collect();
+    let flat_enough = (3.5 * median(&usual)).clamp(0.08, 0.22);
+    let hit: Vec<bool> = (0..seconds)
+        .map(|s| on[s] && flat[s] > flat_enough && level[s] > typical - 8.0 && unexplained[s] > 0.5)
+        .collect();
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut open = None;
     for (s, h) in hit.iter().chain([&false]).enumerate() {
@@ -338,6 +345,55 @@ fn detect(frames: &Frames, options: Options) -> Vec<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Applause in a real sequence's track, from one channel: A_OTIO,
+    /// A_TRACK (its name), A_ROOM and A_DESK ("stream:channel"; no A_DESK:
+    /// alone) or A_DESK_TRACK (another track's name), A_CACHE (a copy of the cache: missing sound is made there).
+    #[test]
+    #[ignore]
+    fn applause_in_a_real_channel() {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let seq = crate::sequence::Sequence::load(Path::new(&var("A_OTIO").unwrap())).unwrap();
+        let name = var("A_TRACK").unwrap();
+        let channel = |v: Option<String>| {
+            v.map(|v| {
+                let (s, c) = v.split_once(':').unwrap();
+                crate::sequence::AudioChannel { stream: s.parse().unwrap(), channel: c.parse().unwrap() }
+            })
+        };
+        let track = seq.tracks.iter().position(|t| t.name == name && !t.video).unwrap();
+        let sources = |track: usize, channel| -> Vec<Source> {
+            seq.tracks[track]
+                .clips
+                .iter()
+                .map(|c| Source {
+                    path: c.path.clone(),
+                    start: c.start,
+                    duration: c.duration,
+                    source_start: c.source_start,
+                    channel,
+                })
+                .collect()
+        };
+        let room = sources(track, channel(var("A_ROOM")));
+        let mut desk = channel(var("A_DESK")).map(|c| sources(track, Some(c))).unwrap_or_default();
+        // Or another track's whole sound (a desk recording).
+        if let Some(name) = var("A_DESK_TRACK") {
+            desk = sources(seq.tracks.iter().position(|t| t.name == name && !t.video).unwrap(), None);
+        }
+        let directory = PathBuf::from(var("A_CACHE").unwrap());
+        let (stop, progress) = (AtomicBool::new(false), AtomicU8::new(0));
+        let spans =
+            find(&room, &desk, Options::default(), &EngineConfig::default(), &directory, &stop, &progress).unwrap();
+        let clock = |t: f64| {
+            let t = t as i64;
+            format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
+        };
+        eprintln!("{} spans", spans.len());
+        for (a, b) in spans {
+            eprintln!("{} – {} ({:.0} s)", clock(a), clock(b), b - a);
+        }
+    }
 
     #[test]
     fn applause_needs_flat_loud_unexplained_seconds() {
