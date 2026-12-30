@@ -111,6 +111,8 @@ struct Lane {
     reverse_since: Option<Instant>,
     /// Plays only this channel of the files' sound (the sound's lane).
     channel: Option<AudioChannel>,
+    /// The channel the file in its player was opened with.
+    opened_with: Option<AudioChannel>,
 }
 
 impl Lane {
@@ -183,6 +185,7 @@ impl Lane {
     fn plays(&self, player: &Player, clip: &Clip) -> bool {
         let file = self.file(clip);
         player.is_active()
+            && self.opened_with == self.channel
             && player.with_state(|s| s.source.as_ref().is_some_and(|src| *src == MediaSource::File(file)))
     }
 
@@ -220,6 +223,7 @@ impl Lane {
         } else {
             player.load(MediaSource::File(self.file(clip)), self.options(clip, Some(at), paused));
             self.opened = Some(Instant::now());
+            self.opened_with = self.channel;
         }
         true
     }
