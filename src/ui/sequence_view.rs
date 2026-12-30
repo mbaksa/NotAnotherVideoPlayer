@@ -452,8 +452,6 @@ pub(super) struct SequencePlayback {
     pub location: Option<String>,
     /// The cameras shown, in their rows' order (each location's together).
     pub rows: Vec<usize>,
-    /// Tracks with nothing in view are left out (`Settings::sequence_hide_empty_tracks`).
-    pub hide_empty: bool,
     /// The timeline only from the first recording to the last, not whole
     /// days (`Settings::sequence_content_only`, `surveillance_content_only`).
     pub content_only: bool,
@@ -598,7 +596,6 @@ impl SequencePlayback {
             picking_target: None,
             location: None,
             rows: Vec::new(),
-            hide_empty: false,
             content_only: false,
             rows_most: LANES_MAX_H,
             lane_wheel: 0.,
@@ -699,16 +696,7 @@ impl SequencePlayback {
             let name = c.location.as_deref().unwrap_or(crate::sequence::OTHER_LOCATION);
             order.iter().position(|o| o == name).unwrap_or(order.len())
         };
-        let (a, b) = self.view;
-        let in_view = |camera: &Camera| {
-            Self::camera_track(camera).is_some_and(|track| {
-                self.model.tracks[track].clips.iter().any(|clip| clip.start <= b && clip.end() >= a)
-            })
-        };
-        let mut rows: Vec<usize> = (0..self.cameras.len())
-            .filter(|&i| self.shows(i))
-            .filter(|&i| !self.hide_empty || i == self.active || in_view(&self.cameras[i]))
-            .collect();
+        let mut rows: Vec<usize> = (0..self.cameras.len()).filter(|&i| self.shows(i)).collect();
         rows.sort_by_key(|&i| rank(&self.cameras[i]));
         self.rows = rows;
     }
@@ -1195,8 +1183,13 @@ impl PlayerView {
         playback.clock.paused = paused;
         playback.grid = self.settings.sequence_grid && playback.has_grid();
         playback.focus = self.settings.sequence_grid_focus;
-        playback.recording_only = self.settings.sequence_grid_recording_only;
-        playback.hide_empty = self.settings.sequence_hide_empty_tracks.contains(&playback.key);
+        // Only cameras recording: as last chosen for this sequence, else as last chosen.
+        playback.recording_only = self
+            .settings
+            .sequence_grid_recording_only_in
+            .get(&playback.key)
+            .copied()
+            .unwrap_or(self.settings.sequence_grid_recording_only);
         playback.content_only = if playback.surveillance() {
             self.settings.surveillance_content_only
         } else {
@@ -2457,6 +2450,8 @@ impl PlayerView {
         seq.recording_only = !(seq.grid && seq.recording_only);
         seq.recording = seq.recording_at(t);
         self.settings.sequence_grid_recording_only = seq.recording_only;
+        self.settings.sequence_grid_recording_only_in.insert(seq.key.clone(), seq.recording_only);
+        self.settings.save();
         let on = seq.recording_only;
         if !seq.grid {
             return self.sequence_toggle_grid(cx);
@@ -2888,20 +2883,6 @@ impl PlayerView {
         seq.view = seq.clamp_view(seq.view);
         if seq.content_only {
             seq.view = seq.fit_all();
-        }
-        self.settings.save();
-        cx.notify();
-    }
-
-    /// Tracks with nothing in view left out, or every track (per sequence).
-    fn sequence_toggle_hide_empty(&mut self, cx: &mut Context<Self>) {
-        let Some(seq) = self.sequence.as_mut() else { return };
-        seq.hide_empty = !seq.hide_empty;
-        seq.set_rows();
-        if seq.hide_empty {
-            self.settings.sequence_hide_empty_tracks.insert(seq.key.clone());
-        } else {
-            self.settings.sequence_hide_empty_tracks.remove(&seq.key);
         }
         self.settings.save();
         cx.notify();
@@ -3728,10 +3709,6 @@ impl PlayerView {
         let position = self.sequence_position().unwrap_or(0.0);
         let paused = self.sequence_paused();
         let gliding = self.sequence_glide_step();
-        // Tracks with nothing in view left out: as the view is now.
-        if let Some(seq) = self.sequence.as_mut().filter(|seq| seq.hide_empty) {
-            seq.set_rows();
-        }
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         let model = seq.model.clone();
         let playhead = seq.scrub.unwrap_or(position);
@@ -3776,8 +3753,8 @@ impl PlayerView {
                         .items_center()
                         .gap_1()
                         .pb(px(1.))
-                        .border_b_1()
-                        .border_color(t.text_dim.opacity(0.7))
+                        .border_b_2()
+                        .border_color(t.accent_soft)
                         .children(model.location_names().into_iter().enumerate().map(|(i, name)| {
                 let on = seq.location.as_ref() == Some(&name);
                 let tip = if name == crate::sequence::OTHER_LOCATION {
@@ -3858,14 +3835,6 @@ impl PlayerView {
                 cx,
                 |this, cx| this.sequence_toggle_content_only(cx),
             ))
-            .child(self.sequence_icon_chip(
-                "seq-hide-empty",
-                Icon::HideEmptyTracks,
-                seq.hide_empty,
-                "Hide the tracks with nothing in view (kept for this sequence)",
-                cx,
-                |this, cx| this.sequence_toggle_hide_empty(cx),
-            ))
             .when(model.wall_clock.is_some() && !seq.content_only, |d| {
                 d.child(self.sequence_chip("seq-day", "Day", false, "Show the whole day", cx, |this, cx| {
                     let p = this.sequence_position().unwrap_or(0.0);
@@ -3897,7 +3866,7 @@ impl PlayerView {
                     "seq-recording-only",
                     Icon::GridRecording,
                     seq.grid && seq.recording_only,
-                    "Only cameras recording: the grid shows only the cameras that record at the moment, and changes as they start and stop",
+                    "Only cameras recording: the grid shows only the cameras that record at the moment, and changes as they start and stop (kept for this sequence)",
                     cx,
                     |this, cx| this.sequence_toggle_recording_only(cx),
                 ))
@@ -5288,9 +5257,13 @@ impl PlayerView {
             let span = end - start;
             let wanted = if right { span + moved } else { span - moved };
             let wanted = wanted.clamp(5.0_f64.min(hi - lo), hi - lo);
-            let at = scrub_or(seq.scrub, playhead).unwrap_or(start + span / 2.0);
-            let fraction = ((at - start) / span.max(1e-6)).clamp(0.0, 1.0);
-            let a = at.clamp(start, end) - fraction * wanted;
+            // The playhead out of view: the other end stays, as ever.
+            let at = scrub_or(seq.scrub, playhead).filter(|at| (start..=end).contains(at));
+            let a = match at {
+                Some(at) => at - (at - start) / span.max(1e-6) * wanted,
+                None if right => start,
+                None => end - wanted,
+            };
             seq.view = seq.clamp_view((a, a + wanted));
             seq.panned = Some(Instant::now());
             cx.notify();

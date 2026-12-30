@@ -569,24 +569,32 @@ impl PlayerView {
 
     /// The locations named in this playlist, sorted.
     fn location_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.sync_groups().locations.into_values().collect();
+        let mut names: Vec<String> = self.sync_groups().locations.into_values().flatten().collect();
         names.sort();
         names.dedup();
         names
     }
 
-    /// Items `ids` recorded at `location` (none: at no location in particular).
+    /// Items `ids` recorded at `location` too, or (all of them there
+    /// already) no longer; none: at no location in particular.
     pub(super) fn set_location(&mut self, ids: &[u64], location: Option<String>, cx: &mut Context<Self>) {
         let pids: Vec<PlaylistItemId> =
             self.playlist.items.iter().filter(|item| ids.contains(&item.id)).map(|item| item.persistent_id).collect();
         self.change_sync_groups(
             move |groups| {
+                let Some(location) = location else {
+                    return pids.iter().for_each(|id| drop(groups.locations.remove(id)));
+                };
+                let all = pids.iter().all(|id| groups.locations.get(id).is_some_and(|l| l.contains(&location)));
                 for id in pids {
-                    match &location {
-                        Some(location) => drop(groups.locations.insert(id, location.clone())),
-                        None => drop(groups.locations.remove(&id)),
+                    let places = groups.locations.entry(id).or_default();
+                    if all {
+                        places.retain(|l| *l != location);
+                    } else if !places.contains(&location) {
+                        places.push(location.clone());
                     }
                 }
+                groups.locations.retain(|_, places| !places.is_empty());
             },
             cx,
         );
@@ -605,8 +613,11 @@ impl PlayerView {
             return None;
         }
         let chosen = self.sync_groups();
-        let all_at =
-            |name: &str| items.iter().all(|item| chosen.locations.get(&item.persistent_id).is_some_and(|l| l == name));
+        let all_at = |name: &str| {
+            items
+                .iter()
+                .all(|item| chosen.locations.get(&item.persistent_id).is_some_and(|l| l.iter().any(|l| l == name)))
+        };
         let mut menu: Vec<MenuItem> = self
             .location_names()
             .into_iter()
@@ -687,7 +698,7 @@ impl PlayerView {
     pub(super) fn chosen_locations(
         &self,
         ids: &[u64],
-    ) -> (HashMap<std::path::PathBuf, String>, HashSet<std::path::PathBuf>) {
+    ) -> (HashMap<std::path::PathBuf, Vec<String>>, HashSet<std::path::PathBuf>) {
         let chosen = self.sync_groups();
         let mut locations = HashMap::new();
         let mut clock = HashSet::new();

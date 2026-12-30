@@ -102,7 +102,6 @@ pub enum Icon {
     /// cell empty, dashed).
     GridRecording,
     ContentOnly,
-    HideEmptyTracks,
     Barcode,
     Copy,
     LinkedFolder,
@@ -188,7 +187,6 @@ impl Icon {
             ClockTarget => "navp-clock-target",
             GridRecording => "navp-grid-recording",
             ContentOnly => "navp-content-only",
-            HideEmptyTracks => "navp-hide-empty-tracks",
             Barcode => "navp-barcode",
             LinkedFolder => "navp-linked-folder",
             ControlsBeside => "view-bottom-pane",
@@ -329,7 +327,6 @@ const ALL: &[Icon] = &[
     Icon::ClockTarget,
     Icon::GridRecording,
     Icon::ContentOnly,
-    Icon::HideEmptyTracks,
     Icon::Barcode,
     Icon::Copy,
     Icon::LinkedFolder,
@@ -564,10 +561,6 @@ impl AssetSource for Assets {
             if name == "navp-content-only" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4v16M20.5 4v16"/><rect x="6.5" y="7" width="7" height="3.5" rx="0.8" fill="currentColor" stroke="none"/><rect x="10" y="13.5" width="7.5" height="3.5" rx="0.8" fill="currentColor" stroke="none"/></svg>"#)));
             }
-            // Tracks, an empty one between them leaving.
-            if name == "navp-hide-empty-tracks" {
-                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="3" y="16.5" width="18" height="4" rx="1" fill="currentColor" stroke="none"/><path d="M3 12h18" stroke-dasharray="1.6 2.4"/><path d="M9.5 10l2.5 2 2.5-2M9.5 14l2.5-2 2.5 2" stroke-width="1.3"/></svg>"#)));
-            }
             if name == "navp-barcode" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-width="2" d="M3 5v14M9 5v14M15 5v14M21 5v14"/><path d="M6 5v14M12 5v14M18 5v14"/></svg>"#)));
             }
@@ -629,7 +622,6 @@ impl AssetSource for Assets {
             "navp-grid-recording",
             "navp-autohide-controls",
             "navp-content-only",
-            "navp-hide-empty-tracks",
         ] {
             let asset = format!("icons/{name}.svg");
             if asset.starts_with(path) && !BUNDLED_ICONS.iter().any(|(n, _)| *n == name) {

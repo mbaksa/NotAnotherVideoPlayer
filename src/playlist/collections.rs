@@ -266,8 +266,10 @@ pub(crate) struct SyncGroups {
     pub names: HashMap<String, String>,
     /// Item → where it was recorded: synchronizing goes location by
     /// location (a camera standing there is wherever one of its clips is).
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub locations: HashMap<PlaylistItemId, String>,
+    /// (Several for a recording that went from one to another; one name
+    /// alone, as first kept, reads as that one.)
+    #[serde(default, skip_serializing_if = "HashMap::is_empty", deserialize_with = "one_or_more_locations")]
+    pub locations: HashMap<PlaylistItemId, Vec<String>>,
     /// Items of the time-of-day camera, whose clock lays out the day (its
     /// other clips count too).
     #[serde(default, skip_serializing_if = "std::collections::HashSet::is_empty")]
@@ -276,6 +278,26 @@ pub(crate) struct SyncGroups {
     /// time-of-day camera's recordings started at, when its clock was wrong.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock_start: Option<(PlaylistItemId, i64)>,
+}
+
+/// `SyncGroups::locations`, each item's either a name or a list of them.
+fn one_or_more_locations<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<HashMap<PlaylistItemId, Vec<String>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMore {
+        One(String),
+        More(Vec<String>),
+    }
+    let map: HashMap<PlaylistItemId, OneOrMore> = HashMap::deserialize(deserializer)?;
+    Ok(map
+        .into_iter()
+        .map(|(id, places)| match places {
+            OneOrMore::One(place) => (id, vec![place]),
+            OneOrMore::More(places) => (id, places),
+        })
+        .collect())
 }
 
 impl SyncGroups {
@@ -417,6 +439,18 @@ impl CollectionPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_location_kept_alone_reads_as_one_of_several() {
+        let (a, b) = (PlaylistItemId::new(), PlaylistItemId::new());
+        let json =
+            serde_json::json!({"locations": {a.to_string(): "Main hall", b.to_string(): ["Main hall", "Small hall"]}});
+        let groups: SyncGroups = serde_json::from_value(json).unwrap();
+        assert_eq!(groups.locations[&a], ["Main hall"]);
+        assert_eq!(groups.locations[&b], ["Main hall", "Small hall"]);
+        let again: SyncGroups = serde_json::from_value(serde_json::to_value(&groups).unwrap()).unwrap();
+        assert_eq!(again, groups);
+    }
 
     #[test]
     fn playlist_autosave_default_preserves_explicit_false() {

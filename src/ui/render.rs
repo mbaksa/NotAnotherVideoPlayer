@@ -2968,7 +2968,7 @@ impl PlayerView {
                             PlaylistLabels::FileName
                         };
                         let (title, secondary_title) = it.labels(labels);
-                        let place = places.locations.get(&it.persistent_id).cloned();
+                        let place = places.locations.get(&it.persistent_id).map(|l| l.join(" + "));
                         let time_of_day = places.clock.contains(&it.persistent_id);
                         let mut dur = if mode == PlaylistThumbnails::Inline {
                             this.playlist_previews

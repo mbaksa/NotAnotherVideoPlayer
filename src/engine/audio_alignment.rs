@@ -96,8 +96,9 @@ pub(crate) struct ExportOptions {
     /// Set to stop: the synchronization ends with [`SyncCancelled`].
     pub stop: Option<std::sync::Arc<AtomicBool>>,
     /// Where recordings were made (the playlist's locations): path, as
-    /// given, → location. Each location is synchronized by its own sound.
-    pub locations: HashMap<PathBuf, String>,
+    /// given, → its locations (a recording going from one to another has
+    /// several). Each location is synchronized by its own sound.
+    pub locations: HashMap<PathBuf, Vec<String>>,
     /// Recordings of the time-of-day camera(s), whose clock lays out the
     /// day and places the locations in it (`assemble_by_locations`).
     pub clock: HashSet<PathBuf>,
@@ -301,8 +302,9 @@ struct Source {
     /// The camera (its group as probed, without the picture look; one
     /// clock), whatever the track chosen for it.
     camera: String,
-    /// Where it was recorded, as the user said (`ExportOptions::locations`).
-    location: Option<String>,
+    /// Where it was recorded, as the user said (`ExportOptions::locations`;
+    /// several for a recording that went from one to another).
+    locations: Vec<String>,
     /// A recording of the time-of-day camera (`ExportOptions::clock`).
     clock: bool,
     label: String,
@@ -385,12 +387,12 @@ pub(crate) fn synchronize_to_otio(
         }
         events(SyncEvent::Reading(n, total));
         let chosen = options.tracks.get(&path).cloned();
-        let location = options.locations.get(&path).cloned();
+        let locations = options.locations.get(&path).cloned().unwrap_or_default();
         let clock = options.clock.contains(&path);
         let path = path.canonicalize().with_context(|| format!("Could not open {}", path.display()))?;
         if seen.insert(path.clone()) {
             let mut source = probe_source(path, cfg)?;
-            source.location = location;
+            source.locations = locations;
             source.clock = clock;
             if let Some((group, label)) = chosen {
                 source.group = group;
@@ -462,7 +464,7 @@ pub(crate) fn synchronize_to_otio(
     // A time-of-day camera: its clock lays out the day, and each location
     // is synchronized by its own sound into it.
     // (A time-of-day camera alone, no location: by sound, as ever.)
-    let assembled = if sources.iter().any(|s| s.clock) && sources.iter().any(|s| s.location.is_some()) {
+    let assembled = if sources.iter().any(|s| s.clock) && sources.iter().any(|s| !s.locations.is_empty()) {
         let clock_start = options.clock_start.as_ref().and_then(|(path, at)| Some((path.canonicalize().ok()?, *at)));
         assemble_by_locations(&mut sources, directory, name.clone(), clock_start, &mut placing)
     } else {
@@ -1196,7 +1198,7 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
         },
         group,
         camera,
-        location: None,
+        locations: Vec::new(),
         clock: false,
         label,
         fps,
@@ -1967,14 +1969,14 @@ fn assemble_by_locations(
     // A camera standing at a location: wherever any of its clips is marked.
     let mut standing: HashMap<String, String> = HashMap::new();
     for (i, source) in sources.iter().enumerate() {
-        if let Some(location) = source.location.clone().filter(|_| !is_clock(i)) {
+        if let Some(location) = source.locations.first().cloned().filter(|_| !is_clock(i)) {
             standing.entry(source.camera.clone()).or_insert(location);
         }
     }
     let at = |i: usize, sources: &[Source], standing: &HashMap<String, String>| {
         if is_clock(i) { None } else { standing.get(&sources[i].camera).cloned() }
     };
-    let mut locations: Vec<String> = sources.iter().filter_map(|s| s.location.clone()).collect();
+    let mut locations: Vec<String> = sources.iter().flat_map(|s| s.locations.clone()).collect();
     locations.sort();
     locations.dedup();
     let mut found: Vec<Option<String>> = vec![None; sources.len()];
@@ -1987,11 +1989,18 @@ fn assemble_by_locations(
         let cameras: Vec<usize> = (0..sources.len()).filter(|&i| here(i, sources, &standing)).collect();
         let mut seed = None;
         'seed: for &c in
-            clocked.iter().filter(|&&c| found[c].is_none() && sources[c].location.as_ref() == Some(location))
+            // (Found at another location already, a recording marked with
+            // this one too ties the two, from where it is.)
+            clocked.iter().filter(|&&c| {
+                sources[c].locations.contains(location) && found[c].as_deref() != Some(location.as_str())
+            })
         {
+            // A recording going from one location to another holds each
+            // location's sound for part of its length only.
+            let least = if sources[c].locations.len() > 1 { MIN_MATCH } else { ISLAND_MATCH };
             for &s in &cameras {
                 if let Some(pairing) = pair(&sources[c], &sources[s], None, directory)
-                    && pairing.confidence >= ISLAND_MATCH
+                    && pairing.confidence >= least
                 {
                     seed = Some((c, s, pairing));
                     break 'seed;
@@ -2006,10 +2015,12 @@ fn assemble_by_locations(
         };
         place(sources, c, s, &pairing);
         // The clock clip stays where the clock put it: it anchors the location.
-        let clip = &mut sources[c].clip;
-        clip.timestamp_aligned = false;
-        clip.confidence = Some(pairing.confidence);
-        found[c] = Some(location.clone());
+        if found[c].is_none() {
+            let clip = &mut sources[c].clip;
+            clip.timestamp_aligned = false;
+            clip.confidence = Some(pairing.confidence);
+            found[c] = Some(location.clone());
+        }
         found[s] = Some(location.clone());
         // The location's own reference (`otio::write`).
         sources[s].clip.location_reference = true;
@@ -2033,10 +2044,12 @@ fn assemble_by_locations(
                 ) {
                     Some((c, i, pairing)) => {
                         place(sources, c, i, &pairing);
-                        let clip = &mut sources[c].clip;
-                        clip.timestamp_aligned = false;
-                        clip.confidence = Some(pairing.confidence);
-                        found[c] = Some(location.clone());
+                        if found[c].is_none() {
+                            let clip = &mut sources[c].clip;
+                            clip.timestamp_aligned = false;
+                            clip.confidence = Some(pairing.confidence);
+                            found[c] = Some(location.clone());
+                        }
                         found[i] = Some(location.clone());
                         order.push(i);
                         queue.push_back(c);
@@ -2242,7 +2255,12 @@ fn seed_from_clock(
                 .filter(|&j| at_location(j) && sources[j].camera == me.camera)
                 .find_map(|j| Some(sources[j].clip.start + mine - sources[j].recording_start?))
         });
-        for &c in clocked.iter().filter(|&&c| found[c].is_none()) {
+        // Not found yet, or found elsewhere and marked as here too.
+        let open = |c: usize| {
+            found[c].is_none()
+                || (sources[c].locations.iter().any(|l| l == location) && found[c].as_deref() != Some(location))
+        };
+        for &c in clocked.iter().filter(|&&c| open(c)) {
             let clip = &sources[c].clip;
             if let Some(estimate) = window
                 && (clip.start > estimate + me.clip.duration + CLOCK_SEARCH
@@ -2251,7 +2269,8 @@ fn seed_from_clock(
                 continue;
             }
             let Some(pairing) = pair(&sources[c], me, None, directory) else { continue };
-            if pairing.confidence < ISLAND_MATCH {
+            let least = if sources[c].locations.len() > 1 { MIN_MATCH } else { ISLAND_MATCH };
+            if pairing.confidence < least {
                 continue;
             }
             let frame = |j: usize, other: &Source| at_location(j).then_some(other.clip.start);
@@ -2662,7 +2681,7 @@ mod tests {
             },
             group: camera.into(),
             camera: camera.into(),
-            location: None,
+            locations: Vec::new(),
             clock: false,
             label: camera.into(),
             fps: Some(25.0),
@@ -2717,7 +2736,7 @@ mod tests {
             },
             group: group.into(),
             camera: group.into(),
-            location: None,
+            locations: Vec::new(),
             clock: false,
             label: group.into(),
             fps: Some(25.0),
@@ -2734,6 +2753,57 @@ mod tests {
             estimate_from_same_camera(&candidate, &[inconsistent, source("Camera A", 100, 8_000, Some(0.9))]),
             None
         );
+    }
+
+    #[test]
+    fn a_recording_going_from_one_location_to_another_ties_them() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("navp-roaming-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let result = (|| {
+            let noise = |seed: u32, seconds: usize, spacing: usize| {
+                let mut rng = seed;
+                (0..waveform::SYNC_RATE * seconds)
+                    .map(|i| {
+                        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                        ((rng >> 16) as i16) / if i % (spacing + i / 950) < 510 { 1 } else { 6 }
+                    })
+                    .collect::<Vec<i16>>()
+            };
+            // Two halls from 11:00:00; a recorder with someone walking from
+            // hall A (its first 8 s) into hall B (the next 8 s).
+            let (a, b) = (noise(1340, 20, 3000), noise(977, 20, 4300));
+            let rate = waveform::SYNC_RATE;
+            let walk: Vec<i16> = a[..8 * rate].iter().chain(&b[8 * rate..16 * rate]).copied().collect();
+            let files = [("a/hall a.wav", &a[..]), ("b/hall b.wav", &b[..]), ("walk/R_20260205-110000.wav", &walk[..])];
+            for (name, pcm) in files {
+                let path = root.join(name);
+                std::fs::create_dir_all(path.parent().unwrap())?;
+                write_wav(&path, pcm)?;
+            }
+            let walk_path = root.join("walk/R_20260205-110000.wav");
+            let options = ExportOptions {
+                locations: HashMap::from([
+                    (root.join("a/hall a.wav"), vec!["Hall A".to_owned()]),
+                    (root.join("b/hall b.wav"), vec!["Hall B".to_owned()]),
+                    (walk_path.clone(), vec!["Hall A".to_owned(), "Hall B".to_owned()]),
+                ]),
+                clock: HashSet::from([walk_path]),
+                ..ExportOptions::default()
+            };
+            let output = root.join("synced.otio");
+            let files = files.iter().map(|(name, _)| root.join(name)).collect();
+            synchronize_to_otio(files, None, &EngineConfig::default(), &root, &output, &options, &|_| {})?;
+            let sequence = crate::sequence::Sequence::load(&output)?;
+            let clip = |name: &str| {
+                sequence.tracks.iter().flat_map(|t| &t.clips).find(|c| c.path.ends_with(name)).cloned().unwrap()
+            };
+            assert_eq!(clip("hall b.wav").timing.as_deref(), Some("audio"));
+            assert!((clip("hall a.wav").start - clip("hall b.wav").start).abs() < 0.01);
+            assert!((clip("R_20260205-110000.wav").start - clip("hall a.wav").start).abs() < 0.01);
+            anyhow::Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&root);
+        result
     }
 
     #[test]
@@ -2768,7 +2838,7 @@ mod tests {
                 std::fs::create_dir_all(path.parent().unwrap())?;
                 write_wav(&path, pcm)?;
             }
-            let at = |name: &str, location: &str| (root.join(name), location.to_owned());
+            let at = |name: &str, location: &str| (root.join(name), vec![location.to_owned()]);
             let options = ExportOptions {
                 locations: HashMap::from([
                     at("a/hall a.wav", "Hall A"),
@@ -3104,7 +3174,7 @@ mod tests {
             let (name, parts) = spec.split_once('=').unwrap_or((spec, ""));
             for path in &paths {
                 if parts.split('|').any(|part| !part.is_empty() && path.to_string_lossy().contains(part)) {
-                    options.locations.insert(path.clone(), name.to_owned());
+                    options.locations.entry(path.clone()).or_default().push(name.to_owned());
                 }
             }
         }
