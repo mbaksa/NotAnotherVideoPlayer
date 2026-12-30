@@ -1035,6 +1035,8 @@ pub struct Settings {
     pub sequence_wait_on_jump: bool,
     /// The Preferences dialog's height (its bottom edge is dragged).
     pub preferences_height: f32,
+    /// The Background Tasks window's size (dragged at its corner).
+    pub background_tasks_size: (f32, f32),
     /// Pictures in a sequence timeline's camera lanes.
     pub sequence_lane_thumbnails: LaneThumbnails,
     /// Each clip's sound envelope in a sequence timeline's lanes, with or
@@ -1347,6 +1349,7 @@ impl Default for Settings {
             surveillance_as_sequence: true,
             sequence_wait_on_jump: false,
             preferences_height: 520.,
+            background_tasks_size: (680., 520.),
             sequence_lane_thumbnails: LaneThumbnails::Along,
             sequence_lane_waveform: false,
             half_waveform: true,

@@ -92,6 +92,8 @@ pub(super) struct ChannelWaves {
     /// Stopped from the background tasks: nothing more is made until a
     /// track is opened again.
     pub stopped: bool,
+    /// The view when it was stopped: on again once that moves.
+    pub stopped_at: Option<(f64, f64)>,
     /// Its line among the background tasks, and `made` when it began.
     pub task: Option<(super::background_tasks::TaskId, usize)>,
 }
@@ -100,6 +102,11 @@ impl ChannelWaves {
     /// The files playing now, whose channels go first.
     pub fn set_playing(&self, files: Vec<PathBuf>) {
         *self.playing.lock() = files;
+    }
+
+    /// Whether envelopes came that are not taken yet (the lanes redraw).
+    pub fn has_arrivals(&self) -> bool {
+        !self.inbox.lock().is_empty()
     }
 
     /// Envelopes waiting or being made, and how many were made so far.
@@ -256,8 +263,8 @@ impl PlayerView {
     /// background; the rows follow when they come.
     pub(super) fn sequence_read_channels(&mut self, cx: &mut Context<Self>) {
         let cfg = self.engine_config();
-        let wake = self.player.ui_waker();
         let Some(seq) = self.sequence.as_mut() else { return };
+        let wake = Self::sequence_wake(seq, cx);
         let arrived: Vec<_> = seq.channels_inbox.lock().drain(..).collect();
         let changed = !arrived.is_empty();
         seq.channels.extend(arrived);
@@ -372,6 +379,7 @@ impl PlayerView {
             return false;
         }
         seq.channel_waves.stop();
+        seq.channel_waves.stopped_at = Some(seq.view);
         seq.channel_waves.task = None;
         self.background_tasks.transition(id, TaskState::Cancelled, None);
         true
@@ -382,17 +390,22 @@ impl PlayerView {
         &mut self,
         (a, b): (f64, f64),
         seconds_per_pixel: f64,
+        cx: &mut Context<Self>,
     ) -> HashMap<(PathBuf, AudioChannel), Wave> {
         let mut waves = HashMap::new();
         let (cfg, directory) = (self.engine_config(), self.settings.thumbnail_cache_dir());
-        let wake = self.player.ui_waker();
         let now = self.sequence_position();
         let Some(seq) = self.sequence.as_mut() else { return waves };
-        // The clips at the playhead, of the tracks opened.
+        let wake = Self::sequence_wake(seq, cx);
+        // Cancelled: on again once the view moves.
+        if seq.channel_waves.stopped_at.is_some_and(|view| view != seq.view) {
+            seq.channel_waves.stopped = false;
+            seq.channel_waves.stopped_at = None;
+        }
+        // The clips at the playhead: theirs first.
         let playing: Vec<PathBuf> = now
             .map(|t| {
                 (0..seq.cameras.len())
-                    .filter(|&i| seq.opened.contains(&seq.cameras[i].name))
                     .filter_map(|i| SequencePlayback::camera_track(&seq.cameras[i]))
                     .filter_map(|track| {
                         let clip = seq.model.clip_at(track, t)?;

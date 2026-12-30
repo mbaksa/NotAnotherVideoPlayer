@@ -799,6 +799,9 @@ pub struct PlayerView {
     pub modal_drag_origin: Option<ModalDragOrigin>,
     /// Preferences' bottom edge held: where the pointer and the height were.
     pub modal_resize: Option<(f32, f32)>,
+    /// A dialog's corner held (Background Tasks): where the pointer was
+    /// pressed, and the size then.
+    pub modal_corner: Option<(gpui::Point<Pixels>, (f32, f32))>,
     /// Actual bounds of the modal, updated after layout.
     pub modal_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub drag: Option<Drag>,
@@ -1452,6 +1455,7 @@ impl PlayerView {
             modal_offset: (0.0, 0.0),
             modal_drag_origin: None,
             modal_resize: None,
+            modal_corner: None,
             modal_bounds: Rc::new(Cell::new(Bounds::default())),
             drag: None,
             timeline_edge_drag: false,

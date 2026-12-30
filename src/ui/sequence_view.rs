@@ -504,7 +504,7 @@ pub(super) struct SequencePlayback {
     lead: f64,
     pub skip_gaps: bool,
     /// The part of the timeline shown, in timeline seconds.
-    view: (f64, f64),
+    pub(super) view: (f64, f64),
     /// When the view was last moved by hand; it follows the playhead otherwise.
     panned: Option<Instant>,
     /// Where the playhead was when the view last looked: it pages along
@@ -1783,6 +1783,7 @@ impl PlayerView {
         &mut self,
         (a, b): (f64, f64),
         seconds_per_pixel: f64,
+        cx: &mut Context<Self>,
     ) -> std::collections::HashMap<PathBuf, Wave> {
         let mut waves = std::collections::HashMap::new();
         let Some(seq) = self.sequence.as_ref() else { return waves };
@@ -1796,9 +1797,9 @@ impl PlayerView {
         }
         let directory = self.settings.thumbnail_cache_dir();
         let cfg = self.engine_config();
-        let ui_wake = self.player.ui_waker();
         let Some(seq) = self.sequence.as_mut() else { return waves };
-        let wake = seq.wake.clone().or_else(|| Some(ui_wake.clone()));
+        // Envelopes read or made wake the sequence, which redraws the lanes.
+        let wake = Some(Self::sequence_wake(seq, cx));
         let every = self.settings.lane_waveform();
         let paths: Vec<PathBuf> = seq
             .cameras
@@ -1871,7 +1872,7 @@ impl PlayerView {
     }
 
     /// The wake-up shared by the sequence's own players (sound and grid).
-    fn sequence_wake(seq: &mut SequencePlayback, cx: &mut Context<Self>) -> Wake {
+    pub(super) fn sequence_wake(seq: &mut SequencePlayback, cx: &mut Context<Self>) -> Wake {
         if let Some(wake) = &seq.wake {
             return wake.clone();
         }
@@ -2866,7 +2867,10 @@ impl PlayerView {
     fn on_sequence_audio_wake(&mut self, cx: &mut Context<Self>) {
         let Some(seq) = self.sequence.as_mut() else { return };
         let mut drawn = false;
-        let mut arrived = seq.thumbs.loaded();
+        let mut arrived = seq.thumbs.loaded()
+            || seq.channel_waves.has_arrivals()
+            || seq.waves.has_arrivals()
+            || !seq.channels_inbox.lock().is_empty();
         for tile in &mut seq.tiles {
             if let Some(f) = tile.player.take_frame()
                 && let position = f.position
@@ -4886,9 +4890,9 @@ impl PlayerView {
         });
         let tiles = self.sequence_lane_tiles(lanes_w, (a, b), lane, scroll, top, cx);
         let seconds_per_pixel = (b - a) / f64::from(lanes_w.max(1.));
-        let waves = self.sequence_lane_waves((a, b), seconds_per_pixel);
+        let waves = self.sequence_lane_waves((a, b), seconds_per_pixel, cx);
         self.sequence_read_channels(cx);
-        let channel_waves = self.sequence_channel_waves((a, b), seconds_per_pixel);
+        let channel_waves = self.sequence_channel_waves((a, b), seconds_per_pixel, cx);
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         // The sound around the moment under the pointer, closer than the lane shows it.
         let hover_wave = hover_sound.and_then(|(at, row)| {
@@ -6589,6 +6593,10 @@ enum WaveFile {
 }
 
 impl Waves {
+    fn has_arrivals(&self) -> bool {
+        !self.inbox.lock().is_empty()
+    }
+
     fn get(&mut self, path: &Path, directory: &Path, wake: Option<Wake>) -> Option<Wave> {
         for (file, read) in self.inbox.lock().drain(..) {
             if read.is_none() {

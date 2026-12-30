@@ -701,6 +701,23 @@ impl PlayerView {
                         cx.stop_propagation();
                         return;
                     }
+                    if let Some((start, (w, h))) = this.modal_corner {
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            this.modal_corner = None;
+                            this.settings.save();
+                            return;
+                        }
+                        // Centred: the corner moves half as far as the size.
+                        let view = window.viewport_size();
+                        let most_w = (f32::from(view.width) * 0.95).max(480.);
+                        let most_h = (f32::from(view.height) * 0.9 - 120.).max(300.);
+                        let w = (w + 2. * f32::from(ev.position.x - start.x)).clamp(480., most_w);
+                        let h = (h + 2. * f32::from(ev.position.y - start.y)).clamp(300., most_h);
+                        this.settings.background_tasks_size = (w.round(), h.round());
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
                     if let Some((start, from)) = this.modal_resize {
                         if ev.pressed_button != Some(MouseButton::Left) {
                             this.modal_resize = None;
@@ -740,7 +757,7 @@ impl PlayerView {
                             cx.stop_propagation();
                         }
                         this.modal_drag_origin = None;
-                        if this.modal_resize.take().is_some() {
+                        if this.modal_resize.take().is_some() || this.modal_corner.take().is_some() {
                             this.settings.save();
                         }
                     }),
@@ -3318,28 +3335,54 @@ impl PlayerView {
                     }),
             )
             .child(div().text_size(px(11.)).text_color(t.text_dim).child("History retains up to 100 finished tasks."));
-        let body = div().h(px(520.)).min_h_0().flex().flex_col().child(toolbar).child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("background-tasks-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.modal_scroll)
-                        .child(list),
-                )
-                .child(scrollbar("background-tasks-bar", &self.modal_scroll, t)),
-        );
+        let (width, height) = self.settings.background_tasks_size;
+        let size = (width.max(480.), height.max(300.));
+        // Its bottom-right corner sets its size (kept), the dialog centred.
+        let corner = div()
+            .id("background-tasks-resize")
+            .absolute()
+            .bottom(px(-4.))
+            .right(px(-4.))
+            .size(px(14.))
+            .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
+            .hover(|s| s.bg(t.accent.opacity(0.35)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.modal_corner = Some((ev.position, size));
+                    cx.stop_propagation();
+                }),
+            );
+        let body = div()
+            .relative()
+            .h(px(size.1))
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(toolbar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("background-tasks-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.modal_scroll)
+                            .child(list),
+                    )
+                    .child(scrollbar("background-tasks-bar", &self.modal_scroll, t)),
+            )
+            .child(corner);
         let footer = self
             .text_button("background-tasks-close", "Close", false, |this, _, w, cx| this.close_dialog(w, cx), cx)
             .into_any_element();
-        self.modal_impl("Background Tasks", 680., body.into_any_element(), Some(footer), true, cx)
+        self.modal_impl("Background Tasks", size.0, body.into_any_element(), Some(footer), true, cx)
     }
 
     /// The confirmation covers the entire parent modal, including its title and footer.
