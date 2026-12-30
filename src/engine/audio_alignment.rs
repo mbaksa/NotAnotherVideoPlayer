@@ -461,7 +461,8 @@ pub(crate) fn synchronize_to_otio(
     };
     // A time-of-day camera: its clock lays out the day, and each location
     // is synchronized by its own sound into it.
-    let assembled = if sources.iter().any(|s| s.clock) {
+    // (A time-of-day camera alone, no location: by sound, as ever.)
+    let assembled = if sources.iter().any(|s| s.clock) && sources.iter().any(|s| s.location.is_some()) {
         let clock_start = options.clock_start.as_ref().and_then(|(path, at)| Some((path.canonicalize().ok()?, *at)));
         assemble_by_locations(&mut sources, directory, name.clone(), clock_start, &mut placing)
     } else {
