@@ -610,6 +610,22 @@ impl Clock {
 }
 
 impl SequencePlayback {
+    /// Pages the view to `t` if it is outside, unless the view is being
+    /// scrubbed or was just moved by hand. Whether it moved.
+    fn page_to(&mut self, t: f64) -> bool {
+        self.followed = Some(t);
+        if self.scrub.is_some() || self.panned.is_some_and(|p| p.elapsed() < Duration::from_secs(4)) {
+            return false;
+        }
+        let (a, b) = self.view;
+        if a <= t && t <= b {
+            return false;
+        }
+        let span = b - a;
+        self.view = self.clamp_view((t - span * 0.1, t + span * 0.9));
+        true
+    }
+
     fn new(model: Sequence, skip_gaps: bool) -> Self {
         let cameras = model.cameras();
         let active = cameras.iter().position(|c| c.video.is_some()).unwrap_or(0);
@@ -3012,6 +3028,9 @@ impl PlayerView {
         let model = seq.model.clone();
         let (lo, hi) = seq.bounds();
         let t = t.clamp(lo, hi);
+        if seq.page_to(t) {
+            cx.notify();
+        }
         let camera = seq.camera_at(t);
         let video_track = seq.cameras.get(camera).and_then(SequencePlayback::camera_track);
         let shown_before = seq.shown;
@@ -3732,7 +3751,11 @@ impl PlayerView {
             for tile in &mut seq.tiles {
                 tile.lane.settle(&model, &tile.player);
             }
-            self.sequence_follow(cx);
+            // Paused, the position still shifts a little by itself (a seek
+            // lands on its frame's time, another player leads, a picture is
+            // redone): only a jump asked for pages the view
+            // (`sequence_seek`).
+            seq.followed = Some(t);
             return;
         }
         seq.clock.set(t);
@@ -3941,13 +3964,10 @@ impl PlayerView {
         }
         // A playhead standing still stays where it is, also outside the view
         // (resizing redid paused pictures, and the view jumped back to it).
-        if seq.followed.replace(t).is_some_and(|was| (was - t).abs() < 1e-6) {
+        if seq.followed.is_some_and(|was| (was - t).abs() < 1e-6) {
             return;
         }
-        let (a, b) = seq.view;
-        if t < a || t > b {
-            let span = b - a;
-            seq.view = seq.clamp_view((t - span * 0.1, t + span * 0.9));
+        if seq.page_to(t) {
             cx.notify();
         }
     }
