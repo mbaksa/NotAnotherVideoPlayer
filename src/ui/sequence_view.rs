@@ -4419,7 +4419,22 @@ impl PlayerView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.focus);
                         this.sequence_set_camera(i, cx)
-                    })),
+                    }))
+                    .when(camera.video.is_none() && camera.name.starts_with("Applause · "), |d| {
+                        let name = camera.name.clone();
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let name = name.clone();
+                                let items = vec![super::menu::MenuItem::action(
+                                    "Remove applause track",
+                                    move |this, window, cx| this.remove_applause_track(&name, window, cx),
+                                )];
+                                this.open_menu(items, ev.position, None, cx);
+                            }),
+                        )
+                    }),
             );
         }
 

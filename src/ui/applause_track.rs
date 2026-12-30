@@ -13,6 +13,24 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 impl PlayerView {
+    /// Takes the applause track `name` out of the sequence's file, and
+    /// opens it again where it was.
+    pub(super) fn remove_applause_track(&mut self, name: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.sequence.as_ref().and_then(|s| s.source.clone()) else { return };
+        let position = self.sequence_position();
+        if let Err(err) = crate::sequence::remove_applause_track(&path, name) {
+            return self.osd(format!("⚠ The applause track stays · {err:#}"), cx);
+        }
+        let paused = self.sequence_paused();
+        if self.open_sequence(&path, paused, cx)
+            && let Some(t) = position
+        {
+            self.sequence_seek_exact(t, cx);
+        }
+        self.osd(format!("Removed “{name}”"), cx);
+        cx.notify();
+    }
+
     pub(super) fn make_applause_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(seq) = self.sequence.as_ref() else { return };
         let Some(source) = seq.source.clone() else {
@@ -36,15 +54,23 @@ impl PlayerView {
                 .collect()
         };
         let room = sources(track);
-        // The desk: the recorders without pictures, not an applause track made before.
+        // The desk: the recorders without pictures, not an applause track
+        // made before; with locations, those where the camera stood (another
+        // hall's desk explains none of its sound).
         let desk: Vec<Source> = seq
             .cameras
             .iter()
             .enumerate()
             .filter(|(i, c)| *i != seq.active && c.video.is_none() && !c.name.starts_with("Applause · "))
+            .filter(|(_, c)| camera.location.is_none() || c.location == camera.location)
             .filter_map(|(_, c)| c.audio)
             .flat_map(sources)
             .collect();
+        if desk.is_empty()
+            && let Some(location) = &camera.location
+        {
+            return self.osd(format!("No recording without pictures at {location} to tell the applause from"), cx);
+        }
         let name = camera.name.clone();
         let position = self.sequence_position();
         let (cfg, directory) = (self.engine_config(), self.settings.thumbnail_cache_dir());

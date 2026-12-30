@@ -606,11 +606,24 @@ pub fn add_applause_track(
         head = a + length;
     }
     anyhow::ensure!(!out.is_empty(), "No applause was found");
+    // At the camera's location, with that location's tracks.
+    let location = source["metadata"]["navp"]["location"].clone();
+    let mut navp = json!({"applause": {"camera": camera, "fade": fade}});
+    if location.is_string() {
+        navp["location"] = location.clone();
+    }
     let new_track = json!({"OTIO_SCHEMA": "Track.1", "name": format!("Applause · {camera}"),
-        "metadata": {"navp": {"applause": {"camera": camera, "fade": fade}}},
+        "metadata": {"navp": navp},
         "source_range": null, "effects": [], "markers": [], "enabled": true, "kind": "Audio", "children": out});
     stack.retain(|t| t["metadata"]["navp"]["applause"]["camera"].as_str() != Some(camera));
-    stack.push(new_track);
+    let after = location
+        .is_string()
+        .then(|| stack.iter().rposition(|t| t["metadata"]["navp"]["location"] == location))
+        .flatten();
+    match after {
+        Some(last) => stack.insert(last + 1, new_track),
+        None => stack.push(new_track),
+    }
     let target = if ours {
         path.to_path_buf()
     } else {
@@ -622,6 +635,19 @@ pub fn add_applause_track(
     };
     crate::playlist::collections::storage::write_atomic(&target, &serde_json::to_vec_pretty(&timeline)?)?;
     Ok(target)
+}
+
+/// Takes the applause track named `name` (one `add_applause_track` made)
+/// out of the timeline in `path`, a file NAVP made or its copy.
+pub fn remove_applause_track(path: &Path, name: &str) -> anyhow::Result<()> {
+    let mut timeline: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    anyhow::ensure!(timeline["metadata"]["navp"].is_object(), "Not a timeline NAVP wrote");
+    let stack = timeline["tracks"]["children"].as_array_mut().ok_or_else(|| anyhow::anyhow!("No tracks"))?;
+    let before = stack.len();
+    stack.retain(|t| !(t["metadata"]["navp"]["applause"].is_object() && t["name"].as_str() == Some(name)));
+    anyhow::ensure!(stack.len() < before, "No such applause track");
+    crate::playlist::collections::storage::write_atomic(path, &serde_json::to_vec_pretty(&timeline)?)?;
+    Ok(())
 }
 
 /// Writes the program (rough cut) into the timeline in `path`: its cuts in
@@ -870,6 +896,33 @@ mod tests {
                 "markers": [{"OTIO_SCHEMA": "Marker.2", "name": "Person", "color": "RED",
                     "marked_range": {"start_time": time(50.0, 25.0), "duration": time(25.0, 25.0)}}]}});
         Sequence::parse(&timeline, Path::new("/")).unwrap()
+    }
+
+    #[test]
+    fn an_applause_track_stands_at_its_cameras_location_and_can_go() -> anyhow::Result<()> {
+        let hall = |name: &str, place: &str| {
+            json!({"OTIO_SCHEMA": "Track.1", "name": name, "kind": "Audio",
+                "metadata": {"navp": {"location": place}}, "children": [clip("a 1.mp4", 0.0, 1000.0, 0.0)]})
+        };
+        let timeline = json!({"OTIO_SCHEMA": "Timeline.1", "name": "Day", "metadata": {"navp": {}},
+            "global_start_time": time(0.0, 25.0),
+            "tracks": {"OTIO_SCHEMA": "Stack.1", "children": [
+                hall("Main · cam", "Main"), hall("Main · desk", "Main"), hall("Small · cam", "Small")]}});
+        let path = std::env::temp_dir().join(format!("navp-applause-{}.otio", uuid::Uuid::new_v4()));
+        std::fs::write(&path, serde_json::to_vec(&timeline)?)?;
+        let result = (|| {
+            add_applause_track(&path, 0, "Main · cam", &[(2.0, 6.0)], 0.5)?;
+            let s = Sequence::load(&path)?;
+            let names: Vec<&str> = s.tracks.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, ["Main · cam", "Main · desk", "Applause · Main · cam", "Small · cam"]);
+            assert_eq!(s.locations[2].as_deref(), Some("Main"));
+            remove_applause_track(&path, "Applause · Main · cam")?;
+            assert_eq!(Sequence::load(&path)?.tracks.len(), 3);
+            assert!(remove_applause_track(&path, "Applause · Main · cam").is_err());
+            anyhow::Ok(())
+        })();
+        let _ = std::fs::remove_file(&path);
+        result
     }
 
     #[test]
