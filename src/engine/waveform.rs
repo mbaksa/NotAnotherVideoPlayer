@@ -26,13 +26,22 @@ struct Key {
     size: u64,
     modified: SystemTime,
     stream: usize,
+    /// One channel of the stream alone (its other channels left out);
+    /// none: all of them (written only when set, so the stream's own keys,
+    /// and caches, stay as they were).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel: Option<usize>,
 }
 impl Key {
     fn new(path: &Path, stream: usize) -> anyhow::Result<Self> {
         let path = path.canonicalize()?;
         let meta = path.metadata()?;
         anyhow::ensure!(meta.is_file(), "not a regular file");
-        Ok(Self { path, size: meta.len(), modified: meta.modified()?, stream })
+        Ok(Self { path, size: meta.len(), modified: meta.modified()?, stream, channel: None })
+    }
+    fn with_channel(mut self, channel: Option<usize>) -> Self {
+        self.channel = channel;
+        self
     }
     fn file(&self, directory: &Path) -> anyhow::Result<PathBuf> {
         let bytes = serde_json::to_vec(self)?;
@@ -49,7 +58,18 @@ fn sync_file(key: &Key, directory: &Path) -> anyhow::Result<PathBuf> {
 /// Open validated, timestamp-aligned little-endian mono PCM at SYNC_RATE.
 /// The file cursor is at the first audio sample; the count is in samples.
 pub fn open_sync_cached(path: &Path, stream: usize, directory: &Path) -> anyhow::Result<(fs::File, u64)> {
-    let key = Key::new(path, stream)?;
+    open_sync_cached_channel(path, stream, None, directory)
+}
+
+/// [`open_sync_cached`] of one channel of the stream alone (`channel`), or
+/// of all of them.
+pub fn open_sync_cached_channel(
+    path: &Path,
+    stream: usize,
+    channel: Option<usize>,
+    directory: &Path,
+) -> anyhow::Result<(fs::File, u64)> {
+    let key = Key::new(path, stream)?.with_channel(channel);
     let mut r = fs::File::open(sync_file(&key, directory)?)?;
     let mut header = [0; 20];
     r.read_exact(&mut header)?;
@@ -65,7 +85,7 @@ pub fn open_sync_cached(path: &Path, stream: usize, directory: &Path) -> anyhow:
     let mut metadata = vec![0; len];
     r.read_exact(&mut metadata)?;
     anyhow::ensure!(serde_json::from_slice::<Key>(&metadata)? == key, "stale synchronization cache");
-    anyhow::ensure!(Key::new(path, stream)? == key, "audio source changed");
+    anyhow::ensure!(Key::new(path, stream)?.with_channel(channel) == key, "audio source changed");
     Ok((r, count))
 }
 
@@ -127,7 +147,7 @@ impl SyncPcmWriter {
         drop(self.writer);
         let _guard = super::thumbnails::cache::CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         cancelled(stop)?;
-        anyhow::ensure!(Key::new(&key.path, key.stream)? == *key, "audio source changed");
+        anyhow::ensure!(Key::new(&key.path, key.stream)?.with_channel(key.channel) == *key, "audio source changed");
         fs::rename(&self.temp.0, file)?;
         Ok(())
     }
@@ -181,19 +201,36 @@ pub fn load_or_generate_with_sync(
     progress: &Progress,
     checkpoint: &dyn Fn() -> bool,
 ) -> anyhow::Result<Peaks> {
+    load_or_generate_channel(path, cfg, (stream, None), directory, force, sync, stop, progress, checkpoint)
+}
+
+/// [`load_or_generate_with_sync`] of one channel of the stream alone
+/// (`(stream, Some(channel))`), or of all of it.
+#[allow(clippy::too_many_arguments)]
+pub fn load_or_generate_channel(
+    path: &Path,
+    cfg: &EngineConfig,
+    (stream, channel): (usize, Option<usize>),
+    directory: &Path,
+    force: bool,
+    sync: bool,
+    stop: &AtomicBool,
+    progress: &Progress,
+    checkpoint: &dyn Fn() -> bool,
+) -> anyhow::Result<Peaks> {
     cancelled(stop)?;
-    let key = Key::new(path, stream)?;
+    let key = Key::new(path, stream)?.with_channel(channel);
     let file = key.file(directory)?;
     let active = || !stop.load(Ordering::Relaxed) && checkpoint();
     if !force
-        && (!sync || open_sync_cached(path, stream, directory).is_ok())
+        && (!sync || open_sync_cached_channel(path, stream, channel, directory).is_ok())
         && let Ok(peaks) = load(&file, &key)
     {
         if let Err(err) = bitrate_cache::load_or_scan(path, stream, DEFAULT_BIN_MS, directory, false, active) {
             log::debug!("audio bitrate cache: {err:#}");
         }
         anyhow::ensure!(active(), "waveform generation cancelled");
-        anyhow::ensure!(Key::new(path, stream)? == key, "audio source changed");
+        anyhow::ensure!(Key::new(path, stream)?.with_channel(channel) == key, "audio source changed");
         if let Ok(handle) = OpenOptions::new().write(true).open(&file) {
             let _ = handle.set_modified(SystemTime::now());
         }
@@ -206,10 +243,10 @@ pub fn load_or_generate_with_sync(
     let bitrate_write = bitrate_cache::BitrateCacheWrite::prepare(path, stream, directory);
     let sync_path = sync.then(|| sync_file(&key, directory)).transpose()?;
     let pcm = sync_path.as_deref().map(|file| SyncPcmWriter::new(file, &key)).transpose()?;
-    let (peaks, bitrate, pcm) = generate(path, cfg, stream, pcm, stop, progress, checkpoint)?;
+    let (peaks, bitrate, pcm) = generate(path, cfg, (stream, channel), pcm, stop, progress, checkpoint)?;
     anyhow::ensure!(checkpoint(), "waveform generation cancelled");
     cancelled(stop)?;
-    anyhow::ensure!(Key::new(path, stream)? == key, "audio source changed during generation");
+    anyhow::ensure!(Key::new(path, stream)?.with_channel(channel) == key, "audio source changed during generation");
     if let Err(err) = bitrate_write.and_then(|cache| cache.publish(bitrate?, || !stop.load(Ordering::Relaxed))) {
         log::debug!("audio bitrate cache: {err:#}");
     }
@@ -226,15 +263,25 @@ pub fn load_or_generate_with_sync(
         Err(err) => log::debug!("waveform cache: {err}"),
     }
     cancelled(stop)?;
-    anyhow::ensure!(Key::new(path, stream)? == key, "audio source changed during generation");
+    anyhow::ensure!(Key::new(path, stream)?.with_channel(channel) == key, "audio source changed during generation");
     Ok(peaks)
 }
 
 /// Load a validated cached waveform without decoding the media.
 pub fn load_cached(path: &Path, stream: usize, directory: &Path) -> anyhow::Result<Peaks> {
-    let key = Key::new(path, stream)?;
+    load_cached_channel(path, stream, None, directory)
+}
+
+/// [`load_cached`] of one channel of the stream alone, or of all of it.
+pub fn load_cached_channel(
+    path: &Path,
+    stream: usize,
+    channel: Option<usize>,
+    directory: &Path,
+) -> anyhow::Result<Peaks> {
+    let key = Key::new(path, stream)?.with_channel(channel);
     let peaks = load(&key.file(directory)?, &key)?;
-    anyhow::ensure!(Key::new(path, stream)? == key, "source changed during waveform cache read");
+    anyhow::ensure!(Key::new(path, stream)?.with_channel(channel) == key, "source changed during waveform cache read");
     Ok(peaks)
 }
 
@@ -283,7 +330,10 @@ fn save(file: &Path, key: &Key, peaks: &Peaks, stop: &AtomicBool) -> anyhow::Res
         w.flush()?;
         drop(w);
         cancelled(stop)?;
-        anyhow::ensure!(Key::new(&key.path, key.stream)? == *key, "audio source changed during generation");
+        anyhow::ensure!(
+            Key::new(&key.path, key.stream)?.with_channel(key.channel) == *key,
+            "audio source changed during generation"
+        );
         fs::rename(&temp, file)?;
         Ok(())
     })();
@@ -346,6 +396,8 @@ struct AudioAnalysis {
     envelope: Envelope,
     graph: Option<(AudioFormat, Graph)>,
     sync_graph: Option<Graph>,
+    /// The one channel analysed, if not all.
+    channel: Option<usize>,
     pcm: Option<SyncPcmWriter>,
     filtered: Frame,
     next_pts: f64,
@@ -433,10 +485,15 @@ impl AudioAnalysis {
                 "time_base=1/{rate}:sample_rate={rate}:sample_fmt={}:channel_layout={layout}",
                 av::sample_fmt_name(frame.format())
             );
-            let chain = format!("aformat=sample_fmts=flt:sample_rates={rate}:channel_layouts={layout}");
+            // One channel alone: picked out first.
+            let (pick, out) = match self.channel {
+                Some(c) => (format!("pan=mono|c0=c{c},"), "mono".to_owned()),
+                None => (String::new(), layout.clone()),
+            };
+            let chain = format!("{pick}aformat=sample_fmts=flt:sample_rates={rate}:channel_layouts={out}");
             self.graph = Some((key, Graph::new("abuffer", &args, "abuffersink", &chain, 1)?));
             if self.pcm.is_some() {
-                let chain = format!("aformat=sample_fmts=s16:sample_rates={SYNC_RATE}:channel_layouts=mono");
+                let chain = format!("{pick}aformat=sample_fmts=s16:sample_rates={SYNC_RATE}:channel_layouts=mono");
                 self.sync_graph = Some(Graph::new("abuffer", &args, "abuffersink", &chain, 1)?);
             }
         }
@@ -462,7 +519,7 @@ impl AudioAnalysis {
 fn generate(
     path: &Path,
     cfg: &EngineConfig,
-    stream_index: usize,
+    (stream_index, channel): (usize, Option<usize>),
     pcm: Option<SyncPcmWriter>,
     stop: &AtomicBool,
     progress: &Progress,
@@ -489,6 +546,7 @@ fn generate(
         envelope: Envelope::new(info.duration),
         graph: None,
         sync_graph: None,
+        channel,
         pcm,
         filtered: Frame::new(),
         next_pts: info.start_time,
@@ -556,6 +614,65 @@ mod tests {
         assert_eq!(e.peaks[0], [0, 0]);
         assert_eq!(e.peaks[BINS / 4], [(-0.8 * 32767.0) as i16, (0.7 * 32767.0) as i16]);
     }
+    #[test]
+    fn one_channel_of_a_stream_is_read_alone() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("navp-wave-channel-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root)?;
+        let result = (|| -> anyhow::Result<()> {
+            // Stereo, 2 s: a loud left channel, a quiet right one.
+            let rate = SYNC_RATE as u32;
+            let frames = 2 * rate;
+            let mut bytes = b"RIFF".to_vec();
+            bytes.extend((36 + frames * 4).to_le_bytes());
+            bytes.extend(b"WAVEfmt ");
+            bytes.extend(16u32.to_le_bytes());
+            bytes.extend(1u16.to_le_bytes());
+            bytes.extend(2u16.to_le_bytes());
+            bytes.extend(rate.to_le_bytes());
+            bytes.extend((4 * rate).to_le_bytes());
+            bytes.extend(4u16.to_le_bytes());
+            bytes.extend(16u16.to_le_bytes());
+            bytes.extend(b"data");
+            bytes.extend((frames * 4).to_le_bytes());
+            for i in 0..frames {
+                let left: i16 = if i % 2 == 0 { 20000 } else { -20000 };
+                let right: i16 = if i % 2 == 0 { 100 } else { -100 };
+                bytes.extend(left.to_le_bytes());
+                bytes.extend(right.to_le_bytes());
+            }
+            let media = root.join("stereo.wav");
+            fs::write(&media, bytes)?;
+            let cfg = EngineConfig::default();
+            let loudest = |channel: Option<usize>| -> anyhow::Result<i16> {
+                let stop = AtomicBool::new(false);
+                load_or_generate_channel(
+                    &media,
+                    &cfg,
+                    (0, channel),
+                    &root,
+                    false,
+                    true,
+                    &stop,
+                    &Progress::default(),
+                    &|| true,
+                )?;
+                let (mut file, count) = open_sync_cached_channel(&media, 0, channel, &root)?;
+                let mut data = vec![0u8; count as usize * 2];
+                file.read_exact(&mut data)?;
+                Ok(data.chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]]).saturating_abs()).max().unwrap_or(0))
+            };
+            let (left, right) = (loudest(Some(0))?, loudest(Some(1))?);
+            assert!(left > 10_000 && right < 1_000, "{left} {right}");
+            // The stream's own cache is another, and its key is as before.
+            assert!(open_sync_cached(&media, 0, &root).is_err());
+            let key = Key::new(&media, 0)?;
+            assert!(!String::from_utf8(serde_json::to_vec(&key)?)?.contains("\"channel\""));
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        result
+    }
+
     // Invoked by the parent test in independent test-binary processes.
     #[test]
     fn waveform_cache_concurrent_writer_child() -> anyhow::Result<()> {

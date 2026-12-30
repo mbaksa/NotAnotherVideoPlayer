@@ -271,6 +271,8 @@ pub struct SessionCtx {
     pub seek_target: Mutex<Option<SeekTarget>>,
     /// `LoadOptions::end_at`, or NaN.
     pub end_at: AtomicF64,
+    /// The one channel of the audio stream heard (`LoadOptions::audio_channel`), or -1: all.
+    pub solo_channel: AtomicI32,
     /// `LoadOptions::shape`, or NaN.
     pub shape: AtomicF64,
     /// The file's camera metadata (log curve, gamut), once the demuxer has read it.
@@ -635,6 +637,9 @@ pub struct LoadOptions {
     /// own: a surveillance camera's smaller stream is squeezed from the main
     /// stream's (Reolink: 896×512 of 3840×2160) and says nothing of it.
     pub shape: Option<f64>,
+    /// One channel of the file's sound alone (heard in every speaker): its
+    /// stream is the one played, and only that channel of it.
+    pub audio_channel: Option<crate::sequence::AudioChannel>,
 }
 
 struct Session {
@@ -710,6 +715,7 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         demux_lock: Mutex::new(()),
         seek_target: Mutex::new(None),
         end_at: AtomicF64::new(f64::NAN),
+        solo_channel: AtomicI32::new(-1),
         shape: AtomicF64::new(f64::NAN),
         camera: Mutex::new(None),
         color: Mutex::new(None),
@@ -755,6 +761,7 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
 fn start_session(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) -> Session {
     ctx.seek_display.set(opts.start_at.unwrap_or(0.0));
     ctx.end_at.set(opts.end_at.unwrap_or(f64::NAN));
+    ctx.solo_channel.store(opts.audio_channel.map_or(-1, |c| c.channel as i32), Ordering::Relaxed);
     ctx.shape.set(opts.shape.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(f64::NAN));
     let c = ctx.clone();
     let demux = std::thread::Builder::new()
@@ -1217,7 +1224,8 @@ impl Player {
         if !speed.is_finite() {
             return;
         }
-        let speed = speed.clamp(0.25, 4.0);
+        // Up to 8×: surveillance footage is looked through fast.
+        let speed = speed.clamp(0.25, 8.0);
         self.controls.speed.set(speed);
         for ctx in self.sessions() {
             ctx.aclk.set_speed(speed);

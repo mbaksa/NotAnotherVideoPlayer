@@ -536,16 +536,27 @@ pub fn cut_children(children: Vec<Value>, start: f64, end: f64) -> Vec<Value> {
     kept
 }
 
+/// One channel of a file's sound: of its stream `stream` (the file's own
+/// stream index), channel `channel` (from 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct AudioChannel {
+    pub stream: usize,
+    pub channel: usize,
+}
+
 /// Adds (or replaces) an audience track to the timeline in `path`: the
 /// audio of the sequence's track `track` (an index into `Sequence::tracks`)
 /// only over `spans` (timeline seconds), each faded in and out over `fade`
 /// seconds (in NAVP's clip metadata; the Resolve script applies it).
-/// Written into the file if NAVP made it, else into NAVP's copy of it
+/// From one channel of the track's sound (`channel`, with its label), each
+/// clip says which (`navp.audio_channel`), and the track's name ends in
+/// the label. Written into the file if NAVP made it, else into NAVP's copy of it
 /// (`NAVP/sequences/<name> - NAVP.otio`, see `navp_copy`). Returns the file written.
 pub fn add_applause_track(
     path: &Path,
     track: usize,
     camera: &str,
+    channel: Option<(AudioChannel, &str)>,
     spans: &[(f64, f64)],
     fade: f64,
 ) -> anyhow::Result<PathBuf> {
@@ -598,6 +609,9 @@ pub fn add_applause_track(
             }
             navp["fade_in"] = json!(if i == 0 { fade } else { 0.0 });
             navp["fade_out"] = json!(if i == last { fade } else { 0.0 });
+            if let Some((c, _)) = channel {
+                navp["audio_channel"] = json!(c);
+            }
             if let Some(m) = piece["metadata"].as_object_mut() {
                 m.remove("Resolve_OTIO");
             }
@@ -612,10 +626,22 @@ pub fn add_applause_track(
     if location.is_string() {
         navp["location"] = location.clone();
     }
-    let new_track = json!({"OTIO_SCHEMA": "Track.1", "name": format!("Applause · {camera}"),
+    let name = match channel {
+        Some((c, label)) => {
+            navp["applause"]["channel"] = json!(c);
+            format!("Applause · {camera} · {label}")
+        }
+        None => format!("Applause · {camera}"),
+    };
+    let channel_json = navp["applause"]["channel"].clone();
+    let new_track = json!({"OTIO_SCHEMA": "Track.1", "name": name,
         "metadata": {"navp": navp},
         "source_range": null, "effects": [], "markers": [], "enabled": true, "kind": "Audio", "children": out});
-    stack.retain(|t| t["metadata"]["navp"]["applause"]["camera"].as_str() != Some(camera));
+    // The camera's earlier applause track from the same sound goes.
+    stack.retain(|t| {
+        let applause = &t["metadata"]["navp"]["applause"];
+        applause["camera"].as_str() != Some(camera) || applause["channel"] != channel_json
+    });
     let after = location
         .is_string()
         .then(|| stack.iter().rposition(|t| t["metadata"]["navp"]["location"] == location))
@@ -911,7 +937,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("navp-applause-{}.otio", uuid::Uuid::new_v4()));
         std::fs::write(&path, serde_json::to_vec(&timeline)?)?;
         let result = (|| {
-            add_applause_track(&path, 0, "Main · cam", &[(2.0, 6.0)], 0.5)?;
+            add_applause_track(&path, 0, "Main · cam", None, &[(2.0, 6.0)], 0.5)?;
             let s = Sequence::load(&path)?;
             let names: Vec<&str> = s.tracks.iter().map(|t| t.name.as_str()).collect();
             assert_eq!(names, ["Main · cam", "Main · desk", "Applause · Main · cam", "Small · cam"]);

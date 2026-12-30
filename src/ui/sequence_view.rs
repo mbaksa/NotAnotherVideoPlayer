@@ -4,11 +4,12 @@
 //! pass in real time (an empty picture) or are skipped.
 use super::player::PlayerView;
 use super::theme::Theme;
+use super::track_channels::{ChannelRow, ChannelWaves};
 use super::widgets::tooltip;
 use crate::engine::audio_alignment::{SyncCancelled, TargetBy};
 use crate::engine::{LoadOptions, MediaSource, Player, PlayerEvent};
 use crate::icons::Icon;
-use crate::sequence::{Camera, Clip, JOIN, Sequence};
+use crate::sequence::{AudioChannel, Camera, Clip, JOIN, Sequence};
 use crate::settings::LaneThumbnails;
 use crate::settings::StreamQuality;
 use futures::StreamExt;
@@ -108,6 +109,8 @@ struct Lane {
     /// Backward play started in its player then: its first pictures take
     /// a stretch's decoding to come.
     reverse_since: Option<Instant>,
+    /// Plays only this channel of the files' sound (the sound's lane).
+    channel: Option<AudioChannel>,
 }
 
 impl Lane {
@@ -126,6 +129,7 @@ impl Lane {
             no_audio: self.silent,
             no_video: self.blind,
             shape: self.shape(clip),
+            audio_channel: self.channel,
             ..Default::default()
         }
     }
@@ -450,8 +454,25 @@ pub(super) struct SequencePlayback {
     /// The location whose cameras are shown (a synchronization by
     /// locations), or none for every camera.
     pub location: Option<String>,
-    /// The cameras shown, in their rows' order (each location's together).
+    /// The cameras shown, in their rows' order (each location's together);
+    /// an opened track's channels follow it, each a row of that camera
+    /// (`row_channels`).
     pub rows: Vec<usize>,
+    /// For each row, the channel of its camera's sound it shows, or none:
+    /// the camera's own row.
+    pub row_channels: Vec<Option<ChannelRow>>,
+    /// Tracks opened into their channels (names; `Settings::sequence_opened_tracks`).
+    pub opened: Vec<String>,
+    /// Each camera's channels, once read (`sequence_read_channels`).
+    pub channels: std::collections::HashMap<usize, Vec<ChannelRow>>,
+    pub(super) channels_inbox: super::track_channels::ChannelsInbox,
+    pub(super) channels_asked: std::collections::HashSet<usize>,
+    /// Channels marked "Microphone channel" (`Settings::sequence_microphones`).
+    pub microphones: Vec<(String, AudioChannel)>,
+    /// The one channel heard, of the camera the sound comes from (`audio`).
+    pub listen: Option<AudioChannel>,
+    /// The channels' envelopes, for their rows.
+    pub(super) channel_waves: ChannelWaves,
     /// The timeline only from the first recording to the last, not whole
     /// days (`Settings::sequence_content_only`, `surveillance_content_only`).
     pub content_only: bool,
@@ -643,6 +664,14 @@ impl SequencePlayback {
             recording_only: false,
             arrangements: Default::default(),
             window: None,
+            row_channels: Vec::new(),
+            opened: Vec::new(),
+            channels: Default::default(),
+            channels_inbox: Default::default(),
+            channels_asked: Default::default(),
+            microphones: Vec::new(),
+            listen: None,
+            channel_waves: ChannelWaves::default(),
             recording: Vec::new(),
             tiles: Vec::new(),
             parked: Vec::new(),
@@ -674,7 +703,7 @@ impl SequencePlayback {
         self.cameras.get(camera)?.video
     }
 
-    fn camera_track(camera: &Camera) -> Option<usize> {
+    pub(super) fn camera_track(camera: &Camera) -> Option<usize> {
         camera.video.or(camera.audio)
     }
 
@@ -698,18 +727,41 @@ impl SequencePlayback {
     }
 
     /// The rows: the cameras shown, each location's together.
-    fn set_rows(&mut self) {
+    pub(super) fn set_rows(&mut self) {
         let order = self.model.location_names();
         let rank = |c: &Camera| {
             let name = c.location.as_deref().unwrap_or(crate::sequence::OTHER_LOCATION);
             order.iter().position(|o| o == name).unwrap_or(order.len())
         };
-        let mut rows: Vec<usize> = (0..self.cameras.len()).filter(|&i| self.shows(i)).collect();
-        rows.sort_by_key(|&i| rank(&self.cameras[i]));
+        let mut cameras: Vec<usize> = (0..self.cameras.len()).filter(|&i| self.shows(i)).collect();
+        cameras.sort_by_key(|&i| rank(&self.cameras[i]));
+        let (mut rows, mut channels) = (Vec::new(), Vec::new());
+        for i in cameras {
+            rows.push(i);
+            channels.push(None);
+            if self.opened.contains(&self.cameras[i].name) {
+                for channel in self.channels.get(&i).into_iter().flatten() {
+                    rows.push(i);
+                    channels.push(Some(channel.clone()));
+                }
+            }
+        }
         self.rows = rows;
+        self.row_channels = channels;
     }
 
-    /// The camera in row `row`.
+    /// The channel row `row` shows, if it is one.
+    pub(super) fn row_channel(&self, row: usize) -> Option<&ChannelRow> {
+        self.row_channels.get(row).and_then(Option::as_ref)
+    }
+
+    /// Whether `channel` of camera `camera` is marked "Microphone channel".
+    pub(super) fn is_microphone(&self, camera: usize, channel: AudioChannel) -> bool {
+        let name = &self.cameras[camera].name;
+        self.microphones.iter().any(|(n, c)| n == name && *c == channel)
+    }
+
+    /// The camera in row `row` (a channel row's too).
     fn row_camera(&self, row: usize) -> Option<usize> {
         self.rows.get(row).copied()
     }
@@ -840,10 +892,24 @@ impl SequencePlayback {
             AudioSource::FollowVideo if self.video.silent => self.shown?,
             AudioSource::FollowVideo => return None,
         };
-        if self.shown == Some(source) && !self.video.silent {
+        // The picture's player plays its sound, unless one channel of it is heard alone.
+        if self.shown == Some(source) && !self.video.silent && self.listen.is_none() {
             return None;
         }
         self.cameras.get(source).and_then(|c| c.audio.or(c.video))
+    }
+
+    /// Takes the sound from `source`, only its `channel` if one (a camera's).
+    fn set_audio(&mut self, source: AudioSource, channel: Option<AudioChannel>) {
+        let channel = channel.filter(|_| matches!(source, AudioSource::Camera(_)));
+        self.audio = source;
+        self.listen = channel;
+        if self.sound.channel != channel {
+            // Opened again with the channel (or without).
+            self.sound.channel = channel;
+            self.sound.loaded = None;
+            self.sound.armed = None;
+        }
     }
 
     /// Whether the sound may need a player of its own.
@@ -921,7 +987,7 @@ impl SequencePlayback {
 
     /// The camera whose sound plays: the one picked, or following the
     /// picture, the one shown (in the grid, the chosen one).
-    fn heard(&self) -> Option<usize> {
+    pub(super) fn heard(&self) -> Option<usize> {
         match self.audio {
             AudioSource::Camera(i) => Some(i),
             AudioSource::FollowVideo if self.grid => Some(self.active),
@@ -1037,6 +1103,7 @@ fn clip_rows(seq: &SequencePlayback) -> std::collections::HashMap<PathBuf, usize
     seq.rows
         .iter()
         .enumerate()
+        .filter(|(row, _)| seq.row_channel(*row).is_none())
         .filter_map(|(row, &camera)| Some((row, SequencePlayback::camera_track(&seq.cameras[camera])?)))
         .flat_map(|(row, track)| model.tracks[track].clips.iter().map(move |clip| (clip.path.clone(), row)))
         .collect()
@@ -1085,6 +1152,12 @@ fn vbar_thumb(top: f32, shown: f32, total: f32, scroll: f32) -> (f32, f32) {
 /// (from where, row too, and how far, eased), and while a synchronization
 /// analyses the recordings' sound, how far each is.
 struct LaneLook {
+    /// For each row, the channel it shows (an opened track's), or none.
+    channels: Vec<Option<AudioChannel>>,
+    /// The channels' envelopes, by file and channel.
+    channel_waves: std::collections::HashMap<(PathBuf, AudioChannel), Wave>,
+    /// For each row, whether it is a channel marked "Microphone channel".
+    microphones: Vec<bool>,
     /// Waveforms of the upper half only (`Settings::half_waveform`).
     half_wave: bool,
     /// The bottom strip of video lanes their sound's envelope takes, below
@@ -1240,7 +1313,7 @@ impl PlayerView {
         playback.fixed_markers = fixed_markers;
         let colors_to_write = writable;
         if !self.settings.sequence_audio_from_reference {
-            playback.audio = AudioSource::FollowVideo;
+            playback.set_audio(AudioSource::FollowVideo, None);
         }
         playback.clock.paused = paused;
         playback.grid = self.settings.sequence_grid && playback.has_grid();
@@ -1262,6 +1335,8 @@ impl PlayerView {
             self.settings.sequence_content_only
         };
         playback.view = playback.fit_all();
+        playback.opened = self.settings.sequence_opened_tracks.get(&playback.key).cloned().unwrap_or_default();
+        playback.microphones = self.settings.sequence_microphones.get(&playback.key).cloned().unwrap_or_default();
         playback.set_rows();
         let first = playback.start();
         playback.recording = playback.recording_at(first);
@@ -1411,7 +1486,7 @@ impl PlayerView {
             .or_else(|| cameras.iter().position(|c| c.video.is_some()))
             .unwrap_or(0);
         if matches!(seq.audio, AudioSource::Camera(_)) {
-            seq.audio = model.reference_camera(&cameras).map_or(AudioSource::FollowVideo, AudioSource::Camera);
+            seq.set_audio(model.reference_camera(&cameras).map_or(AudioSource::FollowVideo, AudioSource::Camera), None);
         }
         seq.cameras = cameras;
         seq.model = Arc::new(model);
@@ -1529,7 +1604,9 @@ impl PlayerView {
         seq.thumbs.frame += 1;
         for row in 0..seq.rows.len() {
             let y = top + row as f32 * lane - scroll;
-            let Some(track) = seq.cameras[seq.rows[row]].video else { continue };
+            let Some(track) = seq.cameras[seq.rows[row]].video.filter(|_| seq.row_channel(row).is_none()) else {
+                continue;
+            };
             if y + lane < top || y > top + seq.rows_most {
                 continue;
             }
@@ -3042,16 +3119,32 @@ impl PlayerView {
 
     /// Takes the sound from camera `index`, or from the camera on screen.
     pub(super) fn sequence_set_audio(&mut self, source: AudioSource, cx: &mut Context<Self>) {
+        self.sequence_listen(source, None, cx);
+    }
+
+    /// Takes the sound from camera `index` (only its `channel`, if one), or
+    /// from the camera on screen.
+    pub(super) fn sequence_listen(
+        &mut self,
+        source: AudioSource,
+        channel: Option<AudioChannel>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(t) = self.sequence_position() else { return };
         let Some(seq) = self.sequence.as_mut() else { return };
-        if seq.audio == source {
+        if seq.audio == source && seq.listen == channel {
             return;
         }
-        seq.audio = source;
+        seq.set_audio(source, channel);
         self.settings.sequence_audio_from_reference = source != AudioSource::FollowVideo;
         let label = match source {
             AudioSource::FollowVideo => "Audio follows video".to_owned(),
-            AudioSource::Camera(i) => format!("Audio from {}", seq.cameras[i].name),
+            AudioSource::Camera(i) => {
+                match seq.channels.get(&i).and_then(|c| c.iter().find(|c| Some(c.channel) == channel)) {
+                    Some(c) => format!("Audio from {} · {} alone", seq.cameras[i].name, c.label),
+                    None => format!("Audio from {}", seq.cameras[i].name),
+                }
+            }
         };
         self.sequence_set_audio_player(cx);
         self.sequence_seek(t, cx);
@@ -3091,7 +3184,8 @@ impl PlayerView {
         if matches!(seq.audio, AudioSource::Camera(i) if !seq.shows(i))
             || (matches!(seq.audio, AudioSource::Camera(_)) && seq.reference_camera_here().is_some())
         {
-            seq.audio = seq.reference_camera_here().map_or(AudioSource::FollowVideo, AudioSource::Camera);
+            let here = seq.reference_camera_here().map_or(AudioSource::FollowVideo, AudioSource::Camera);
+            seq.set_audio(here, None);
         }
         seq.recording = seq.recording_at(t);
         let (active, grid) = (seq.active, seq.grid);
@@ -3372,6 +3466,11 @@ impl PlayerView {
                 Ok(())
             }
         }
+    }
+
+    /// Whether the sequence open is a surveillance one (by the wall clock, no reference sound).
+    pub(super) fn sequence_is_surveillance(&self) -> bool {
+        self.sequence.as_ref().is_some_and(SequencePlayback::surveillance)
     }
 
     /// Where the first recording starts.
@@ -4399,10 +4498,36 @@ impl PlayerView {
         let breaks = seq.location_breaks();
         for (row, &i) in seq.rows.iter().enumerate() {
             let camera = &seq.cameras[i];
+            if let Some(channel) = seq.row_channel(row) {
+                names = names.child(self.sequence_channel_name(seq, (row, i), channel, (lane, t), cx));
+                continue;
+            }
+            let opened = seq.opened.contains(&camera.name);
+            let disclose = div()
+                .id(("seq-open", i))
+                .flex_none()
+                .w(px(10.))
+                .text_size(px(9.))
+                .text_color(t.text_dim)
+                .hover(|s| s.text_color(t.text))
+                .child(if opened { "▾" } else { "▸" })
+                .tooltip(tooltip(
+                    if opened {
+                        "Close the track's channels".to_owned()
+                    } else {
+                        "Open the track into its sound's channels: hear one alone, mark the stage's microphones, make an applause track from one".to_owned()
+                    },
+                    t,
+                ))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus);
+                    cx.stop_propagation();
+                    this.sequence_toggle_channels(i, cx)
+                }));
             let active = i == seq.active;
             // On screen in place of the chosen camera, which isn't recording.
             let standing_in = seq.shown == Some(i) && !active;
-            let hearing = seq.heard() == Some(i);
+            let hearing = seq.heard() == Some(i) && seq.listen.is_none();
             let kind = if camera.video.is_some() { "" } else { "♪ " };
             let speaker = div()
                 .id(("seq-audio", i))
@@ -4445,6 +4570,7 @@ impl PlayerView {
                     .when(active, |d| d.bg(t.accent_soft).text_color(t.text))
                     .when(standing_in, |d| d.bg(t.hover).text_color(t.text))
                     .when(!active && !standing_in, |d| d.text_color(t.text_dim).hover(|s| s.bg(t.hover)))
+                    .child(disclose)
                     .child(speaker)
                     .child(
                         div()
@@ -4708,6 +4834,8 @@ impl PlayerView {
         });
         let tiles = self.sequence_lane_tiles(lanes_w, (a, b), lane, scroll, top, cx);
         let waves = self.sequence_lane_waves((a, b));
+        self.sequence_read_channels(cx);
+        let channel_waves = self.sequence_channel_waves((a, b));
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         // The sound around the moment under the pointer, closer than the lane shows it.
         let hover_wave = hover_sound.and_then(|(at, row)| {
@@ -4839,6 +4967,11 @@ impl PlayerView {
         let in_out = self.in_out;
         let program = seq.source.is_some().then(|| seq.program.preview(position));
         let look = LaneLook {
+            channels: seq.row_channels.iter().map(|c| c.as_ref().map(|c| c.channel)).collect(),
+            channel_waves,
+            microphones: (0..seq.rows.len())
+                .map(|row| seq.row_channel(row).is_some_and(|c| seq.is_microphone(seq.rows[row], c.channel)))
+                .collect(),
             half_wave: self.settings.half_waveform,
             wave_strip: self.sequence_wave_strip(lane),
             breaks: seq.location_breaks(),
@@ -5846,6 +5979,41 @@ fn paint_lanes(
     let mut outlines: Vec<(f32, f32, f32, bool)> = Vec::new();
     for (row, camera) in cameras.iter().enumerate() {
         let Some(track) = SequencePlayback::camera_track(camera) else { continue };
+        // A channel of the camera's sound: its clips plain, with that
+        // channel's envelope (the stage's microphones in the accent's shade).
+        if let Some(channel) = look.channels.get(row).copied().flatten() {
+            let y = row_y(row);
+            if y >= rows_bottom || y + lane <= rows_top {
+                continue;
+            }
+            let body: Hsla =
+                if look.microphones.get(row).copied().unwrap_or(false) { t.accent_soft } else { rgb(0x3a3a3a).into() };
+            for clip in &model.tracks[track].clips {
+                if clip.start > b || clip.end() < a {
+                    continue;
+                }
+                let x = x_of(clip.start);
+                let w = (x_of(clip.end()) - x).max(1.);
+                row_rect(x, y + 2., w, lane - 4., body);
+                if let Some(wave) = look.channel_waves.get(&(clip.path.clone(), channel)) {
+                    let ink: Hsla = rgb(0xd0d0d0).into();
+                    let half = look.half_wave;
+                    paint_wave(
+                        &mut row_rect,
+                        clip,
+                        wave,
+                        (x, w),
+                        (y + 2., lane - 4.),
+                        (width, scale),
+                        (ink.opacity(0.7), half),
+                    );
+                }
+                if w > 6. {
+                    row_rect(x, y + 2., 1., lane - 4., rgb(0x101010).into());
+                }
+            }
+            continue;
+        }
         let video = camera.video.is_some();
         let default = if video { 0x4a6fa5 } else { 0x4f8a5b };
         for clip in &model.tracks[track].clips {

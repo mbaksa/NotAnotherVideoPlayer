@@ -1048,6 +1048,12 @@ pub struct Settings {
     /// Camera grids the user arranged: by sequence (key), then by location
     /// shown ("" for every location).
     pub sequence_grids: HashMap<String, HashMap<String, GridArrangement>>,
+    /// Tracks opened into their sound's channels: by sequence (key), the
+    /// tracks' names.
+    pub sequence_opened_tracks: HashMap<String, Vec<String>>,
+    /// Channels marked "Microphone channel" (the stage's microphones through
+    /// the desk, clean): by sequence (key), the track's name and the channel.
+    pub sequence_microphones: HashMap<String, Vec<(String, crate::sequence::AudioChannel)>>,
     /// Surveillance sequences (by key) that are only the last this many
     /// seconds up to their last recording.
     pub surveillance_windows: HashMap<String, f64>,
@@ -1342,6 +1348,8 @@ impl Default for Settings {
             half_waveform: true,
             sequence_grid_recording_only_in: Default::default(),
             sequence_grids: Default::default(),
+            sequence_opened_tracks: Default::default(),
+            sequence_microphones: Default::default(),
             surveillance_windows: Default::default(),
             sequence_content_only: true,
             surveillance_content_only: false,

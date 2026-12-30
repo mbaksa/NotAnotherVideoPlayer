@@ -10,7 +10,7 @@
 use super::actions::*;
 use super::dialogs::Dialog;
 use super::menu::MenuItem as M;
-use super::player::{ASPECTS, PlayerView, SPEEDS};
+use super::player::{ASPECTS, PlayerView};
 use super::widgets::format_time;
 use crate::engine::{self, Anime4KMode, DvdCommand, DvdDomain, DvdMenu, MediaSource, Rotation, TrackKind, Upscaler};
 use crate::icons::Icon;
@@ -484,9 +484,10 @@ impl PlayerView {
         let active = self.player.is_active();
         let st = self.player.state();
         let speed = self.player.speed();
-        let mut speeds: Vec<M> = SPEEDS
-            .iter()
-            .map(|&s| {
+        let mut speeds: Vec<M> = self
+            .speed_steps()
+            .into_iter()
+            .map(|s| {
                 M::action(format!("{s}×"), move |this, _, cx| this.set_speed(s, cx)).selected((speed - s).abs() < 1e-3)
             })
             .collect();

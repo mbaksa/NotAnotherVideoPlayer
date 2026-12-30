@@ -875,6 +875,8 @@ struct Key {
     /// compressor) would otherwise play pre-seek audio under the new
     /// position, and atempo would keep counting time from the old one.
     serial: i32,
+    /// `SessionCtx::solo_channel`, when the frame has it.
+    solo: Option<i32>,
 }
 
 pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, tb: ff::AVRational, out: OutFormat, stop: Arc<AtomicBool>) {
@@ -935,7 +937,11 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, tb: ff::AVRational, o
         let speed = ctx.controls.speed();
         let (fx_gen, fx) = ctx.controls.audio_fx.lock().clone();
         let layout = layout_string(&frame.raw().ch_layout);
-        let key = Key { rate, fmt: frame.format(), layout: layout.clone(), fx_gen, speed: speed.to_bits(), serial };
+        let channels = frame.raw().ch_layout.nb_channels;
+        let solo = ctx.solo_channel.load(Ordering::Relaxed);
+        let solo = (0..channels).contains(&solo).then_some(solo);
+        let key =
+            Key { rate, fmt: frame.format(), layout: layout.clone(), fx_gen, speed: speed.to_bits(), serial, solo };
         if graph.as_ref().map(|(k, _, _)| k != &key).unwrap_or(true) {
             // Flush the old graph's tail so speed/effect changes don't drop
             // audio. After a seek its tail is from the old position: drop it.
@@ -945,7 +951,9 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, tb: ff::AVRational, o
                 let g = &mut graph.as_mut().unwrap().1;
                 drain(&ctx, g, &mut filtered, start, old_speed, serial, out.channels, max_samples, &stop, &aq);
             }
-            let mut chain = fx_chain(&fx, frame.raw().ch_layout.nb_channels);
+            // One channel alone: picked out first, then heard everywhere.
+            let mut chain: Vec<String> = solo.map(|c| format!("pan=mono|c0=c{c}")).into_iter().collect();
+            chain.extend(fx_chain(&fx, if solo.is_some() { 1 } else { channels }));
             chain.extend(atempo_chain(speed));
             chain.push(format!("aformat=sample_fmts=flt:sample_rates={}:channel_layouts={}", out.rate, out_layout));
             let args = format!(

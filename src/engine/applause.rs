@@ -28,6 +28,8 @@ pub struct Source {
     pub duration: f64,
     /// Where in the file that part starts (seconds).
     pub source_start: f64,
+    /// One channel of the file's sound alone; none: the sound it plays.
+    pub channel: Option<crate::sequence::AudioChannel>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -59,15 +61,27 @@ struct Pcm {
 }
 
 impl Pcm {
-    fn open(path: &Path, cfg: &EngineConfig, directory: &Path, stop: &AtomicBool) -> anyhow::Result<Self> {
-        let stream = super::probe::probe_playlist(&MediaSource::File(path.to_path_buf()), cfg)
-            .and_then(|r| r.audio_stream)
-            .ok_or_else(|| anyhow::anyhow!("No sound in {}", path.display()))?;
-        if waveform::open_sync_cached(path, stream, directory).is_err() {
-            waveform::load_or_generate_with_sync(
+    fn open(
+        path: &Path,
+        channel: Option<crate::sequence::AudioChannel>,
+        cfg: &EngineConfig,
+        directory: &Path,
+        stop: &AtomicBool,
+    ) -> anyhow::Result<Self> {
+        let (stream, channel) = match channel {
+            Some(c) => (c.stream, Some(c.channel)),
+            None => (
+                super::probe::probe_playlist(&MediaSource::File(path.to_path_buf()), cfg)
+                    .and_then(|r| r.audio_stream)
+                    .ok_or_else(|| anyhow::anyhow!("No sound in {}", path.display()))?,
+                None,
+            ),
+        };
+        if waveform::open_sync_cached_channel(path, stream, channel, directory).is_err() {
+            waveform::load_or_generate_channel(
                 path,
                 cfg,
-                stream,
+                (stream, channel),
                 directory,
                 false,
                 true,
@@ -76,7 +90,7 @@ impl Pcm {
                 &|| !stop.load(Ordering::Relaxed),
             )?;
         }
-        let (mut file, samples) = waveform::open_sync_cached(path, stream, directory)?;
+        let (mut file, samples) = waveform::open_sync_cached_channel(path, stream, channel, directory)?;
         let first = file.stream_position()?;
         Ok(Self { file, first, samples })
     }
@@ -109,7 +123,7 @@ impl Track {
         let mut parts = Vec::new();
         for s in sources {
             anyhow::ensure!(!stop.load(Ordering::Relaxed), "cancelled");
-            match Pcm::open(&s.path, cfg, directory, stop) {
+            match Pcm::open(&s.path, s.channel, cfg, directory, stop) {
                 Ok(pcm) => parts.push((s.clone(), pcm)),
                 Err(err) => log::warn!("applause: {} left out: {err:#}", s.path.display()),
             }

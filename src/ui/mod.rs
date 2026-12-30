@@ -51,6 +51,7 @@ pub mod theme;
 mod thumbnails;
 pub mod time_readout;
 mod timeline_settings;
+mod track_channels;
 mod trash_previews;
 pub mod tray;
 mod waveform;

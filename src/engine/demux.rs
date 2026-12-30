@@ -554,6 +554,11 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
     }
 
     let mut selected = choose_tracks(&ic, &info, &cfg);
+    if let Some(c) = opts.audio_channel
+        && info.tracks_of(TrackKind::Audio).any(|t| t.id == TrackId::Stream(c.stream))
+    {
+        selected.audio = Some(TrackId::Stream(c.stream));
+    }
     if opts.no_audio {
         selected.audio = None;
     }

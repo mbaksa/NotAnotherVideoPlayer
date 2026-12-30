@@ -10124,6 +10124,16 @@ impl PlayerView {
         self.osd(format!("Volume {:.0}%", v * 100.0), cx);
     }
 
+    /// The speeds offered: up to 4×, and 6× and 8× for surveillance
+    /// sequences (hours of footage looked through).
+    pub(super) fn speed_steps(&self) -> Vec<f64> {
+        let mut steps = SPEEDS.to_vec();
+        if self.sequence_is_surveillance() {
+            steps.extend([6.0, 8.0]);
+        }
+        steps
+    }
+
     pub fn set_speed(&mut self, s: f64, cx: &mut Context<Self>) {
         if self.shuttle_set_back_speed(s.clamp(super::widgets::SPEED_MIN, super::widgets::SPEED_MAX)) {
             self.osd(format!("Speed {}", super::widgets::format_signed_speed(self.shown_speed())), cx);
@@ -10767,12 +10777,13 @@ impl PlayerView {
             },
             SpeedUp => |this, _w, cx| {
                 let s = this.player.speed();
-                let n = SPEEDS.iter().copied().find(|&x| x > s + 1e-3).unwrap_or(4.0);
+                let steps = this.speed_steps();
+                let n = steps.iter().copied().find(|&x| x > s + 1e-3).unwrap_or(s);
                 this.set_speed(n, cx)
             },
             SpeedDown => |this, _w, cx| {
                 let s = this.player.speed();
-                let n = SPEEDS.iter().rev().copied().find(|&x| x < s - 1e-3).unwrap_or(0.25);
+                let n = this.speed_steps().iter().rev().copied().find(|&x| x < s - 1e-3).unwrap_or(0.25);
                 this.set_speed(n, cx)
             },
             SpeedReset => |this, _w, cx| this.set_speed(1.0, cx),
