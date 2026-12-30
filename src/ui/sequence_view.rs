@@ -2602,7 +2602,7 @@ impl PlayerView {
         let custom = seq.arrangement().is_some();
         let mut sizes =
             vec![M::action("Automatic", |this, _, cx| this.sequence_arrange(None, cx)).checked(!custom), M::Separator];
-        for (cols, rows) in [(2, 2), (3, 2), (3, 3), (4, 3), (4, 4)] {
+        for (cols, rows) in [(2, 1), (2, 2), (3, 2), (3, 3), (4, 3), (4, 4)] {
             let on = custom && shape == (cols, rows);
             sizes.push(
                 M::action(format!("{cols} × {rows}"), move |this, _, cx| this.sequence_grid_size((cols, rows), cx))
