@@ -1514,9 +1514,16 @@ impl PlayerView {
                         } else {
                             (clip.file_time(clip.start), clip.file_time(clip.end()))
                         };
-                        places.push((from, first));
                         if to - from >= 2. * w {
+                            places.push((from, first));
                             places.push((to - w, last));
+                        } else if from > x0 && to >= x1 {
+                            // Room for one, and only the clip's end is its
+                            // own (its start is out of view, as it leaves on
+                            // the left): the end's picture, not the edge's.
+                            places.push((to - w, last));
+                        } else {
+                            places.push((from, first));
                         }
                     }
                     LaneThumbnails::Along => {
