@@ -180,9 +180,6 @@ fn recorder_root(path: &Path) -> PathBuf {
     dir.to_path_buf()
 }
 
-/// See `audio_alignment::stream_variant`. Reolink names both streams of a
-/// moment alike but for M/S and what follows the start time (end time,
-/// flags, size): `Rec{M|S}{lens}A_DST20260705_140658_…`.
 /// Which of a surveillance camera's streams `path` is, by its name: the
 /// smaller (`true`, Reolink's `RecS…`) or the main one (`RecM…`).
 pub(super) fn is_low_stream(path: &Path) -> Option<bool> {
@@ -198,6 +195,11 @@ pub(super) fn is_low_stream(path: &Path) -> Option<bool> {
     }
 }
 
+/// See `audio_alignment::stream_variant`. Reolink names both streams of a
+/// moment alike but for M/S and what follows the start time (end time,
+/// flags, size): `Rec{M|S}{lens}A_DST20260705_140658_…`. A stream may start
+/// a second or two before or after the other (a lens of the Duo 3): the
+/// nearest start within `STREAM_SLACK` counts.
 pub(super) fn stream_variant(path: &Path, low: bool) -> Option<PathBuf> {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
@@ -212,13 +214,11 @@ pub(super) fn stream_variant(path: &Path, low: bool) -> Option<PathBuf> {
     if bytes[3] == want {
         return None;
     }
-    // Up to and including the start time: Rec?1A_DST20260705_140658_
-    let rest = &name[7..];
-    let mut cut = 7;
-    for part in rest.split('_').take(2) {
-        cut += part.len() + 1;
-    }
-    let prefix = format!("Rec{}{}", want as char, name.get(4..cut)?);
+    // Up to and including the date: Rec?1A_DST20260705_, then the start time.
+    let mut parts = name[7..].split('_');
+    let date = parts.next()?;
+    let start = clock_seconds(parts.next()?)?;
+    let prefix = format!("Rec{}{}{date}_", want as char, name.get(4..7)?);
     let dir = path.parent()?.to_path_buf();
     let listing = {
         let mut cache = LISTINGS.lock().ok()?;
@@ -237,8 +237,39 @@ pub(super) fn stream_variant(path: &Path, low: bool) -> Option<PathBuf> {
     let ext = path.extension()?.to_str()?;
     listing
         .iter()
-        .find(|n| n.starts_with(&prefix) && Path::new(n).extension().and_then(|e| e.to_str()) == Some(ext))
-        .map(|n| dir.join(n))
+        .filter(|n| n.starts_with(&prefix) && Path::new(n).extension().and_then(|e| e.to_str()) == Some(ext))
+        .filter_map(|n| {
+            let off = clock_seconds(n[prefix.len()..].split('_').next()?)? - start;
+            (off.abs() <= STREAM_SLACK).then_some((off.abs(), n))
+        })
+        .min_by_key(|(off, _)| *off)
+        .map(|(_, n)| dir.join(n))
+}
+
+/// How far apart the two streams' files of one recording may start.
+const STREAM_SLACK: i64 = 5;
+
+/// `HHMMSS` as seconds of the day.
+fn clock_seconds(hms: &str) -> Option<i64> {
+    if hms.len() != 6 || !hms.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n = |i: usize| hms[i..i + 2].parse::<i64>().ok();
+    Some(n(0)? * 3600 + n(2)? * 60 + n(4)?)
+}
+
+/// Seconds `other` (the same recording's other stream) starts before
+/// `path`, by their names: added to a time in `path` it gives the same
+/// moment in `other`.
+pub(super) fn stream_offset(path: &Path, other: &Path) -> f64 {
+    let start = |p: &Path| {
+        let name = p.file_name()?.to_str()?;
+        clock_seconds(name.get(7..)?.split('_').nth(1)?)
+    };
+    match (start(path), start(other)) {
+        (Some(a), Some(b)) if (a - b).abs() <= STREAM_SLACK => (a - b) as f64,
+        _ => 0.0,
+    }
 }
 
 pub(super) fn parse(path: &Path) -> Option<NameTime> {
@@ -375,6 +406,24 @@ mod tests {
         assert_eq!(stream_variant(&main, true).as_deref(), Some(sub.as_path()));
         assert_eq!(stream_variant(&sub, false).as_deref(), Some(main.as_path()));
         assert_eq!(stream_variant(&main, false), None);
+        // Lens 1 of a Duo starts its smaller stream 2 s early.
+        let late = dir.join("RecM1A_DST20260705_143232_143345_0_1F28D080000000_1C71B6F.mp4");
+        let early = dir.join("RecS1A_DST20260705_143230_143347_0_5528D080000000_66ACD8.mp4");
+        let far = dir.join("RecS1A_DST20260705_143220_143229_0_5528D080000000_66ACD9.mp4");
+        for f in [&late, &early, &far] {
+            std::fs::write(f, b"").unwrap();
+        }
+        // The folder was listed before these came: a fresh folder.
+        let dir2 = dir.join("b");
+        std::fs::create_dir_all(&dir2).unwrap();
+        for f in [&late, &early, &far] {
+            std::fs::rename(f, dir2.join(f.file_name().unwrap())).unwrap();
+        }
+        let (late, early) = (dir2.join(late.file_name().unwrap()), dir2.join(early.file_name().unwrap()));
+        assert_eq!(stream_variant(&late, true).as_deref(), Some(early.as_path()));
+        assert_eq!(stream_offset(&late, &early), 2.0);
+        assert_eq!(stream_offset(&early, &late), -2.0);
+        assert_eq!(stream_offset(&main, &sub), 0.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

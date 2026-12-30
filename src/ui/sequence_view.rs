@@ -179,7 +179,19 @@ impl Lane {
             return None;
         }
         let clip = self.clip(model)?;
-        Some(clip.start + player.position() - clip.source_start)
+        Some(clip.start + player.position() - self.shift(clip) - clip.source_start)
+    }
+
+    /// How much later the file it plays for `clip` is at a moment than the
+    /// clip's own: its other stream may start a second or two earlier.
+    fn shift(&self, clip: &Clip) -> f64 {
+        let file = self.file(clip);
+        if file == clip.path { 0.0 } else { crate::engine::audio_alignment::stream_offset(&clip.path, &file) }
+    }
+
+    /// Timeline time `t` in the file it plays for `clip`.
+    fn file_time(&self, clip: &Clip, t: f64) -> f64 {
+        (clip.file_time(t) + self.shift(clip)).max(0.0)
     }
 
     fn plays(&self, player: &Player, clip: &Clip) -> bool {
@@ -209,7 +221,7 @@ impl Lane {
             return false;
         };
         let clip = &model.tracks[track].clips[index];
-        let at = clip.file_time(t);
+        let at = self.file_time(clip, t);
         // Never a late picture after a seek: it would skip ahead to catch up.
         player.set_in_step(true);
         self.awaiting = (!self.blind).then(|| (at, Instant::now()));
@@ -295,7 +307,8 @@ impl Lane {
         let Some(next) = model.tracks[track].clips.get(index + 1) else { return };
         if (next.start - clip.end()).abs() < JOIN {
             self.armed = Some(index + 1);
-            let options = self.options(next, Some(next.source_start).filter(|s| *s > 0.05), false);
+            let start = next.source_start + self.shift(next);
+            let options = self.options(next, Some(start.max(0.0)).filter(|s| *s > 0.05), false);
             player.set_next(Some((MediaSource::File(self.file(next)), options)));
         }
     }
@@ -331,7 +344,7 @@ fn reverse_lane(
         return false;
     };
     let clip = &model.tracks[track].clips[index];
-    let at = clip.file_time(t);
+    let at = lane.file_time(clip, t);
     if lane.track != Some(track) || lane.loaded != Some(index) || !lane.plays(player, clip) {
         lane.reverse_since = None;
         // Another clip: opened there, and started backward once it shows.
@@ -3876,7 +3889,7 @@ impl PlayerView {
                     // lands that much behind; aim further ahead next time.
                     seq.picture_lead = (seq.picture_lead + 0.8 * (sound - video)).clamp(0.0, 0.8);
                 }
-                self.player.seek(clip.file_time(sound + seq.picture_lead), false, true);
+                self.player.seek(seq.video.file_time(clip, sound + seq.picture_lead), false, true);
             }
         }
         // The grid's other cameras: their clips, in step with the timeline.
@@ -3932,10 +3945,10 @@ impl PlayerView {
                     tile.camera,
                     (at - t) * 1000.0,
                     clip.name,
-                    clip.file_time(t),
+                    tile.lane.file_time(clip, t),
                     tile.player.position()
                 );
-                tile.player.seek(clip.file_time(t), false, true);
+                tile.player.seek(tile.lane.file_time(clip, t), false, true);
             }
             tile.lane.arm(&model, &mut tile.player);
         }

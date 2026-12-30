@@ -2677,6 +2677,40 @@ pub fn stream_variant(path: &Path, low: bool) -> Option<std::path::PathBuf> {
     names::stream_variant(path, low)
 }
 
+/// Seconds `other` (the same recording's other stream, from
+/// [`stream_variant`]) starts before `path`: added to a time in `path`, the
+/// same moment in `other`.
+///
+/// The names' start times are off by seconds (a Duo 3's second lens named
+/// its smaller stream 2 s early; its pictures were 4 s early): both files
+/// carry the recording's end as `creation_time`, so each starts its length
+/// before it. The names count only when that is missing.
+pub fn stream_offset(path: &Path, other: &Path) -> f64 {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    static OFFSETS: LazyLock<Mutex<HashMap<(PathBuf, PathBuf), f64>>> = LazyLock::new(Default::default);
+    let key = (path.to_path_buf(), other.to_path_buf());
+    if let Some(off) = OFFSETS.lock().ok().and_then(|m| m.get(&key).copied()) {
+        return off;
+    }
+    // Its end by its clock, less its length (read once).
+    let start = |p: &Path| {
+        let info = super::probe::cached_info(p)
+            .or_else(|| super::probe::sequence_media(p, &Default::default()).map(|(_, m, _)| m))?;
+        let end =
+            info.metadata.iter().find(|(k, _)| k == "creation_time").and_then(|(_, v)| names::parse_iso_utc(v))?;
+        (info.duration > 0.0).then_some(end - info.duration)
+    };
+    let off = match (start(path), start(other)) {
+        (Some(a), Some(b)) if (a - b).abs() <= 10.0 => a - b,
+        _ => names::stream_offset(path, other),
+    };
+    if let Ok(mut m) = OFFSETS.lock() {
+        m.insert(key, off);
+    }
+    off
+}
+
 /// Whether `path` is a surveillance camera's smaller stream (`Some(true)`)
 /// or its main one (`Some(false)`), by its name; `None` for other files.
 pub fn is_low_stream(path: &Path) -> Option<bool> {
