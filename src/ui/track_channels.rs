@@ -68,12 +68,34 @@ pub(super) struct ChannelWaves {
     working: Arc<AtomicBool>,
     /// The files playing now: theirs are made first.
     playing: Arc<parking_lot::Mutex<Vec<PathBuf>>>,
+    /// Envelopes made so far (for the task's progress).
+    made: Arc<std::sync::atomic::AtomicUsize>,
+    /// Stopped from the background tasks: nothing more is made until a
+    /// track is opened again.
+    pub stopped: bool,
+    /// Its line among the background tasks, and `made` when it began.
+    pub task: Option<(super::background_tasks::TaskId, usize)>,
 }
 
 impl ChannelWaves {
     /// The files playing now, whose channels go first.
     pub fn set_playing(&self, files: Vec<PathBuf>) {
         *self.playing.lock() = files;
+    }
+
+    /// Envelopes waiting or being made, and how many were made so far.
+    pub fn pending(&self) -> (usize, usize) {
+        let waiting = self.queue.lock().len() + usize::from(self.working.load(Ordering::Acquire));
+        (waiting, self.made.load(Ordering::Relaxed))
+    }
+
+    /// Stops making them: those waiting are dropped (asked again once a
+    /// track is opened again).
+    pub fn stop(&mut self) {
+        self.stopped = true;
+        for key in self.queue.lock().drain(..) {
+            self.files.remove(&key);
+        }
     }
 
     pub fn get(
@@ -89,6 +111,7 @@ impl ChannelWaves {
         let key = (path.to_path_buf(), channel);
         match self.files.get(&key) {
             Some(WaveFile::Ready(wave)) => return Some(wave.clone()),
+            _ if self.stopped => return None,
             Some(WaveFile::Waiting) => return None,
             Some(WaveFile::Failed(since)) if since.elapsed() < Duration::from_secs(60) => return None,
             _ => {}
@@ -97,7 +120,7 @@ impl ChannelWaves {
         self.queue.lock().push(key);
         if !self.working.swap(true, Ordering::AcqRel) {
             let (queue, inbox, working) = (self.queue.clone(), self.inbox.clone(), self.working.clone());
-            let playing = self.playing.clone();
+            let (playing, made) = (self.playing.clone(), self.made.clone());
             let (cfg, directory) = (cfg.clone(), directory.to_path_buf());
             let spawned = std::thread::Builder::new().name("channel-waves".into()).spawn(move || {
                 super::background_priority::lower();
@@ -121,6 +144,7 @@ impl ChannelWaves {
                     };
                     let read = wave_of(&path, channel, &cfg, &directory);
                     inbox.lock().push(((path, channel), read));
+                    made.fetch_add(1, Ordering::Relaxed);
                     if let Some(wake) = &wake {
                         wake();
                     }
@@ -193,6 +217,7 @@ impl PlayerView {
             self.settings.sequence_opened_tracks.insert(seq.key.clone(), seq.opened.clone());
         }
         self.settings.save();
+        seq.channel_waves.stopped = false;
         seq.set_rows();
         self.sequence_read_channels(cx);
         cx.notify();
@@ -213,6 +238,62 @@ impl PlayerView {
         }
         self.settings.save();
         cx.notify();
+    }
+
+    /// Keeps the channels' envelopes being made as a background task (the
+    /// control bar's ring): begun when some wait, its progress, ended when
+    /// none do or the sequence closes. From the tick.
+    pub(super) fn channel_waves_task(&mut self) {
+        use super::background_tasks::{TaskInfo, TaskKind, TaskState};
+        let directory = self.settings.thumbnail_cache_dir();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let (waiting, made) = seq.channel_waves.pending();
+        match seq.channel_waves.task {
+            None if waiting > 0 => {
+                let id = self.background_tasks.insert(TaskInfo {
+                    kind: TaskKind::Sequence,
+                    path: seq.source.clone().unwrap_or_else(|| PathBuf::from(&seq.key)),
+                    stream: None,
+                    cache_directory: directory,
+                    description: format!("Channel waveforms · {waiting} left"),
+                });
+                self.background_tasks.transition(id, TaskState::Running, None);
+                seq.channel_waves.task = Some((id, made));
+            }
+            Some((id, _)) if waiting == 0 => {
+                self.background_tasks.transition(id, TaskState::Completed, None);
+                seq.channel_waves.task = None;
+            }
+            Some((id, began)) => {
+                let done = made - began;
+                self.background_tasks.set_description(id, format!("Channel waveforms · {waiting} left"));
+                self.background_tasks.progress(id, (done * 100 / (done + waiting)).min(99) as u8);
+            }
+            None => {}
+        }
+    }
+
+    /// The sequence closes: its channels' envelopes are no longer made.
+    pub(super) fn end_channel_waves(&mut self) {
+        use super::background_tasks::TaskState;
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.channel_waves.stop();
+        if let Some((id, _)) = seq.channel_waves.task.take() {
+            self.background_tasks.transition(id, TaskState::Cancelled, None);
+        }
+    }
+
+    /// Stops making the channels' envelopes, if `id` is theirs.
+    pub(super) fn cancel_channel_waves(&mut self, id: super::background_tasks::TaskId) -> bool {
+        use super::background_tasks::TaskState;
+        let Some(seq) = self.sequence.as_mut() else { return false };
+        if seq.channel_waves.task.map(|(task, _)| task) != Some(id) {
+            return false;
+        }
+        seq.channel_waves.stop();
+        seq.channel_waves.task = None;
+        self.background_tasks.transition(id, TaskState::Cancelled, None);
+        true
     }
 
     /// The envelopes of the channel rows' clips in `a`..`b`.

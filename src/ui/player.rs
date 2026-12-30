@@ -1964,6 +1964,7 @@ impl PlayerView {
 
     pub fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sample_frame_rate();
+        self.channel_waves_task();
         // The pointer left the window over the fullscreen controls (onto
         // another screen below): the hover-exit may never come, or come
         // while the window still counts as hovered at the last position.
@@ -8373,6 +8374,10 @@ impl PlayerView {
     pub(super) fn cancel_background_task(&mut self, id: TaskId, cx: &mut Context<Self>) -> bool {
         if self.live_sync.as_ref().is_some_and(|live| live.task == id) {
             self.sequence_stop_sync(cx);
+            return true;
+        }
+        if self.cancel_channel_waves(id) {
+            cx.notify();
             return true;
         }
         let changed = self.cancel_source_barcode_task(id, cx)

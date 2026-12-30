@@ -1379,6 +1379,7 @@ impl PlayerView {
         playback.set_rows();
         let first = playback.start();
         playback.recording = playback.recording_at(first);
+        self.end_channel_waves();
         self.sequence = Some(playback);
         self.sequence_set_audio_player(cx);
         if let Some(seq) = self.sequence.as_mut() {
@@ -1826,6 +1827,7 @@ impl PlayerView {
     }
 
     pub(super) fn close_sequence(&mut self) {
+        self.end_channel_waves();
         if let Some(seq) = self.sequence.take() {
             for tile in seq.tiles.into_iter().chain(seq.parked.into_iter().map(|(tile, _)| tile)) {
                 if let Some(old) = tile.frame
