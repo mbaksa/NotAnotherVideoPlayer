@@ -325,6 +325,17 @@ pub struct Drag {
     pub last: f32,
 }
 
+/// A dialog's edge or corner held: where the pointer was pressed, its size
+/// and offset then, and which way each edge goes (-1 left/top, 1
+/// right/bottom, 0 not that way).
+#[derive(Clone, Copy)]
+pub struct ModalSizing {
+    pub start: Point<Pixels>,
+    pub size: (f32, f32),
+    pub offset: (f32, f32),
+    pub dir: (f32, f32),
+}
+
 /// Snapshot used while dragging a modal by its title bar.
 #[derive(Clone, Copy)]
 pub struct ModalDragOrigin {
@@ -799,9 +810,8 @@ pub struct PlayerView {
     pub modal_drag_origin: Option<ModalDragOrigin>,
     /// Preferences' bottom edge held: where the pointer and the height were.
     pub modal_resize: Option<(f32, f32)>,
-    /// A dialog's corner held (Background Tasks): where the pointer was
-    /// pressed, and the size then.
-    pub modal_corner: Option<(gpui::Point<Pixels>, (f32, f32))>,
+    /// A dialog's edge or corner held (Background Tasks).
+    pub modal_corner: Option<ModalSizing>,
     /// Actual bounds of the modal, updated after layout.
     pub modal_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub drag: Option<Drag>,

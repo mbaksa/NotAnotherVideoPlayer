@@ -668,6 +668,58 @@ impl PlayerView {
         self.modal_impl(title, width, body, None, true, cx)
     }
 
+    /// A resizable dialog's edges and corners, over its border: held, each
+    /// follows the pointer (`modal_corner`).
+    fn modal_size_handles(&self, size: (f32, f32), cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        use gpui::CursorStyle as C;
+        const EDGE: f32 = 6.;
+        const CORNER: f32 = 14.;
+        let size = (size.0.max(480.), size.1.max(300.));
+        let handles: [(&str, (f32, f32), C); 8] = [
+            ("n", (0., -1.), C::ResizeUpDown),
+            ("s", (0., 1.), C::ResizeUpDown),
+            ("w", (-1., 0.), C::ResizeLeftRight),
+            ("e", (1., 0.), C::ResizeLeftRight),
+            ("nw", (-1., -1.), C::ResizeUpLeftDownRight),
+            ("se", (1., 1.), C::ResizeUpLeftDownRight),
+            ("ne", (1., -1.), C::ResizeUpRightDownLeft),
+            ("sw", (-1., 1.), C::ResizeUpRightDownLeft),
+        ];
+        handles
+            .into_iter()
+            .map(|(name, dir, cursor)| {
+                let mut d = div().id(SharedString::from(format!("modal-size-{name}"))).absolute().cursor(cursor);
+                d = match dir {
+                    (0., y) => {
+                        let d = d.left(px(CORNER)).right(px(CORNER)).h(px(EDGE));
+                        if y < 0. { d.top_0() } else { d.bottom_0() }
+                    }
+                    (x, 0.) => {
+                        let d = d.top(px(CORNER)).bottom(px(CORNER)).w(px(EDGE));
+                        if x < 0. { d.left_0() } else { d.right_0() }
+                    }
+                    (x, y) => {
+                        let d = d.size(px(CORNER));
+                        let d = if x < 0. { d.left_0() } else { d.right_0() };
+                        if y < 0. { d.top_0() } else { d.bottom_0() }
+                    }
+                };
+                d.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.modal_corner = Some(super::player::ModalSizing {
+                            start: ev.position,
+                            size,
+                            offset: this.modal_offset,
+                            dir,
+                        });
+                        cx.stop_propagation();
+                    }),
+                )
+            })
+            .collect()
+    }
+
     /// `self_scrolling`: the body handles its own scrolling, and shrinks to fit
     /// instead of the modal scrolling it as a whole.
     fn modal_impl(
@@ -701,19 +753,24 @@ impl PlayerView {
                         cx.stop_propagation();
                         return;
                     }
-                    if let Some((start, (w, h))) = this.modal_corner {
+                    if let Some(sizing) = this.modal_corner {
                         if ev.pressed_button != Some(MouseButton::Left) {
                             this.modal_corner = None;
                             this.settings.save();
                             return;
                         }
-                        // Centred: the corner moves half as far as the size.
+                        // The edge held follows the pointer; the one across
+                        // stays (the dialog is centred: it moves half the
+                        // change that way).
                         let view = window.viewport_size();
                         let most_w = (f32::from(view.width) * 0.95).max(480.);
                         let most_h = (f32::from(view.height) * 0.9 - 120.).max(300.);
-                        let w = (w + 2. * f32::from(ev.position.x - start.x)).clamp(480., most_w);
-                        let h = (h + 2. * f32::from(ev.position.y - start.y)).clamp(300., most_h);
-                        this.settings.background_tasks_size = (w.round(), h.round());
+                        let ((w0, h0), (sx, sy)) = (sizing.size, sizing.dir);
+                        let w = (w0 + sx * f32::from(ev.position.x - sizing.start.x)).clamp(480., most_w).round();
+                        let h = (h0 + sy * f32::from(ev.position.y - sizing.start.y)).clamp(300., most_h).round();
+                        this.settings.background_tasks_size = (w, h);
+                        this.modal_offset =
+                            (sizing.offset.0 + sx * (w - w0) / 2., sizing.offset.1 + sy * (h - h0) / 2.);
                         cx.notify();
                         cx.stop_propagation();
                         return;
@@ -886,7 +943,10 @@ impl PlayerView {
                         .when(
                             self.dialog == Some(Dialog::BackgroundTasks) && self.background_cancel_confirmation,
                             |d| d.child(self.background_cancel_overlay(cx)),
-                        ),
+                        )
+                        .when(self.dialog == Some(Dialog::BackgroundTasks), |d| {
+                            d.children(self.modal_size_handles(self.settings.background_tasks_size, cx))
+                        }),
                 ),
         )
         .with_priority(
@@ -3337,48 +3397,24 @@ impl PlayerView {
             .child(div().text_size(px(11.)).text_color(t.text_dim).child("History retains up to 100 finished tasks."));
         let (width, height) = self.settings.background_tasks_size;
         let size = (width.max(480.), height.max(300.));
-        // Its bottom-right corner sets its size (kept), the dialog centred.
-        let corner = div()
-            .id("background-tasks-resize")
-            .absolute()
-            .bottom(px(-4.))
-            .right(px(-4.))
-            .size(px(14.))
-            .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
-            .hover(|s| s.bg(t.accent.opacity(0.35)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.modal_corner = Some((ev.position, size));
-                    cx.stop_propagation();
-                }),
-            );
-        let body = div()
-            .relative()
-            .h(px(size.1))
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(toolbar)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("background-tasks-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.modal_scroll)
-                            .child(list),
-                    )
-                    .child(scrollbar("background-tasks-bar", &self.modal_scroll, t)),
-            )
-            .child(corner);
+        let body = div().relative().h(px(size.1)).min_h_0().flex().flex_col().child(toolbar).child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("background-tasks-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.modal_scroll)
+                        .child(list),
+                )
+                .child(scrollbar("background-tasks-bar", &self.modal_scroll, t)),
+        );
         let footer = self
             .text_button("background-tasks-close", "Close", false, |this, _, w, cx| this.close_dialog(w, cx), cx)
             .into_any_element();
