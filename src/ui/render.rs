@@ -1008,7 +1008,8 @@ impl PlayerView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                    let items = this.context_menu(this.menubar_visible(window), cx);
+                    let mut items = this.sequence_grid_menu(ev.position).unwrap_or_default();
+                    items.extend(this.context_menu(this.menubar_visible(window), cx));
                     this.open_menu(items, ev.position, None, cx);
                 }),
             )

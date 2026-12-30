@@ -545,6 +545,9 @@ pub(super) struct SequencePlayback {
     /// In the grid, only the cameras recording now (`recording`, kept by
     /// `sequence_tick`).
     pub recording_only: bool,
+    /// Its grids as the user arranged them, by location shown ("" for
+    /// every location) (`Settings::sequence_grids`).
+    pub arrangements: std::collections::HashMap<String, crate::settings::GridArrangement>,
     recording: Vec<usize>,
     tiles: Vec<Tile>,
     /// The grid's cameras while it is off: paused, with their pictures, so
@@ -635,6 +638,7 @@ impl SequencePlayback {
             grid: false,
             focus: false,
             recording_only: false,
+            arrangements: Default::default(),
             recording: Vec::new(),
             tiles: Vec::new(),
             parked: Vec::new(),
@@ -732,7 +736,48 @@ impl SequencePlayback {
             .find(|&i| self.shows(i) && (holds(self.cameras[i].audio) || holds(self.cameras[i].video)))
     }
 
+    /// The grid as arranged for the location shown, if the user did.
+    fn arrangement(&self) -> Option<&crate::settings::GridArrangement> {
+        self.arrangements.get(self.location.as_deref().unwrap_or(""))
+    }
+
+    /// The grid's cameras in their order, and, as the user arranged it,
+    /// the cell each is in (not while only the cameras recording show:
+    /// they keep the arranged order, closed up).
+    fn grid_layout(&self) -> (Vec<usize>, Option<super::picture::Arranged>) {
+        if let Some(arranged) = self.arrangement() {
+            let mut cameras: Vec<usize> = Vec::new();
+            let mut slots = [0u8; super::picture::ARRANGED_MAX];
+            let cells = arranged.cols as usize * arranged.rows as usize;
+            for (cell, name) in arranged.cells.iter().enumerate().take(cells) {
+                let Some(name) = name else { continue };
+                let found = (0..self.cameras.len())
+                    .find(|&i| self.cameras[i].name == *name && self.cameras[i].video.is_some() && self.shows(i));
+                if let Some(i) = found.filter(|i| !cameras.contains(i))
+                    && cameras.len() < super::picture::ARRANGED_MAX
+                {
+                    slots[cameras.len()] = cell as u8;
+                    cameras.push(i);
+                }
+            }
+            if self.recording_only {
+                let now: Vec<usize> = cameras.into_iter().filter(|c| self.recording.contains(c)).collect();
+                return (if now.is_empty() { vec![self.active] } else { now }, None);
+            }
+            if !cameras.is_empty() {
+                let shape = super::picture::Arranged { cols: arranged.cols, rows: arranged.rows, slots };
+                return (cameras, Some(shape));
+            }
+        }
+        (self.automatic_grid_cameras(), None)
+    }
+
     fn grid_cameras(&self) -> Vec<usize> {
+        self.grid_layout().0
+    }
+
+    /// The grid's cameras as NAVP lays it out by itself.
+    fn automatic_grid_cameras(&self) -> Vec<usize> {
         let all = self.cameras.iter().enumerate().filter(|(i, c)| c.video.is_some() && self.shows(*i)).map(|(i, _)| i);
         if self.recording_only {
             let now: Vec<usize> = all.filter(|c| self.recording.contains(c)).take(GRID_MAX).collect();
@@ -1192,6 +1237,7 @@ impl PlayerView {
             .get(&playback.key)
             .copied()
             .unwrap_or(self.settings.sequence_grid_recording_only);
+        playback.arrangements = self.settings.sequence_grids.get(&playback.key).cloned().unwrap_or_default();
         playback.content_only = if playback.surveillance() {
             self.settings.surveillance_content_only
         } else {
@@ -2035,13 +2081,15 @@ impl PlayerView {
     pub(super) fn sequence_grid_inset(&self, fullscreen: bool) -> super::picture::Corner {
         let layout =
             if fullscreen { self.settings.sequence_small_grid_fullscreen } else { self.settings.sequence_small_grid };
-        let Some(seq) = self.sequence.as_ref() else { return super::picture::Corner { inset: 0.0, layout } };
+        let Some(seq) = self.sequence.as_ref() else {
+            return super::picture::Corner { inset: 0.0, layout, arranged: None };
+        };
         let inset = if !fullscreen || !self.controls_visible() || self.controls_beside() {
             0.0
         } else {
             self.sequence_overlay_h(seq)
         };
-        super::picture::Corner { inset, layout }
+        super::picture::Corner { inset, layout, arranged: seq.grid_layout().1 }
     }
 
     /// The lanes' height, as the user set it.
@@ -2450,6 +2498,118 @@ impl PlayerView {
             }
             _ => self.sequence_toggle_focus(cx),
         }
+    }
+
+    /// The grid as it stands now, as an arrangement: the user's, or the
+    /// one NAVP lays out by itself (its columns and rows for this area).
+    fn sequence_current_arrangement(&self) -> Option<crate::settings::GridArrangement> {
+        let seq = self.sequence.as_ref()?;
+        if let Some(arranged) = seq.arrangement() {
+            let mut arranged = arranged.clone();
+            arranged.cells.resize(arranged.cols as usize * arranged.rows as usize, None);
+            return Some(arranged);
+        }
+        let cameras = seq.automatic_grid_cameras();
+        let (cols, rows) = super::picture::grid_shape(self.video_bounds.get(), cameras.len());
+        let mut cells: Vec<Option<String>> = cameras.iter().map(|&i| Some(seq.cameras[i].name.clone())).collect();
+        cells.resize(cols * rows, None);
+        Some(crate::settings::GridArrangement { cols: cols as u8, rows: rows as u8, cells })
+    }
+
+    /// The grid as `arranged` from now on (none: as NAVP lays it out),
+    /// for the location shown; kept for the sequence.
+    fn sequence_arrange(&mut self, arranged: Option<crate::settings::GridArrangement>, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let location = seq.location.clone().unwrap_or_default();
+        match arranged {
+            Some(arranged) => drop(seq.arrangements.insert(location, arranged)),
+            None => drop(seq.arrangements.remove(&location)),
+        }
+        if seq.arrangements.is_empty() {
+            self.settings.sequence_grids.remove(&seq.key);
+        } else {
+            self.settings.sequence_grids.insert(seq.key.clone(), seq.arrangements.clone());
+        }
+        self.settings.save();
+        self.sequence_set_tiles(t, cx);
+        cx.notify();
+    }
+
+    /// `camera` (none: nothing) in the grid's cell `cell`; where it was,
+    /// what was in that cell goes (they swap).
+    fn sequence_put_in_cell(&mut self, cell: usize, camera: Option<usize>, cx: &mut Context<Self>) {
+        let Some(mut arranged) = self.sequence_current_arrangement() else { return };
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let name = camera.map(|i| seq.cameras[i].name.clone());
+        if cell >= arranged.cells.len() {
+            return;
+        }
+        if let Some(name) = &name
+            && let Some(was) = arranged.cells.iter().position(|c| c.as_ref() == Some(name))
+        {
+            arranged.cells[was] = arranged.cells[cell].clone();
+        }
+        arranged.cells[cell] = name;
+        self.sequence_arrange(Some(arranged), cx);
+    }
+
+    /// The grid `cols` × `rows`: each camera keeps its column and row where
+    /// they still are, the others take the first empty cells, in order.
+    fn sequence_grid_size(&mut self, (cols, rows): (usize, usize), cx: &mut Context<Self>) {
+        let Some(arranged) = self.sequence_current_arrangement() else { return };
+        let mut cells: Vec<Option<String>> = vec![None; cols * rows];
+        let mut left_out = Vec::new();
+        for (k, name) in arranged.cells.into_iter().enumerate() {
+            let Some(name) = name else { continue };
+            let (c, r) = (k % arranged.cols.max(1) as usize, k / arranged.cols.max(1) as usize);
+            if c < cols && r < rows {
+                cells[r * cols + c] = Some(name);
+            } else {
+                left_out.push(name);
+            }
+        }
+        for name in left_out {
+            if let Some(empty) = cells.iter_mut().find(|c| c.is_none()) {
+                *empty = Some(name);
+            }
+        }
+        self.sequence_arrange(Some(crate::settings::GridArrangement { cols: cols as u8, rows: rows as u8, cells }), cx);
+    }
+
+    /// The grid's menu for the cell at `at` (window coordinates): the camera
+    /// in it, and the grid's size. Only while every camera shows alike, as
+    /// arranged (not one large, nor only those recording).
+    pub(super) fn sequence_grid_menu(&self, at: gpui::Point<Pixels>) -> Option<Vec<super::menu::MenuItem>> {
+        use super::menu::MenuItem as M;
+        let seq = self.sequence.as_ref().filter(|s| s.grid && !s.focus && !s.recording_only)?;
+        let arranged = self.sequence_current_arrangement()?;
+        let shape = (arranged.cols as usize, arranged.rows as usize);
+        let cell = super::picture::cell_at(self.video_bounds.get(), shape, at)?;
+        let here = arranged.cells.get(cell).cloned().flatten();
+        let mut cameras: Vec<M> = (0..seq.cameras.len())
+            .filter(|&i| seq.cameras[i].video.is_some() && seq.shows(i))
+            .map(|i| {
+                let name = seq.cameras[i].name.clone();
+                let on = here.as_deref() == Some(name.as_str());
+                M::action(name, move |this, _, cx| this.sequence_put_in_cell(cell, Some(i), cx)).checked(on)
+            })
+            .collect();
+        cameras.push(M::Separator);
+        cameras.push(
+            M::action("Empty", move |this, _, cx| this.sequence_put_in_cell(cell, None, cx)).checked(here.is_none()),
+        );
+        let custom = seq.arrangement().is_some();
+        let mut sizes =
+            vec![M::action("Automatic", |this, _, cx| this.sequence_arrange(None, cx)).checked(!custom), M::Separator];
+        for (cols, rows) in [(2, 2), (3, 2), (3, 3), (4, 3), (4, 4)] {
+            let on = custom && shape == (cols, rows);
+            sizes.push(
+                M::action(format!("{cols} × {rows}"), move |this, _, cx| this.sequence_grid_size((cols, rows), cx))
+                    .checked(on),
+            );
+        }
+        Some(vec![M::submenu("Camera in This Cell", cameras), M::submenu("Grid Size", sizes), M::Separator])
     }
 
     /// The grid with only the cameras recording at the moment, or all.

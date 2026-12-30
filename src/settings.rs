@@ -75,6 +75,16 @@ pub enum GridCorner {
     TopLeft,
 }
 
+/// A sequence's camera grid as the user arranged it: `cols` × `rows`
+/// cells along the rows, each with the name of the camera in it, or empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GridArrangement {
+    pub cols: u8,
+    pub rows: u8,
+    pub cells: Vec<Option<String>>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SmallGrid {
@@ -1035,6 +1045,9 @@ pub struct Settings {
     pub half_waveform: bool,
     /// "Only cameras recording" as last chosen for each sequence (by key).
     pub sequence_grid_recording_only_in: HashMap<String, bool>,
+    /// Camera grids the user arranged: by sequence (key), then by location
+    /// shown ("" for every location).
+    pub sequence_grids: HashMap<String, HashMap<String, GridArrangement>>,
     /// The timeline only from the first recording to the last (not whole
     /// days): for sequences synchronized by sound, and for surveillance
     /// cameras' sequences.
@@ -1325,6 +1338,7 @@ impl Default for Settings {
             sequence_lane_waveform: false,
             half_waveform: true,
             sequence_grid_recording_only_in: Default::default(),
+            sequence_grids: Default::default(),
             sequence_content_only: true,
             surveillance_content_only: false,
             full_resolution_single: true,

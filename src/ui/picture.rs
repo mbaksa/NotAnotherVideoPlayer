@@ -223,10 +223,45 @@ pub fn grid_shape(area: Bounds<Pixels>, n: usize) -> (usize, usize) {
 pub struct Corner {
     pub inset: f32,
     pub layout: crate::settings::SmallGrid,
+    /// The grid as the user arranged it, if so: its columns and rows, and
+    /// the cell of each camera in turn (others stay empty).
+    pub arranged: Option<Arranged>,
+}
+
+/// A grid of `cols` × `rows` cells (at most [`ARRANGED_MAX`]), camera `i`
+/// (in the order the grid lists them) in cell `slots[i]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Arranged {
+    pub cols: u8,
+    pub rows: u8,
+    pub slots: [u8; ARRANGED_MAX],
+}
+
+/// The most cells an arranged grid has.
+pub const ARRANGED_MAX: usize = 16;
+
+impl Arranged {
+    /// Where camera `i` of the grid's list stands: column and row.
+    fn place(&self, i: usize) -> (usize, usize) {
+        let cell = self.slots.get(i).copied().unwrap_or(0) as usize;
+        (cell % self.cols.max(1) as usize, cell / self.cols.max(1) as usize)
+    }
+}
+
+/// The cell (counted along the rows) at `at` in an even grid of
+/// `cols` × `rows` in `area`, if any.
+pub fn cell_at(area: Bounds<Pixels>, (cols, rows): (usize, usize), at: gpui::Point<Pixels>) -> Option<usize> {
+    let (cols, rows) = (cols.max(1), rows.max(1));
+    (0..cols * rows).find(|&i| even_cell_of(area, (cols, rows), (i % cols, i / cols)).contains(&at))
 }
 
 pub fn grid_cell(area: Bounds<Pixels>, n: usize, focus: Option<usize>, corner: Corner, i: usize) -> Bounds<Pixels> {
-    let Some(focus) = focus.filter(|f| *f < n) else { return even_cell(area, n, i) };
+    let Some(focus) = focus.filter(|f| *f < n) else {
+        return match corner.arranged {
+            Some(arranged) => even_cell_of(area, (arranged.cols as usize, arranged.rows as usize), arranged.place(i)),
+            None => even_cell(area, n, i),
+        };
+    };
     if i == focus {
         return area;
     }
@@ -236,7 +271,10 @@ pub fn grid_cell(area: Bounds<Pixels>, n: usize, focus: Option<usize>, corner: C
     // picture fills its cell.
     let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
     let (cols, _) = grid_shape(area, n);
-    let place = |j: usize| (j % cols, j / cols);
+    let place = |j: usize| match corner.arranged {
+        Some(arranged) => arranged.place(j),
+        None => (j % cols, j / cols),
+    };
     let mut used_cols: Vec<usize> = (0..n).filter(|&j| j != focus).map(|j| place(j).0).collect();
     let mut used_rows: Vec<usize> = (0..n).filter(|&j| j != focus).map(|j| place(j).1).collect();
     used_cols.sort_unstable();
@@ -278,10 +316,15 @@ pub fn grid_cell(area: Bounds<Pixels>, n: usize, focus: Option<usize>, corner: C
 /// Cell `i` of `n` equal cells in `area`.
 fn even_cell(area: Bounds<Pixels>, n: usize, i: usize) -> Bounds<Pixels> {
     let (cols, rows) = grid_shape(area, n);
+    even_cell_of(area, (cols, rows), (i % cols, i / cols))
+}
+
+/// The cell at column `c`, row `r` of an even grid of `cols` × `rows`.
+fn even_cell_of(area: Bounds<Pixels>, (cols, rows): (usize, usize), (c, r): (usize, usize)) -> Bounds<Pixels> {
+    let (cols, rows) = (cols.max(1), rows.max(1));
     let gap = 2.;
     let w = (f32::from(area.size.width) - gap * (cols - 1) as f32) / cols as f32;
     let h = (f32::from(area.size.height) - gap * (rows - 1) as f32) / rows as f32;
-    let (c, r) = (i % cols, i / cols);
     Bounds::new(
         point(area.origin.x + px(c as f32 * (w + gap)), area.origin.y + px(r as f32 * (h + gap))),
         size(px(w.max(1.)), px(h.max(1.))),
@@ -555,6 +598,21 @@ mod tests {
 
     fn area(w: f32, h: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(0.), px(0.)), size(px(w), px(h)))
+    }
+
+    #[test]
+    fn an_arranged_grid_puts_each_camera_in_its_cell() {
+        // 3 × 2, two cameras: the first in the last cell, the second in the first.
+        let mut slots = [0u8; ARRANGED_MAX];
+        slots[0] = 5;
+        let arranged = Arranged { cols: 3, rows: 2, slots };
+        let corner = Corner { arranged: Some(arranged), ..Corner::default() };
+        let whole = area(1204., 602.);
+        let last = grid_cell(whole, 2, None, corner, 0);
+        assert_eq!((last.origin.x, last.origin.y), (px(804.), px(302.)));
+        assert_eq!(grid_cell(whole, 2, None, corner, 1).origin, point(px(0.), px(0.)));
+        assert_eq!(cell_at(whole, (3, 2), point(px(900.), px(400.))), Some(5));
+        assert_eq!(cell_at(whole, (3, 2), point(px(500.), px(100.))), Some(1));
     }
 
     #[test]
