@@ -146,6 +146,73 @@ fn stopped() -> bool {
     STOP.with(|stop| stop.borrow().as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)))
 }
 
+/// How many pairings run at once.
+fn pairing_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8)
+}
+
+/// `pair(anchor, candidate, near)` for each job, on several threads: a
+/// pairing reads only the two recordings, so the results are those of one
+/// after another, in the same order (the caller then places them in turn,
+/// so the outcome is the same as ever).
+fn pair_jobs(sources: &[Source], jobs: &[(usize, usize, Option<i64>)], directory: &Path) -> Vec<Option<Pairing>> {
+    let threads = pairing_threads().min(jobs.len());
+    if threads <= 1 {
+        return jobs.iter().map(|&(a, c, near)| pair(&sources[a], &sources[c], near, directory)).collect();
+    }
+    let stop = STOP.with(|stop| stop.borrow().clone());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::Mutex::new(Vec::with_capacity(jobs.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                STOP.with(|s| *s.borrow_mut() = stop.clone());
+                let mut mine = Vec::new();
+                loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(a, c, near)) = jobs.get(k) else { break };
+                    mine.push((k, pair(&sources[a], &sources[c], near, directory)));
+                }
+                done.lock().unwrap_or_else(|e| e.into_inner()).extend(mine);
+            });
+        }
+    });
+    let mut found: Vec<Option<Pairing>> = jobs.iter().map(|_| None).collect();
+    for (k, pairing) in done.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        found[k] = pairing;
+    }
+    found
+}
+
+/// `pair` of each candidate against `anchor`, on several threads.
+fn pair_each(sources: &[Source], anchor: usize, candidates: &[usize], directory: &Path) -> Vec<Option<Pairing>> {
+    let jobs: Vec<_> = candidates.iter().map(|&c| (anchor, c, None)).collect();
+    pair_jobs(sources, &jobs, directory)
+}
+
+/// The first of `jobs`, in their order, whose pairing `accept` takes: a few
+/// at a time on several threads, so the answer is the one going through
+/// them one by one would give.
+fn first_pairing(
+    sources: &[Source],
+    jobs: impl IntoIterator<Item = (usize, usize)>,
+    directory: &Path,
+    mut accept: impl FnMut(usize, usize, &Pairing) -> bool,
+) -> Option<(usize, usize, Pairing)> {
+    let mut jobs = jobs.into_iter().peekable();
+    while jobs.peek().is_some() {
+        let batch: Vec<_> = jobs.by_ref().take(pairing_threads()).map(|(a, c)| (a, c, None)).collect();
+        for ((a, c, _), pairing) in batch.iter().zip(pair_jobs(sources, &batch, directory)) {
+            if let Some(pairing) = pairing
+                && accept(*a, *c, &pairing)
+            {
+                return Some((*a, *c, pairing));
+            }
+        }
+    }
+    None
+}
+
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
@@ -379,27 +446,56 @@ pub(crate) fn synchronize_to_otio(
 ) -> anyhow::Result<ExportReport> {
     let _stop = StopWatch::new(options);
     let mut seen = HashSet::new();
-    let mut sources = Vec::new();
     let total = paths.len();
-    for (n, path) in paths.into_iter().enumerate() {
-        if stopped() {
-            return Err(SyncCancelled.into());
+    let mut wanted = Vec::new();
+    for path in paths {
+        let canonical = path.canonicalize().with_context(|| format!("Could not open {}", path.display()))?;
+        if seen.insert(canonical.clone()) {
+            wanted.push((path, canonical));
         }
-        events(SyncEvent::Reading(n, total));
-        let chosen = options.tracks.get(&path).cloned();
-        let locations = options.locations.get(&path).cloned().unwrap_or_default();
-        let clock = options.clock.contains(&path);
-        let path = path.canonicalize().with_context(|| format!("Could not open {}", path.display()))?;
-        if seen.insert(path.clone()) {
-            let mut source = probe_source(path, cfg)?;
-            source.locations = locations;
-            source.clock = clock;
-            if let Some((group, label)) = chosen {
-                source.group = group;
-                source.label = label;
+    }
+    // Read on several threads, kept in the order given; the first that
+    // can't be read (in that order) stops it, as ever.
+    let mut probed: Vec<Option<anyhow::Result<Source>>> = wanted.iter().map(|_| None).collect();
+    {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let stop = STOP.with(|stop| stop.borrow().clone());
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            for _ in 0..pairing_threads().min(wanted.len()) {
+                let (send, wanted, next, stop) = (send.clone(), &wanted, &next, stop.clone());
+                scope.spawn(move || {
+                    STOP.with(|s| *s.borrow_mut() = stop);
+                    while let Some((_, path)) = wanted.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if stopped() || send.send((path.clone(), probe_source(path.clone(), cfg))).is_err() {
+                            break;
+                        }
+                    }
+                });
             }
-            sources.push(source);
+            drop(send);
+            for (n, (path, source)) in done.into_iter().enumerate() {
+                events(SyncEvent::Reading(n, total));
+                if let Some(k) = wanted.iter().position(|(_, p)| *p == path) {
+                    probed[k] = Some(source);
+                }
+            }
+        });
+    }
+    if stopped() {
+        return Err(SyncCancelled.into());
+    }
+    let mut sources = Vec::new();
+    for ((path, _), source) in wanted.into_iter().zip(probed) {
+        let Some(source) = source else { return Err(SyncCancelled.into()) };
+        let mut source = source?;
+        source.locations = options.locations.get(&path).cloned().unwrap_or_default();
+        source.clock = options.clock.contains(&path);
+        if let Some((group, label)) = options.tracks.get(&path).cloned() {
+            source.group = group;
+            source.label = label;
         }
+        sources.push(source);
     }
     // Groups the user chose are named already.
     tell_cameras_apart(
@@ -416,7 +512,50 @@ pub(crate) fn synchronize_to_otio(
     // gets if nothing can be.
     otio::write(&by_camera, destination, &ExportOptions { mark_names: false, ..options.clone() })?;
     events(SyncEvent::Written);
-    for source in &mut sources {
+    // Recordings whose sound was read before: prepared on several threads.
+    let cached: Vec<(usize, PathBuf, usize)> = sources
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let stream = s.clip.audio?;
+            waveform::open_sync_cached(&s.clip.path, stream, directory)
+                .is_ok()
+                .then(|| (i, s.clip.path.clone(), stream))
+        })
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let stop = STOP.with(|stop| stop.borrow().clone());
+    let (send, prepared) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..pairing_threads().min(cached.len()) {
+            let send = send.clone();
+            let (cached, next, stop) = (&cached, &next, stop.clone());
+            scope.spawn(move || {
+                STOP.with(|s| *s.borrow_mut() = stop);
+                while let Some((i, path, stream)) = cached.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if stopped() || send.send((*i, prepare(path, *stream, directory))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(send);
+        for (i, result) in prepared {
+            let source = &mut sources[i];
+            let path = source.clip.path.clone();
+            take_prepared(source, result);
+            if let Some(stream) = source.clip.audio
+                && let Ok(peaks) = waveform::load_cached(&path, stream, directory)
+            {
+                events(SyncEvent::Sound(path.clone(), std::sync::Arc::new(peaks)));
+            }
+            events(SyncEvent::Analysing(path, 1.0));
+        }
+    });
+    for source in sources.iter_mut().filter(|s| s.features.is_none() && s.landmarks.is_none()) {
+        if stopped() {
+            break;
+        }
         let path = source.clip.path.clone();
         analyse(source, cfg, directory, &|done, peaks| {
             if let Some(peaks) = peaks {
@@ -716,8 +855,9 @@ fn grow_from_target(
         let group = sources[anchor].group.clone();
         let candidates: Vec<usize> =
             (0..sources.len()).filter(|&i| open[i] && !taken.contains(&i) && sources[i].group != group).collect();
-        for index in candidates {
-            let Some(found) = pair(&sources[anchor], &sources[index], None, directory) else { continue };
+        let pairings = pair_each(sources, anchor, &candidates, directory);
+        for (index, found) in candidates.into_iter().zip(pairings) {
+            let Some(found) = found else { continue };
             if found.confidence < ISLAND_MATCH {
                 continue;
             }
@@ -1242,14 +1382,23 @@ fn analyse(source: &mut Source, cfg: &EngineConfig, directory: &Path, progress: 
                 },
             )?;
         }
-        anyhow::Ok((matching::features(&path, stream, directory)?, landmarks::landmarks(&path, stream, directory)?))
+        prepare(&path, stream, directory)
     })();
+    take_prepared(source, prepared);
+}
+
+/// A recording's sound read before, ready to be matched.
+fn prepare(path: &Path, stream: usize, directory: &Path) -> anyhow::Result<(Features, landmarks::Landmarks)> {
+    Ok((matching::features(path, stream, directory)?, landmarks::landmarks(path, stream, directory)?))
+}
+
+fn take_prepared(source: &mut Source, prepared: anyhow::Result<(Features, landmarks::Landmarks)>) {
     match prepared {
         Ok((features, landmarks)) => {
             source.features = Some(features);
             source.landmarks = Some(landmarks);
         }
-        Err(err) => log::warn!("Could not prepare synchronization audio for {}: {err:#}", path.display()),
+        Err(err) => log::warn!("Could not prepare synchronization audio for {}: {err:#}", source.clip.path.display()),
     }
 }
 
@@ -1458,10 +1607,11 @@ fn islands(sources: &mut [Source], directory: &Path) -> Vec<Vec<IslandMember>> {
             // Stricter than the timeline: no reference vouches for the
             // stretch, and a camera's own clips follow one another (on the
             // BFS shoot, weak matches between them were all wrong).
-            let found: Vec<_> = free(&taken)
-                .into_iter()
-                .filter(|&i| sources[i].group != *group)
-                .filter_map(|i| Some((i, pair(&sources[anchor], &sources[i], None, directory)?)))
+            let candidates: Vec<usize> = free(&taken).into_iter().filter(|&i| sources[i].group != *group).collect();
+            let found: Vec<_> = candidates
+                .iter()
+                .zip(pair_each(sources, anchor, &candidates, directory))
+                .filter_map(|(&i, pairing)| Some((i, pairing?)))
                 .filter(|(_, pairing)| pairing.confidence >= ISLAND_MATCH)
                 .collect();
             for (index, pairing) in found {
@@ -1992,26 +2142,18 @@ fn assemble_by_locations(
             at(i, sources, standing).as_deref() == Some(location.as_str())
         };
         let cameras: Vec<usize> = (0..sources.len()).filter(|&i| here(i, sources, &standing)).collect();
-        let mut seed = None;
-        'seed: for &c in
-            // (Found at another location already, a recording marked with
-            // this one too ties the two, from where it is.)
-            clocked.iter().filter(|&&c| {
-                sources[c].locations.contains(location) && found[c].as_deref() != Some(location.as_str())
-            })
-        {
+        // (Found at another location already, a recording marked with this
+        // one too ties the two, from where it is.)
+        let seeds = clocked
+            .iter()
+            .filter(|&&c| sources[c].locations.contains(location) && found[c].as_deref() != Some(location.as_str()))
+            .flat_map(|&c| cameras.iter().map(move |&s| (c, s)));
+        let seed = first_pairing(sources, seeds, directory, |c, _, pairing| {
             // A recording going from one location to another holds each
             // location's sound for part of its length only.
             let least = if sources[c].locations.len() > 1 { MIN_MATCH } else { ISLAND_MATCH };
-            for &s in &cameras {
-                if let Some(pairing) = pair(&sources[c], &sources[s], None, directory)
-                    && pairing.confidence >= least
-                {
-                    seed = Some((c, s, pairing));
-                    break 'seed;
-                }
-            }
-        }
+            pairing.confidence >= least
+        });
         let Some((c, s, pairing)) = seed else {
             log::info!(
                 "Location {location}: no clip of the time-of-day camera marked there matched one of its cameras"
@@ -2078,15 +2220,19 @@ fn assemble_by_locations(
             let mut placed_now = Vec::new();
             // This location's cameras' clips, and those of cameras of no
             // location yet (which then stand here).
-            for i in 0..sources.len() {
-                if found[i].is_some()
+            let open = |i: usize, sources: &[Source], standing: &HashMap<String, String>, found: &[Option<String>]| {
+                !(found[i].is_some()
                     || is_clock(i)
                     || sources[i].group == sources[anchor].group
-                    || !(here(i, sources, &standing) || at(i, sources, &standing).is_none())
-                {
+                    || !(here(i, sources, standing) || at(i, sources, standing).is_none()))
+            };
+            let candidates: Vec<usize> = (0..sources.len()).filter(|&i| open(i, sources, &standing, &found)).collect();
+            let pairings = pair_each(sources, anchor, &candidates, directory);
+            for (i, pairing) in candidates.into_iter().zip(pairings) {
+                if !open(i, sources, &standing, &found) {
                     continue;
                 }
-                let Some(pairing) = pair(&sources[anchor], &sources[i], None, directory) else { continue };
+                let Some(pairing) = pairing else { continue };
                 // A camera of no location joins this one only on a clear
                 // match (repeated jingles are heard everywhere).
                 if !here(i, sources, &standing) && pairing.confidence < ISLAND_MATCH {
@@ -2168,15 +2314,20 @@ fn assemble_by_locations(
     // 3. Recordings of no location, against anything placed by sound.
     let mut queue: VecDeque<usize> = (0..sources.len()).filter(|&i| found[i].is_some()).collect();
     while let Some(anchor) = queue.pop_front() {
-        for i in 0..sources.len() {
-            if found[i].is_some()
-                || is_clock(i)
-                || at(i, sources, &standing).is_some()
-                || sources[i].group == sources[anchor].group
-            {
+        let candidates: Vec<usize> = (0..sources.len())
+            .filter(|&i| {
+                !(found[i].is_some()
+                    || is_clock(i)
+                    || at(i, sources, &standing).is_some()
+                    || sources[i].group == sources[anchor].group)
+            })
+            .collect();
+        let pairings = pair_each(sources, anchor, &candidates, directory);
+        for (i, pairing) in candidates.into_iter().zip(pairings) {
+            if found[i].is_some() {
                 continue;
             }
-            let Some(pairing) = pair(&sources[anchor], &sources[i], None, directory) else { continue };
+            let Some(pairing) = pairing else { continue };
             if pairing.confidence < ISLAND_MATCH {
                 continue;
             }
@@ -2253,40 +2404,36 @@ fn seed_from_clock(
     directory: &Path,
 ) -> Option<(usize, usize, Pairing)> {
     let at_location = |j: usize| found[j].as_deref() == Some(location);
-    for i in (0..sources.len()).filter(|&i| found[i].is_none() && here(i, sources)) {
+    // Not found yet, or found elsewhere and marked as here too.
+    let open = |c: usize| {
+        found[c].is_none()
+            || (sources[c].locations.iter().any(|l| l == location) && found[c].as_deref() != Some(location))
+    };
+    let jobs = (0..sources.len()).filter(|&i| found[i].is_none() && here(i, sources)).flat_map(|i| {
         let me = &sources[i];
         let window = me.recording_start.and_then(|mine| {
             (0..sources.len())
                 .filter(|&j| at_location(j) && sources[j].camera == me.camera)
                 .find_map(|j| Some(sources[j].clip.start + mine - sources[j].recording_start?))
         });
-        // Not found yet, or found elsewhere and marked as here too.
-        let open = |c: usize| {
-            found[c].is_none()
-                || (sources[c].locations.iter().any(|l| l == location) && found[c].as_deref() != Some(location))
-        };
-        for &c in clocked.iter().filter(|&&c| open(c)) {
-            let clip = &sources[c].clip;
-            if let Some(estimate) = window
-                && (clip.start > estimate + me.clip.duration + CLOCK_SEARCH
-                    || clip.start + clip.duration < estimate - CLOCK_SEARCH)
-            {
-                continue;
-            }
-            let Some(pairing) = pair(&sources[c], me, None, directory) else { continue };
-            let least = if sources[c].locations.len() > 1 { MIN_MATCH } else { ISLAND_MATCH };
-            if pairing.confidence < least {
-                continue;
-            }
-            let frame = |j: usize, other: &Source| at_location(j).then_some(other.clip.start);
-            if !clashes(sources, i, clip.start + pairing.offset, frame)
-                && !clock_disagrees(sources, i, clip.start + pairing.offset, frame)
-            {
-                return Some((c, i, pairing));
-            }
-        }
-    }
-    None
+        clocked
+            .iter()
+            .filter(move |&&c| {
+                let clip = &sources[c].clip;
+                open(c)
+                    && window.is_none_or(|estimate| {
+                        clip.start <= estimate + me.clip.duration + CLOCK_SEARCH
+                            && clip.start + clip.duration >= estimate - CLOCK_SEARCH
+                    })
+            })
+            .map(move |&c| (c, i))
+    });
+    first_pairing(sources, jobs, directory, |c, i, pairing| {
+        let least = if sources[c].locations.len() > 1 { MIN_MATCH } else { ISLAND_MATCH };
+        let start = sources[c].clip.start + pairing.offset;
+        let frame = |j: usize, other: &Source| at_location(j).then_some(other.clip.start);
+        pairing.confidence >= least && !clashes(sources, i, start, frame) && !clock_disagrees(sources, i, start, frame)
+    })
 }
 
 fn assemble(
@@ -2326,10 +2473,12 @@ fn assemble(
             .filter(|&i| !sources[i].clip.placed())
             .filter(|&i| anchor == reference || sources[i].group != *anchor_group)
             .collect();
-        // Each placed as it is found (a pairing reads only the anchor and
-        // the candidate), so the timeline can be watched filling.
-        for index in candidates {
-            if let Some(found) = pair(&sources[anchor], &sources[index], None, directory)
+        // Paired on several threads, then placed in turn (a pairing reads
+        // only the anchor and the candidate), so the timeline can be
+        // watched filling.
+        let pairings = pair_each(sources, anchor, &candidates, directory);
+        for (index, found) in candidates.into_iter().zip(pairings) {
+            if let Some(found) = found
                 && !clashes(sources, index, sources[anchor].clip.start + found.offset, on_timeline)
             {
                 place(sources, anchor, index, &found);
