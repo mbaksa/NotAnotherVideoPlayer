@@ -371,7 +371,7 @@ pub(crate) fn synchronize_to_otio(
         sources
             .iter_mut()
             .filter(|s| !options.tracks.values().any(|(group, _)| *group == s.group))
-            .map(|s| (s.group.as_str(), &mut s.label)),
+            .map(|s| (s.group.as_str(), s.clip.path.as_path(), &mut s.label)),
     );
     anyhow::ensure!(sources.len() >= 2, "Select at least two distinct local recordings");
     // At once: the recordings by camera, to watch while their sound is analysed.
@@ -1468,8 +1468,8 @@ fn clashes(sources: &[Source], index: usize, start: i64, frame: impl Fn(usize, &
             return false;
         }
         let Some(at) = frame(j, other) else { return false };
-        // A body known by its serial number: never two at once.
-        if me.camera.starts_with("camera:") && overlap(at, other) > OWN_OVERLAP {
+        // One body: never two at once.
+        if one_body(&me.camera) && overlap(at, other) > OWN_OVERLAP {
             return true;
         }
         // A sound recorder's files one after the other by its clock: so on
@@ -1489,6 +1489,17 @@ fn clashes(sources: &[Source], index: usize, start: i64, frame: impl Fn(usize, &
             _ => false,
         }
     })
+}
+
+/// A camera key that names one body: by its serial number, or a model the
+/// files name on one card (an A7 IV writes no serial). Not loose files in a
+/// folder, which may come from several devices.
+fn one_body(camera: &str) -> bool {
+    camera.starts_with("camera:")
+        || camera
+            .strip_prefix("video:")
+            .and_then(|key| key.rsplit(':').nth(1))
+            .is_some_and(|model| model.starts_with("Some("))
 }
 
 /// How far one device's consecutive recordings may be from where its clock
@@ -1593,28 +1604,46 @@ fn real_serial(serial: &str) -> Option<&str> {
 }
 
 /// Cameras told apart by their serial numbers are named by their model
-/// alone, unless several of that model recorded: then each name gets its
-/// serial (`PXW-X200 · 0421240`). `groups`: each recording's (key, name),
-/// as `sync_track` gives them.
-pub(crate) fn tell_cameras_apart<'a>(groups: impl IntoIterator<Item = (&'a str, &'a mut String)>) {
+/// alone, unless several of that model recorded: then each is numbered
+/// (`PXW-X200 (Cam 1)`), in the order of its first recording's path.
+/// `groups`: each recording's (key, path, name), as `sync_track` gives them.
+pub(crate) fn tell_cameras_apart<'a>(groups: impl IntoIterator<Item = (&'a str, &'a Path, &'a mut String)>) {
     // `camera:{model}:{serial}`, then perhaps `:look:…`.
     let body = |key: &str| {
         let base = key.strip_prefix("camera:")?;
         let base = base.split_once(":look:").map_or(base, |(base, _)| base);
         base.rsplit_once(':').map(|(model, serial)| (model.to_owned(), serial.to_owned()))
     };
-    let groups: Vec<_> = groups.into_iter().filter_map(|(key, label)| Some((body(key)?, label))).collect();
-    let mut serials: HashMap<&str, HashSet<&str>> = HashMap::new();
-    for ((model, serial), _) in &groups {
-        serials.entry(model).or_default().insert(serial);
+    let groups: Vec<_> = groups.into_iter().filter_map(|(key, path, label)| Some((body(key)?, path, label))).collect();
+    // Each body's first recording by path: the bodies of a model are
+    // numbered in that order (KAMERA 1, KAMERA 2… come out Cam 1, Cam 2…).
+    let mut first: HashMap<(&str, &str), &Path> = HashMap::new();
+    for ((model, serial), path, _) in &groups {
+        let at = first.entry((model, serial)).or_insert(path);
+        if *path < *at {
+            *at = path;
+        }
     }
-    let several: HashSet<String> =
-        serials.into_iter().filter(|(_, s)| s.len() > 1).map(|(model, _)| model.to_owned()).collect();
-    for ((model, serial), label) in groups {
-        if several.contains(&model) {
+    let mut numbers: HashMap<(String, String), usize> = HashMap::new();
+    let mut models: Vec<&str> = first.keys().map(|(model, _)| *model).collect();
+    models.sort_unstable();
+    models.dedup();
+    for model in models {
+        let mut bodies: Vec<(&Path, &str)> =
+            first.iter().filter(|((m, _), _)| *m == model).map(|((_, serial), path)| (*path, *serial)).collect();
+        if bodies.len() < 2 {
+            continue;
+        }
+        bodies.sort_unstable();
+        for (n, (_, serial)) in bodies.into_iter().enumerate() {
+            numbers.insert((model.to_owned(), serial.to_owned()), n + 1);
+        }
+    }
+    for ((model, serial), _, label) in groups {
+        if let Some(n) = numbers.get(&(model, serial)) {
             *label = match label.split_once(" · ") {
-                Some((name, look)) => format!("{name} · {serial} · {look}"),
-                None => format!("{label} · {serial}"),
+                Some((name, look)) => format!("{name} (Cam {n}) · {look}"),
+                None => format!("{label} (Cam {n})"),
             };
         }
     }
@@ -2028,12 +2057,16 @@ mod tests {
         assert_ne!(a.0, other.0);
         // The serial in the name only with several of that model.
         assert_eq!(a.1, "PXW-X200");
+        // Several: numbered in the order of their recordings' folders.
+        let paths =
+            [Path::new("/BFS/KAMERA 2/a.MP4"), Path::new("/BFS/KAMERA 2/b.MP4"), Path::new("/BFS/KAMERA 1/a.MP4")];
         let mut groups = [a.clone(), b.clone(), other.clone()];
-        tell_cameras_apart(groups.iter_mut().map(|(key, label)| (key.as_str(), label)));
-        assert_eq!(groups[0].1, "PXW-X200 · 0421240");
-        assert_eq!(groups[2].1, "PXW-X200 · 0421288");
+        tell_cameras_apart(groups.iter_mut().zip(paths).map(|((key, label), path)| (key.as_str(), path, label)));
+        assert_eq!(groups[0].1, "PXW-X200 (Cam 2)");
+        assert_eq!(groups[1].1, "PXW-X200 (Cam 2)");
+        assert_eq!(groups[2].1, "PXW-X200 (Cam 1)");
         let mut alone = [a.clone()];
-        tell_cameras_apart(alone.iter_mut().map(|(key, label)| (key.as_str(), label)));
+        tell_cameras_apart(alone.iter_mut().map(|(key, label)| (key.as_str(), paths[0], label)));
         assert_eq!(alone[0].1, "PXW-X200");
         // "No serial" (all bits set) is no body's: such clips go by card.
         let unknown = camera_group(Path::new(&clip("KARTICA 1", "OPUS_0001")), &body("4294967295"), true);

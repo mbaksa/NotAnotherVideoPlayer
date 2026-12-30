@@ -329,8 +329,17 @@ impl PlayerView {
         if mode != PlaylistGroup::SyncTracks {
             return groups;
         }
-        // Several cameras of one model: their serial numbers in their names.
-        crate::engine::audio_alignment::tell_cameras_apart(groups.iter_mut().map(|g| (g.key.as_str(), &mut g.label)));
+        // Several cameras of one model: numbered in their names.
+        let paths: Vec<std::path::PathBuf> = indices
+            .iter()
+            .map(|&i| match &self.playlist.items[i].source {
+                crate::engine::MediaSource::File(path) => path.clone(),
+                _ => Default::default(),
+            })
+            .collect();
+        crate::engine::audio_alignment::tell_cameras_apart(
+            groups.iter_mut().zip(&paths).map(|(g, path)| (g.key.as_str(), path.as_path(), &mut g.label)),
+        );
         let chosen = self.sync_groups();
         if chosen.is_empty() {
             return groups;
