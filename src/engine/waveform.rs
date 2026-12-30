@@ -604,6 +604,167 @@ fn generate(
     Ok((analysis.envelope.peaks, bitrate.and_then(BitrateAccumulator::finish), analysis.pcm))
 }
 
+/// The file's audio channels that carry the same sound, grouped (each
+/// group in stream and channel order; a channel unlike every other alone):
+/// cameras often record one input on several channels (PXW-X200: its own
+/// microphone on channels 2–4). Compared sample by sample over 10 s at a
+/// quarter and at two thirds of the file; channels alike in both are one.
+pub fn identical_channels(path: &Path, cfg: &EngineConfig) -> anyhow::Result<Vec<Vec<crate::sequence::AudioChannel>>> {
+    use crate::sequence::AudioChannel;
+    let source = MediaSource::File(path.to_owned());
+    let ic = super::demux::open_input(&source, cfg, None)?;
+    let info = super::demux::build_media_info(&ic, &source);
+    anyhow::ensure!(info.seekable && info.duration.is_finite() && info.duration > 0.0, "media not seekable");
+    // Short files: shorter stretches.
+    let length = (info.duration * 0.3).min(10.0);
+    struct Stream {
+        index: usize,
+        codec: super::decoder::OpenedCodec,
+        tb: ff::AVRational,
+        graph: Option<Graph>,
+        rate: i32,
+        /// Per channel, the samples from the stretch's start (NaN: none came).
+        samples: Vec<Vec<f32>>,
+    }
+    let mut streams = Vec::new();
+    for i in 0..ic.nb_streams() {
+        let stream = ic.stream(i);
+        let audio = unsafe { (*(*stream).codecpar).codec_type == ff::AVMediaType::AVMEDIA_TYPE_AUDIO };
+        if !audio {
+            unsafe { (*stream).discard = ff::AVDiscard::AVDISCARD_ALL };
+            continue;
+        }
+        if let Ok(codec) = super::decoder::open_codec(stream, 1, None, None) {
+            let tb = unsafe { (*stream).time_base };
+            streams.push(Stream { index: i, codec, tb, graph: None, rate: 0, samples: Vec::new() });
+        }
+    }
+    let channels: Vec<AudioChannel> = streams
+        .iter()
+        .flat_map(|s| {
+            let n = unsafe { (*(*ic.stream(s.index)).codecpar).ch_layout.nb_channels.max(0) as usize };
+            (0..n).map(move |channel| AudioChannel { stream: s.index, channel })
+        })
+        .collect();
+    let mut alike = vec![vec![true; channels.len()]; channels.len()];
+    let (mut frame, mut filtered, mut packet) = (Frame::new(), Frame::new(), Packet::new());
+    for at in [0.25, 0.65] {
+        let t0 = info.start_time + info.duration * at;
+        let ts = (t0 * f64::from(ff::AV_TIME_BASE)) as i64;
+        av::check(unsafe { ff::avformat_seek_file(ic.0, -1, i64::MIN, ts, ts, 0) }, "seek")?;
+        for s in &mut streams {
+            unsafe { ff::avcodec_flush_buffers(s.codec.ctx.0) };
+            s.graph = None;
+            s.samples.clear();
+        }
+        let mut reads = 0;
+        // Until every stream has its stretch (or the packets run out).
+        while reads < 20_000
+            && streams
+                .iter()
+                .any(|s| s.samples.is_empty() || s.samples.iter().any(|c| c.last().is_some_and(|v| v.is_nan())))
+        {
+            reads += 1;
+            packet.unref();
+            if unsafe { ff::av_read_frame(ic.0, packet.0) } < 0 {
+                break;
+            }
+            let Some(s) = streams.iter_mut().find(|s| s.index as i32 == packet.stream_index()) else { continue };
+            if unsafe { ff::avcodec_send_packet(s.codec.ctx.0, packet.0) } < 0 {
+                continue;
+            }
+            while unsafe { ff::avcodec_receive_frame(s.codec.ctx.0, frame.0) } >= 0 {
+                let rate = frame.raw().sample_rate;
+                let pts = av::ts_to_secs(frame.raw().best_effort_timestamp, s.tb);
+                if rate <= 0 || !pts.is_finite() {
+                    frame.unref();
+                    continue;
+                }
+                if s.graph.is_none() {
+                    let layout = super::audio::layout_string(&frame.raw().ch_layout);
+                    let args = format!(
+                        "time_base=1/{rate}:sample_rate={rate}:sample_fmt={}:channel_layout={layout}",
+                        av::sample_fmt_name(frame.format())
+                    );
+                    s.graph = Some(Graph::new("abuffer", &args, "abuffersink", "aformat=sample_fmts=fltp", 1)?);
+                    s.rate = rate;
+                    let n = frame.raw().ch_layout.nb_channels.max(0) as usize;
+                    s.samples = vec![vec![f32::NAN; (length * f64::from(rate)) as usize]; n];
+                }
+                unsafe { (*frame.0).pts = (pts * f64::from(rate)).round() as i64 };
+                let graph = s.graph.as_mut().unwrap();
+                graph.push(&mut frame)?;
+                frame.unref();
+                while graph.pull(&mut filtered) {
+                    let raw = filtered.raw();
+                    let first = raw.pts - (t0 * f64::from(s.rate)).round() as i64;
+                    let n = raw.nb_samples.max(0) as usize;
+                    for (c, out) in s.samples.iter_mut().enumerate().take(8) {
+                        if raw.data[c].is_null() {
+                            continue;
+                        }
+                        let plane = unsafe { std::slice::from_raw_parts(raw.data[c].cast::<f32>(), n) };
+                        for (k, v) in plane.iter().enumerate() {
+                            let at = first + k as i64;
+                            if at >= 0 && (at as usize) < out.len() {
+                                out[at as usize] = *v;
+                            }
+                        }
+                    }
+                    filtered.unref();
+                }
+            }
+        }
+        let samples = |c: &AudioChannel| {
+            let s = streams.iter().find(|s| s.index == c.stream)?;
+            Some((s.rate, s.samples.get(c.channel)?))
+        };
+        for (i, a) in channels.iter().enumerate() {
+            for (j, b) in channels.iter().enumerate().skip(i + 1) {
+                let same = match (samples(a), samples(b)) {
+                    (Some((ra, a)), Some((rb, b))) if ra == rb => same_sound(a, b, ra as usize),
+                    _ => false,
+                };
+                alike[i][j] &= same;
+            }
+        }
+    }
+    // Each channel joins the first group whose first channel it is like.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    #[allow(clippy::needless_range_loop)]
+    for i in 0..channels.len() {
+        match groups.iter_mut().find(|g| alike[g[0]][i]) {
+            Some(group) => group.push(i),
+            None => groups.push(vec![i]),
+        }
+    }
+    Ok(groups.into_iter().map(|g| g.into_iter().map(|i| channels[i]).collect()).collect())
+}
+
+/// Two channels' stretches the same sound: over the samples both have (half
+/// a second at least), their difference 40 dB under the louder, or both silent.
+fn same_sound(a: &[f32], b: &[f32], rate: usize) -> bool {
+    let (mut ea, mut eb, mut ed, mut n) = (0f64, 0f64, 0f64, 0usize);
+    for (x, y) in a.iter().zip(b) {
+        if x.is_nan() || y.is_nan() {
+            continue;
+        }
+        let (x, y) = (f64::from(*x), f64::from(*y));
+        ea += x * x;
+        eb += y * y;
+        ed += (x - y) * (x - y);
+        n += 1;
+    }
+    if n < rate / 2 {
+        return false;
+    }
+    let loud = ea.max(eb) / n as f64;
+    if loud < 1e-10 {
+        return true;
+    }
+    ed / n as f64 <= loud * 1e-4
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,6 +775,48 @@ mod tests {
         assert_eq!(e.peaks[0], [0, 0]);
         assert_eq!(e.peaks[BINS / 4], [(-0.8 * 32767.0) as i16, (0.7 * 32767.0) as i16]);
     }
+    #[test]
+    fn channels_with_the_same_sound_are_found() -> anyhow::Result<()> {
+        use crate::sequence::AudioChannel;
+        let root = std::env::temp_dir().join(format!("navp-same-channels-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root)?;
+        let result = (|| -> anyhow::Result<()> {
+            // 3 channels, 30 s: a tone, a noise, and the noise again.
+            let (rate, channels, seconds) = (8000u32, 3u16, 30u32);
+            let frames = rate * seconds;
+            let size = frames * u32::from(channels) * 2;
+            let mut bytes = b"RIFF".to_vec();
+            bytes.extend((36 + size).to_le_bytes());
+            bytes.extend(b"WAVEfmt ");
+            bytes.extend(16u32.to_le_bytes());
+            bytes.extend(1u16.to_le_bytes());
+            bytes.extend(channels.to_le_bytes());
+            bytes.extend(rate.to_le_bytes());
+            bytes.extend((rate * u32::from(channels) * 2).to_le_bytes());
+            bytes.extend((channels * 2).to_le_bytes());
+            bytes.extend(16u16.to_le_bytes());
+            bytes.extend(b"data");
+            bytes.extend(size.to_le_bytes());
+            let mut seed = 12345u32;
+            for i in 0..frames {
+                let tone = ((i as f32 * 0.05).sin() * 9000.0) as i16;
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = ((seed >> 16) as i16) / 4;
+                for v in [tone, noise, noise] {
+                    bytes.extend(v.to_le_bytes());
+                }
+            }
+            let media = root.join("three.wav");
+            fs::write(&media, bytes)?;
+            let groups = identical_channels(&media, &EngineConfig::default())?;
+            let c = |channel| AudioChannel { stream: 0, channel };
+            assert_eq!(groups, vec![vec![c(0)], vec![c(1), c(2)]]);
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        result
+    }
+
     #[test]
     fn one_channel_of_a_stream_is_read_alone() -> anyhow::Result<()> {
         let root = std::env::temp_dir().join(format!("navp-wave-channel-{}", uuid::Uuid::new_v4()));

@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 pub(super) struct ChannelRow {
     pub channel: AudioChannel,
     /// "Ch 3": counted across the file's audio streams from 1, as editors
-    /// number embedded channels.
+    /// number embedded channels; "Ch 2/Ch 3/Ch 4" for channels carrying
+    /// the same sound, shown (and made envelopes of) once.
     pub label: String,
 }
 
@@ -34,13 +35,27 @@ pub(super) fn channels_of(path: &Path, cfg: &crate::engine::EngineConfig) -> Vec
     let info = crate::engine::probe::cached_info(path)
         .or_else(|| crate::engine::probe::sequence_media(path, cfg).map(|(_, info, _)| info));
     let Some(info) = info else { return Vec::new() };
-    let mut rows = Vec::new();
+    let mut all = Vec::new();
     for track in info.tracks_of(crate::engine::TrackKind::Audio) {
         let crate::engine::TrackId::Stream(stream) = track.id else { continue };
-        for channel in 0..track.channels.max(0) as usize {
-            let label = format!("Ch {}", rows.len() + 1);
-            rows.push(ChannelRow { channel: AudioChannel { stream, channel }, label });
+        all.extend((0..track.channels.max(0) as usize).map(|channel| AudioChannel { stream, channel }));
+    }
+    let number = |c: &AudioChannel| all.iter().position(|a| a == c).map_or(0, |i| i + 1);
+    // Channels with the same sound: one row.
+    let groups = crate::engine::waveform::identical_channels(path, cfg)
+        .inspect_err(|err| log::debug!("channels of {}: {err:#}", path.display()))
+        .unwrap_or_default();
+    let mut rows: Vec<ChannelRow> = Vec::new();
+    for c in &all {
+        let group = groups.iter().find(|g| g.contains(c));
+        if group.is_some_and(|g| g.first() != Some(c)) {
+            continue;
         }
+        let label = match group.filter(|g| g.len() > 1) {
+            Some(g) => g.iter().map(|c| format!("Ch {}", number(c))).collect::<Vec<_>>().join("/"),
+            None => format!("Ch {}", number(c)),
+        };
+        rows.push(ChannelRow { channel: *c, label });
     }
     rows
 }
@@ -186,7 +201,9 @@ impl PlayerView {
             .filter(|i| seq.opened.contains(&seq.cameras[*i].name) && !seq.channels_asked.contains(i))
             .filter_map(|i| {
                 let track = super::sequence_view::SequencePlayback::camera_track(&seq.cameras[i])?;
-                Some((i, seq.model.tracks[track].clips.first()?.path.clone()))
+                // The longest clip: enough sound to compare its channels.
+                let clips = &seq.model.tracks[track].clips;
+                Some((i, clips.iter().max_by(|a, b| a.duration.total_cmp(&b.duration))?.path.clone()))
             })
             .collect();
         for (camera, path) in wanted {
