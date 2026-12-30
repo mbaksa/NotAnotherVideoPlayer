@@ -380,6 +380,8 @@ impl PlayerView {
             change(groups);
             // Items no longer in the playlist, and names of groups now empty.
             groups.items.retain(|id, _| present.contains(id));
+            groups.locations.retain(|id, _| present.contains(id));
+            groups.clock.retain(|id| present.contains(id));
             let used: HashSet<String> = groups.items.values().cloned().collect();
             groups.names.retain(|key, _| !key.starts_with(USER) || used.contains(key));
         };
@@ -509,6 +511,12 @@ impl PlayerView {
                     cx,
                 );
             }
+            Some(SyncGroupEdit::Location(ids)) => {
+                if name.is_empty() {
+                    return self.osd("Type a name", cx);
+                }
+                self.set_location(&ids, Some(name), cx);
+            }
             Some(SyncGroupEdit::Rename(key)) => self.change_sync_groups(
                 move |groups| {
                     if name.is_empty() && !key.starts_with(USER) {
@@ -522,6 +530,108 @@ impl PlayerView {
             None => {}
         }
         self.close_dialog(window, cx);
+    }
+
+    /// The locations named in this playlist, sorted.
+    fn location_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.sync_groups().locations.into_values().collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Items `ids` recorded at `location` (none: at no location in particular).
+    pub(super) fn set_location(&mut self, ids: &[u64], location: Option<String>, cx: &mut Context<Self>) {
+        let pids: Vec<PlaylistItemId> =
+            self.playlist.items.iter().filter(|item| ids.contains(&item.id)).map(|item| item.persistent_id).collect();
+        self.change_sync_groups(
+            move |groups| {
+                for id in pids {
+                    match &location {
+                        Some(location) => drop(groups.locations.insert(id, location.clone())),
+                        None => drop(groups.locations.remove(&id)),
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The playlist item menu's "Recorded at": the location of the items
+    /// `ids`, and whether their camera keeps the time of day.
+    pub(super) fn location_item_menu(&self, ids: &[u64]) -> Option<MenuItem> {
+        let items: Vec<&PlaylistItem> = self
+            .playlist
+            .items
+            .iter()
+            .filter(|item| ids.contains(&item.id) && matches!(item.source, MediaSource::File(_)))
+            .collect();
+        if items.is_empty() {
+            return None;
+        }
+        let chosen = self.sync_groups();
+        let all_at =
+            |name: &str| items.iter().all(|item| chosen.locations.get(&item.persistent_id).is_some_and(|l| l == name));
+        let mut menu: Vec<MenuItem> = self
+            .location_names()
+            .into_iter()
+            .map(|name| {
+                let ids = ids.to_vec();
+                let on = all_at(&name);
+                MenuItem::action(name.clone(), move |this, _, cx| this.set_location(&ids, Some(name.clone()), cx))
+                    .checked(on)
+            })
+            .collect();
+        let new = ids.to_vec();
+        menu.push(MenuItem::action("New location…", move |this, w, cx| {
+            this.ask_sync_group_name(SyncGroupEdit::Location(new.clone()), w, cx)
+        }));
+        let none = ids.to_vec();
+        let any = items.iter().any(|item| chosen.locations.contains_key(&item.persistent_id));
+        menu.push(MenuItem::action("No location", move |this, _, cx| this.set_location(&none, None, cx)).enabled(any));
+        menu.push(MenuItem::Separator);
+        let clock = items.iter().all(|item| chosen.clock.contains(&item.persistent_id));
+        let pids: Vec<PlaylistItemId> = items.iter().map(|item| item.persistent_id).collect();
+        menu.push(
+            MenuItem::action("Time-of-day camera", move |this, _, cx| {
+                let pids = pids.clone();
+                this.change_sync_groups(
+                    move |groups| {
+                        for id in pids {
+                            if clock {
+                                groups.clock.remove(&id);
+                            } else {
+                                groups.clock.insert(id);
+                            }
+                        }
+                    },
+                    cx,
+                )
+            })
+            .checked(clock),
+        );
+        Some(MenuItem::submenu("Recorded at", menu))
+    }
+
+    /// Where the items `ids` were recorded and which are the time-of-day
+    /// camera's (`ExportOptions::locations`, `clock`).
+    pub(super) fn chosen_locations(
+        &self,
+        ids: &[u64],
+    ) -> (HashMap<std::path::PathBuf, String>, HashSet<std::path::PathBuf>) {
+        let chosen = self.sync_groups();
+        let mut locations = HashMap::new();
+        let mut clock = HashSet::new();
+        for item in self.playlist.items.iter().filter(|item| ids.contains(&item.id)) {
+            let MediaSource::File(path) = &item.source else { continue };
+            if let Some(location) = chosen.locations.get(&item.persistent_id) {
+                locations.insert(path.clone(), location.clone());
+            }
+            if chosen.clock.contains(&item.persistent_id) {
+                clock.insert(path.clone());
+            }
+        }
+        (locations, clock)
     }
 
     /// The tracks synchronizing the items `ids` puts them on where the user
@@ -593,6 +703,8 @@ const USER: &str = "user:";
 pub(super) enum SyncGroupEdit {
     /// A new group of these items.
     New(Vec<u64>),
+    /// A new location for these items.
+    Location(Vec<u64>),
     Rename(String),
 }
 

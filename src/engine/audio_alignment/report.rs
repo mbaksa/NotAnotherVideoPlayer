@@ -240,6 +240,7 @@ mod tests {
             file_name_time: false,
             island: None,
             clock_only: false,
+            location: None,
         }
     }
 

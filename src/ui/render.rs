@@ -4926,6 +4926,7 @@ impl PlayerView {
         }));
         v.extend(self.interpret_footage_item(&ids));
         v.extend(self.sync_group_item_menu(&ids, cx));
+        v.extend(self.location_item_menu(&ids));
         let can_representative = self.playlist.items.iter().any(|it| {
             ids.contains(&it.id)
                 && matches!(it.source, MediaSource::File(_))

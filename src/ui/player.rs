@@ -2961,6 +2961,7 @@ impl PlayerView {
         let cache = self.settings.thumbnail_cache_dir();
         let mut options = self.settings.sync_export_options();
         options.tracks = self.chosen_sync_tracks(&ids);
+        (options.locations, options.clock) = self.chosen_locations(&ids);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         options.stop = Some(stop.clone());
         self.sequence_export_running = true;

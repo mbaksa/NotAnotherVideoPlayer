@@ -264,6 +264,14 @@ pub(crate) struct SyncGroups {
     /// Group key → the name the user gave it.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub names: HashMap<String, String>,
+    /// Item → where it was recorded: synchronizing goes location by
+    /// location (a camera standing there is wherever one of its clips is).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub locations: HashMap<PlaylistItemId, String>,
+    /// Items of the time-of-day camera, whose clock lays out the day (its
+    /// other clips count too).
+    #[serde(default, skip_serializing_if = "std::collections::HashSet::is_empty")]
+    pub clock: std::collections::HashSet<PlaylistItemId>,
 }
 
 impl SyncGroups {

@@ -136,7 +136,7 @@ fn clip_json(
         "unmatched"
     };
     let mut metadata = json!({"navp": {"audio_match": clip.confidence, "stream_index": stream, "timing": timing,
-        "edited": clip.edited, "island": clip.island, "drift_ppm": clip.drift_ppm, "drift_error_seconds": clip.drift_error(),
+        "edited": clip.edited, "island": clip.island, "location": clip.location, "drift_ppm": clip.drift_ppm, "drift_error_seconds": clip.drift_error(),
         "color": options.colors.of(clip).map(|color| color.name())}});
     if clip.video.is_some() && clip.audio.is_some() {
         metadata["Resolve_OTIO"] = json!({"Link Group ID": group});
@@ -198,6 +198,7 @@ mod tests {
             file_name_time: false,
             island: None,
             clock_only: false,
+            location: None,
         };
         let mut next = clip.clone();
         next.start = 881 * SYNC_RATE as i64 + 7_000;
@@ -225,6 +226,7 @@ mod tests {
             file_name_time: false,
             island: None,
             clock_only: false,
+            location: None,
         };
         let mut next = clip.clone();
         next.start = 98 * (SYNC_RATE as i64 / 25);
@@ -268,6 +270,7 @@ mod tests {
                         file_name_time: false,
                         island: None,
                         clock_only: false,
+                        location: None,
                     }],
                 },
                 SequenceTrack {
@@ -287,6 +290,7 @@ mod tests {
                         file_name_time: false,
                         island: None,
                         clock_only: false,
+                        location: None,
                     }],
                 },
             ],

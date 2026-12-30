@@ -3973,8 +3973,12 @@ impl PlayerView {
                 self.modal("Rename file", 420., body, Some(footer), cx)
             }
             Dialog::SyncGroupName => {
-                let new = matches!(self.sync_group_edit, Some(super::playlist_groups::SyncGroupEdit::New(_)));
-                let note = if new {
+                use super::playlist_groups::SyncGroupEdit;
+                let location = matches!(self.sync_group_edit, Some(SyncGroupEdit::Location(_)));
+                let new = location || matches!(self.sync_group_edit, Some(SyncGroupEdit::New(_)));
+                let note = if location {
+                    "Where the selected recordings were made. Each location is synchronized by its own sound, and the time-of-day camera's clock places them in the day."
+                } else if new {
                     "The selected recordings go on a track of their own when they are synchronized."
                 } else {
                     "The track's name when these recordings are synchronized. Leave it empty for the camera's own name."
@@ -3996,7 +4000,14 @@ impl PlayerView {
                         cx,
                     )
                     .into_any_element();
-                self.modal(if new { "New sync group" } else { "Rename sync group" }, 420., body, Some(footer), cx)
+                let title = if location {
+                    "New location"
+                } else if new {
+                    "New sync group"
+                } else {
+                    "Rename sync group"
+                };
+                self.modal(title, 420., body, Some(footer), cx)
             }
             Dialog::NewName => {
                 let title = self.pending_new.as_ref().map_or("Name", |t| t.title());
