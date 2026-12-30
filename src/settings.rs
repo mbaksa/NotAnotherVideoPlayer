@@ -1323,7 +1323,7 @@ impl Default for Settings {
             preferences_height: 520.,
             sequence_lane_thumbnails: LaneThumbnails::Along,
             sequence_lane_waveform: false,
-            half_waveform: false,
+            half_waveform: true,
             sequence_grid_recording_only_in: Default::default(),
             sequence_content_only: true,
             surveillance_content_only: false,
