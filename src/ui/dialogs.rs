@@ -6682,6 +6682,14 @@ impl PlayerView {
                         },
                         cx,
                     ))
+                    .child(self.toggle_row(
+                        "half-waveform",
+                        "Half waveforms",
+                        Some("Waveforms show only the sound's upper half, from the bottom up at the full height, as Resolve can: quieter passages read better. In the seek bar, a sequence's timeline and its hover card"),
+                        s.half_waveform,
+                        |t, _| t.settings.half_waveform = !t.settings.half_waveform,
+                        cx,
+                    ))
                     .child(self.row(
                         "Picture under the pointer",
                         Some("Over the timeline, as the pointer moves along it. Kinetic scrolling: dragging the timeline, and as it glides on after"),

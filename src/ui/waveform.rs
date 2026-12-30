@@ -111,6 +111,8 @@ struct DisplayImage {
     size: Option<(f32, f32)>,
     /// The picture of another number of columns, fading out, and since when.
     fading: Option<(Arc<RenderImage>, std::time::Instant)>,
+    /// Only the upper half, from the bottom (`Settings::half_waveform`).
+    half: bool,
 }
 
 /// The pictures of two numbers of columns fading into each other.
@@ -148,7 +150,7 @@ fn wave_columns(device_width: f32) -> usize {
     (device_width.ceil().max(1.0) as usize).next_power_of_two().clamp(1, 4096)
 }
 
-fn rasterize_peaks(peaks: &Peaks, columns: usize, height: usize) -> image::RgbaImage {
+fn rasterize_peaks(peaks: &Peaks, columns: usize, height: usize, half: bool) -> image::RgbaImage {
     let mut image = image::RgbaImage::new(columns as u32, height as u32);
     if height == 0 {
         return image;
@@ -157,8 +159,14 @@ fn rasterize_peaks(peaks: &Peaks, columns: usize, height: usize) -> image::RgbaI
     for (x, peak) in reduce_peaks(peaks, columns).iter().enumerate() {
         let lo = peak[0] as f32 / 32768.0;
         let hi = peak[1] as f32 / 32768.0;
-        let y = (h * (1.0 - hi) * 0.5).clamp(0.0, h - 1.0);
-        let bottom = (h * (1.0 - lo) * 0.5).clamp(y, h);
+        let (y, bottom) = if half {
+            // The louder side, from the bottom up.
+            let loud = hi.abs().max(lo.abs()).min(1.0);
+            ((h * (1.0 - loud)).clamp(0.0, h - 1.0), h)
+        } else {
+            let y = (h * (1.0 - hi) * 0.5).clamp(0.0, h - 1.0);
+            (y, (h * (1.0 - lo) * 0.5).clamp(y, h))
+        };
         // GPUI RenderImage expects BGRA; transparent pixels preserve the background.
         for row in y.floor() as usize..(y + (bottom - y).max(1.0)).ceil().min(h) as usize {
             image.put_pixel(x as u32, row as u32, image::Rgba([0xce, 0xb8, 0x88, 255]));
@@ -765,6 +773,13 @@ impl Waveform {
     ) -> bool {
         let directory = settings.thumbnail_cache_dir();
         self.sync_directory(directory);
+        {
+            let mut display = self.display_image.borrow_mut();
+            if display.half != settings.half_waveform {
+                display.half = settings.half_waveform;
+                display.invalidate();
+            }
+        }
         // Request::media and Request::wanted still gate playback/display work.
         // Explicit and import jobs remain eligible even with the display off.
         let media = player.with_state(|st| Request::media(st, settings));
@@ -886,34 +901,35 @@ impl Waveform {
     }
     pub(super) fn element(&self, height: f32, top: f32, resizing: bool) -> AnyElement {
         let display_image = self.display_image.clone();
-        let (current, fading) = {
-            let mut display = display_image.borrow_mut();
-            if let (Some(peaks), Some((w, h))) = (self.peaks.as_ref().filter(|p| !p.is_empty()), display.size)
-                && w > 0.0
-                && h > 0.0
+        let (current, fading) =
             {
-                let columns = wave_columns(w);
-                let rows = (h.ceil() as usize).clamp(1, 1024);
-                if display.image.as_ref().is_none_or(|(c, r, _)| !resizing && (*c != columns || *r != rows)) {
-                    let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(rasterize_peaks(
-                        peaks, columns, rows
-                    ))]));
-                    match display.image.take() {
-                        // Other columns: the old picture fades out.
-                        Some((c, _, old)) if c != columns => {
-                            if let Some((older, _)) = display.fading.replace((old, std::time::Instant::now())) {
-                                display.retired.push(older.id);
+                let mut display = display_image.borrow_mut();
+                if let (Some(peaks), Some((w, h))) = (self.peaks.as_ref().filter(|p| !p.is_empty()), display.size)
+                    && w > 0.0
+                    && h > 0.0
+                {
+                    let columns = wave_columns(w);
+                    let rows = (h.ceil() as usize).clamp(1, 1024);
+                    if display.image.as_ref().is_none_or(|(c, r, _)| !resizing && (*c != columns || *r != rows)) {
+                        let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+                            rasterize_peaks(peaks, columns, rows, display.half)
+                        )]));
+                        match display.image.take() {
+                            // Other columns: the old picture fades out.
+                            Some((c, _, old)) if c != columns => {
+                                if let Some((older, _)) = display.fading.replace((old, std::time::Instant::now())) {
+                                    display.retired.push(older.id);
+                                }
                             }
+                            Some((_, _, old)) => display.retired.push(old.id),
+                            None => {}
                         }
-                        Some((_, _, old)) => display.retired.push(old.id),
-                        None => {}
+                        display.image = Some((columns, rows, image));
                     }
-                    display.image = Some((columns, rows, image));
                 }
-            }
-            let fading = display.fading_opacity().zip(display.fading.as_ref().map(|(image, _)| image.clone()));
-            (display.image.as_ref().map(|(_, _, image)| image.clone()), fading)
-        };
+                let fading = display.fading_opacity().zip(display.fading.as_ref().map(|(image, _)| image.clone()));
+                (display.image.as_ref().map(|(_, _, image)| image.clone()), fading)
+            };
         let measure = display_image.clone();
         let picture = |image: Option<Arc<RenderImage>>| {
             canvas(
@@ -1053,7 +1069,11 @@ mod tests {
 
     #[test]
     fn waveform_raster_preserves_transparency_and_extrema() {
-        let image = rasterize_peaks(&vec![[i16::MIN, i16::MAX], [0, 0]], 2, 8);
+        let half = rasterize_peaks(&vec![[-16384, 0], [0, 0]], 2, 8, true);
+        assert_eq!(half.get_pixel(0, 3).0, [0, 0, 0, 0]);
+        assert_eq!(half.get_pixel(0, 4).0, [0xce, 0xb8, 0x88, 255]);
+        assert_eq!(half.get_pixel(0, 7).0, [0xce, 0xb8, 0x88, 255]);
+        let image = rasterize_peaks(&vec![[i16::MIN, i16::MAX], [0, 0]], 2, 8, false);
         assert_eq!(image.dimensions(), (2, 8));
         for y in 0..8 {
             assert_eq!(image.get_pixel(0, y).0, [0xce, 0xb8, 0x88, 255]);

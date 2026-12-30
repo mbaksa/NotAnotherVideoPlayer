@@ -1025,6 +1025,8 @@ fn vbar_thumb(top: f32, shown: f32, total: f32, scroll: f32) -> (f32, f32) {
 /// (from where, row too, and how far, eased), and while a synchronization
 /// analyses the recordings' sound, how far each is.
 struct LaneLook {
+    /// Waveforms of the upper half only (`Settings::half_waveform`).
+    half_wave: bool,
     /// The bottom strip of video lanes their sound's envelope takes, below
     /// the pictures (`sequence_wave_strip`), or none.
     wave_strip: f32,
@@ -4543,10 +4545,11 @@ impl PlayerView {
                             }))
                             .children(hover_wave.clone().map(|((peaks, duration), now)| {
                                 let (bar, line) = (t.accent, t.text);
+                                let half = self.settings.half_waveform;
                                 canvas(
                                     |_, _, _| (),
                                     move |bounds, _, window, _| {
-                                        paint_wave_around(window, bounds, (&peaks, duration), now, (bar, line));
+                                        paint_wave_around(window, bounds, (&peaks, duration), now, (bar, line), half);
                                     },
                                 )
                                 .w(px(w))
@@ -4613,6 +4616,7 @@ impl PlayerView {
         let in_out = self.in_out;
         let program = seq.source.is_some().then(|| seq.program.preview(position));
         let look = LaneLook {
+            half_wave: self.settings.half_waveform,
             wave_strip: self.sequence_wave_strip(lane),
             breaks: seq.location_breaks(),
             hidden: self.settings.hidden_event_kinds.clone(),
@@ -5602,7 +5606,16 @@ fn paint_lanes(
                 row_rect(x, y + 3., w, lane - 6., grey.opacity(0.3));
                 match look.waves.get(&clip.path) {
                     Some(wave) => {
-                        paint_wave(&mut row_rect, clip, wave, (x, w), (y + 3., lane - 6.), (width, scale), dim(grey))
+                        let half = look.half_wave;
+                        paint_wave(
+                            &mut row_rect,
+                            clip,
+                            wave,
+                            (x, w),
+                            (y + 3., lane - 6.),
+                            (width, scale),
+                            (dim(grey), half),
+                        )
                     }
                     None => row_rect(x, y + 3., w * done, lane - 6., dim(grey)),
                 }
@@ -5619,7 +5632,8 @@ fn paint_lanes(
                 // Below pictures all along the clip, in a strip of its own.
                 let strip = if video { look.wave_strip } else { 0. };
                 let (wy, wh) = if strip > 0. { (y + lane - 3. - strip, strip) } else { (y + 3., lane - 6.) };
-                paint_wave(&mut row_rect, clip, wave, (x, w), (wy, wh), (width, scale), ink.opacity(0.4));
+                let half = look.half_wave;
+                paint_wave(&mut row_rect, clip, wave, (x, w), (wy, wh), (width, scale), (ink.opacity(0.4), half));
             }
             // Its clock drifts enough to move its ends half a frame or more:
             // an orange notch at each end.
@@ -6131,6 +6145,7 @@ fn paint_wave_around(
     (peaks, duration): (&crate::engine::waveform::Peaks, f64),
     now: f64,
     (bar, line): (Hsla, Hsla),
+    half: bool,
 ) {
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let bins = peaks.len();
@@ -6153,10 +6168,10 @@ fn paint_wave_around(
             .unwrap_or(0) as f32
             / 32768.;
         let tall = ((h - 4.) * peak.min(1.)).max(1.);
-        window.paint_quad(fill(
-            Bounds::new(bounds.origin + point(px(col as f32), px((h - tall) / 2.)), size(px(1.), px(tall))),
-            bar,
-        ));
+        // Half: from the bottom up (2 px margin), else around the middle.
+        let top = if half { h - 2. - tall } else { (h - tall) / 2. };
+        window
+            .paint_quad(fill(Bounds::new(bounds.origin + point(px(col as f32), px(top)), size(px(1.), px(tall))), bar));
     }
     window.paint_quad(fill(
         Bounds::new(bounds.origin + point(px(w / 2. - 0.5), px(0.)), size(px(1.), px(h))),
@@ -6171,7 +6186,7 @@ fn paint_wave(
     (x, w): (f32, f32),
     (y, h): (f32, f32),
     (width, scale): (f32, f32),
-    color: Hsla,
+    (color, half): (Hsla, bool),
 ) {
     let bins = peaks.len();
     if bins == 0 || *duration <= 0. || w < 1. {
@@ -6197,7 +6212,8 @@ fn paint_wave(
             / 32768.;
         let bar = (h - 4.) * peak.min(1.);
         if bar >= 0.5 {
-            rect(col, y + (h - bar) / 2., step, bar, color);
+            let top = if half { y + h - 2. - bar } else { y + (h - bar) / 2. };
+            rect(col, top, step, bar, color);
         }
     }
 }

@@ -1030,6 +1030,9 @@ pub struct Settings {
     /// Each clip's sound envelope in a sequence timeline's lanes, with or
     /// without pictures (beneath them; below them when all along).
     pub sequence_lane_waveform: bool,
+    /// Waveforms show only the sound's upper half, from the bottom up, at
+    /// the full height (as Resolve can): quieter passages read better.
+    pub half_waveform: bool,
     /// "Only cameras recording" as last chosen for each sequence (by key).
     pub sequence_grid_recording_only_in: HashMap<String, bool>,
     /// The timeline only from the first recording to the last (not whole
@@ -1320,6 +1323,7 @@ impl Default for Settings {
             preferences_height: 520.,
             sequence_lane_thumbnails: LaneThumbnails::Along,
             sequence_lane_waveform: false,
+            half_waveform: false,
             sequence_grid_recording_only_in: Default::default(),
             sequence_content_only: true,
             surveillance_content_only: false,
