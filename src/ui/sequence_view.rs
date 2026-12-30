@@ -548,6 +548,9 @@ pub(super) struct SequencePlayback {
     /// Its grids as the user arranged them, by location shown ("" for
     /// every location) (`Settings::sequence_grids`).
     pub arrangements: std::collections::HashMap<String, crate::settings::GridArrangement>,
+    /// Surveillance: the sequence is only this many seconds up to its last
+    /// recording's end (`Settings::surveillance_windows`); none: all of it.
+    pub window: Option<f64>,
     recording: Vec<usize>,
     tiles: Vec<Tile>,
     /// The grid's cameras while it is off: paused, with their pictures, so
@@ -639,6 +642,7 @@ impl SequencePlayback {
             focus: false,
             recording_only: false,
             arrangements: Default::default(),
+            window: None,
             recording: Vec::new(),
             tiles: Vec::new(),
             parked: Vec::new(),
@@ -862,6 +866,10 @@ impl SequencePlayback {
     /// a recording at 9:45 sits at 9:45 with the empty morning before it.
     fn bounds(&self) -> (f64, f64) {
         let end = self.model.duration().max(1.0);
+        if let Some(from) = self.window_start() {
+            let margin = ((end - from) * 0.02).max(1.0);
+            return (from, end + margin);
+        }
         if self.content_only {
             let start = self.start();
             let margin = ((end - start) * 0.02).max(1.0);
@@ -880,7 +888,14 @@ impl SequencePlayback {
     /// Where the first recording starts.
     fn start(&self) -> f64 {
         let start = self.model.tracks.iter().flat_map(|t| t.clips.first()).map(|c| c.start).fold(f64::MAX, f64::min);
-        if start == f64::MAX { 0.0 } else { start }
+        let start = if start == f64::MAX { 0.0 } else { start };
+        self.window_start().map_or(start, |from| start.max(from))
+    }
+
+    /// Where the sequence starts when it is only the last stretch of time
+    /// (`window`) up to the last recording's end.
+    fn window_start(&self) -> Option<f64> {
+        self.window.map(|span| self.model.duration() - span)
     }
 
     fn fit_all(&self) -> (f64, f64) {
@@ -1238,6 +1253,9 @@ impl PlayerView {
             .copied()
             .unwrap_or(self.settings.sequence_grid_recording_only);
         playback.arrangements = self.settings.sequence_grids.get(&playback.key).cloned().unwrap_or_default();
+        if playback.surveillance() {
+            playback.window = self.settings.surveillance_windows.get(&playback.key).copied();
+        }
         playback.content_only = if playback.surveillance() {
             self.settings.surveillance_content_only
         } else {
@@ -4004,7 +4022,7 @@ impl PlayerView {
                 cx,
                 |this, cx| this.sequence_toggle_content_only(cx),
             ))
-            .when(model.wall_clock.is_some() && !seq.content_only, |d| {
+            .when(model.wall_clock.is_some() && !seq.content_only && !seq.surveillance(), |d| {
                 d.child(self.sequence_chip("seq-day", "Day", false, "Show the whole day", cx, |this, cx| {
                     let p = this.sequence_position().unwrap_or(0.0);
                     if let Some(seq) = this.sequence.as_mut() {
@@ -4084,20 +4102,50 @@ impl PlayerView {
                     this.sequence_set_audio(AudioSource::Camera(source), cx)
                 },
             ))
-            .child(self.sequence_chip(
-                "seq-all",
-                "All",
-                false,
-                "Show every recording · the wheel zooms, Shift+wheel scrolls",
-                cx,
-                |this, cx| {
-                    if let Some(seq) = this.sequence.as_mut() {
-                        seq.view = seq.fit_all();
-                        seq.panned = Some(Instant::now());
-                    }
-                    cx.notify();
-                },
-            ))
+            .when(!seq.surveillance(), |d| {
+                d.child(self.sequence_chip(
+                    "seq-all",
+                    "All",
+                    false,
+                    "Show every recording · the wheel zooms, Shift+wheel scrolls",
+                    cx,
+                    |this, cx| {
+                        if let Some(seq) = this.sequence.as_mut() {
+                            seq.view = seq.fit_all();
+                            seq.panned = Some(Instant::now());
+                        }
+                        cx.notify();
+                    },
+                ))
+            })
+            // Surveillance: how much of the time up to the last recording
+            // the timeline shows, from a menu.
+            .when(seq.surveillance(), |d| {
+                d.child(
+                    div()
+                        .id("seq-window")
+                        .flex_none()
+                        .size(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .child(super::widgets::icon(Icon::TimeWindow, px(14.), t.text_dim))
+                        .tooltip(tooltip(
+                            "How long the sequence is: the last hours or days up to the last recording, or every recording (kept for this sequence) · the wheel zooms, Shift+wheel scrolls".to_owned(),
+                            t,
+                        ))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.open_time_window_menu(ev.position, cx);
+                            }),
+                        ),
+                )
+            })
             // Whether the card over the timeline shows the picture under the pointer.
             .child({
                 let t = self.theme;
@@ -5275,6 +5323,52 @@ impl PlayerView {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
             .into_any_element()
+    }
+
+    /// How long a surveillance sequence is: the last stretch of time up to
+    /// its last recording, or all of it.
+    fn open_time_window_menu(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        use super::menu::MenuItem as M;
+        let now = self.sequence.as_ref().and_then(|s| s.window);
+        let hour = 3600.0;
+        let mut items: Vec<M> = [
+            ("Last hour", hour),
+            ("Last 6 hours", 6. * hour),
+            ("Last 12 hours", 12. * hour),
+            ("Last day", 24. * hour),
+            ("Last 2 days", 48. * hour),
+            ("Last week", 7. * 24. * hour),
+        ]
+        .into_iter()
+        .map(|(label, span)| {
+            M::action(label, move |this, _, cx| this.sequence_set_window(Some(span), cx)).checked(now == Some(span))
+        })
+        .collect();
+        items.push(M::Separator);
+        items.push(
+            M::action("Every recording", |this, _, cx| this.sequence_set_window(None, cx)).checked(now.is_none()),
+        );
+        self.open_menu_above(items, at, cx);
+    }
+
+    /// The sequence only the last `span` seconds up to its last recording
+    /// (none: all of it), kept for it; the playhead stays in it.
+    fn sequence_set_window(&mut self, span: Option<f64>, cx: &mut Context<Self>) {
+        let position = self.sequence_position();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.window = span;
+        match span {
+            Some(span) => drop(self.settings.surveillance_windows.insert(seq.key.clone(), span)),
+            None => drop(self.settings.surveillance_windows.remove(&seq.key)),
+        }
+        self.settings.save();
+        seq.view = seq.fit_all();
+        seq.panned = Some(Instant::now());
+        let start = seq.start();
+        if position.is_some_and(|t| t < start) {
+            self.sequence_seek(start, cx);
+        }
+        cx.notify();
     }
 
     /// Which stream of surveillance cameras plays.

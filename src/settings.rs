@@ -1048,6 +1048,9 @@ pub struct Settings {
     /// Camera grids the user arranged: by sequence (key), then by location
     /// shown ("" for every location).
     pub sequence_grids: HashMap<String, HashMap<String, GridArrangement>>,
+    /// Surveillance sequences (by key) that are only the last this many
+    /// seconds up to their last recording.
+    pub surveillance_windows: HashMap<String, f64>,
     /// The timeline only from the first recording to the last (not whole
     /// days): for sequences synchronized by sound, and for surveillance
     /// cameras' sequences.
@@ -1339,6 +1342,7 @@ impl Default for Settings {
             half_waveform: true,
             sequence_grid_recording_only_in: Default::default(),
             sequence_grids: Default::default(),
+            surveillance_windows: Default::default(),
             sequence_content_only: true,
             surveillance_content_only: false,
             full_resolution_single: true,

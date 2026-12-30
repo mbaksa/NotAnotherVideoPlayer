@@ -98,6 +98,7 @@ pub enum Icon {
     /// Choosing the clip whose camera's clock places the others (NAVP's
     /// own: a clock in a target's ticks).
     ClockTarget,
+    TimeWindow,
     /// The grid of only the cameras recording (NAVP's own: a grid with one
     /// cell empty, dashed).
     GridRecording,
@@ -185,6 +186,7 @@ impl Icon {
             SkipGaps => "navp-skip-gaps",
             SyncTarget => "navp-sync-target",
             ClockTarget => "navp-clock-target",
+            TimeWindow => "navp-time-window",
             GridRecording => "navp-grid-recording",
             ContentOnly => "navp-content-only",
             Barcode => "navp-barcode",
@@ -325,6 +327,7 @@ const ALL: &[Icon] = &[
     Icon::SkipGaps,
     Icon::SyncTarget,
     Icon::ClockTarget,
+    Icon::TimeWindow,
     Icon::GridRecording,
     Icon::ContentOnly,
     Icon::Barcode,
@@ -557,6 +560,10 @@ impl AssetSource for Assets {
             if name == "navp-autohide-controls" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="17" rx="1.5"/><path d="M5.5 16.5h13" stroke-dasharray="1.6 2.2"/><path d="M9.5 9l2.5 2.5L14.5 9"/></svg>"#)));
             }
+            // A stretch of time: a clock between two brackets.
+            if name == "navp-time-window" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4H2.5v16H5M19 4h2.5v16H19"/><circle cx="12" cy="12" r="5.5"/><path d="M12 9v3l2 1.5"/></svg>"#)));
+            }
             // The timeline held between its first and last recording.
             if name == "navp-content-only" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4v16M20.5 4v16"/><rect x="6.5" y="7" width="7" height="3.5" rx="0.8" fill="currentColor" stroke="none"/><rect x="10" y="13.5" width="7.5" height="3.5" rx="0.8" fill="currentColor" stroke="none"/></svg>"#)));
@@ -622,6 +629,7 @@ impl AssetSource for Assets {
             "navp-grid-recording",
             "navp-autohide-controls",
             "navp-content-only",
+            "navp-time-window",
         ] {
             let asset = format!("icons/{name}.svg");
             if asset.starts_with(path) && !BUNDLED_ICONS.iter().any(|(n, _)| *n == name) {
