@@ -61,7 +61,11 @@ pub(super) fn channels_of(path: &Path, cfg: &crate::engine::EngineConfig) -> Vec
 }
 
 type Wave = (Arc<Peaks>, f64);
-type WaveRead = ((PathBuf, AudioChannel), Option<Wave>);
+/// A file's envelope: of one channel or of the sound it plays (none), and
+/// fine (from the 8 kHz copy the synchronization keeps, for a timeline
+/// zoomed in: the cache's 4096 points a file are far apart there) or not.
+pub(super) type WaveKey = (PathBuf, Option<AudioChannel>, bool);
+type WaveRead = (WaveKey, Option<Wave>);
 
 /// Cameras' channels as they are read (camera index, its channels).
 pub(super) type ChannelsInbox = Arc<parking_lot::Mutex<Vec<(usize, Vec<ChannelRow>)>>>;
@@ -77,9 +81,9 @@ enum WaveFile {
 /// thread of their own (each reads its file through), the latest asked first.
 #[derive(Default)]
 pub(super) struct ChannelWaves {
-    files: HashMap<(PathBuf, AudioChannel), WaveFile>,
+    files: HashMap<WaveKey, WaveFile>,
     inbox: Arc<parking_lot::Mutex<Vec<WaveRead>>>,
-    queue: Arc<parking_lot::Mutex<Vec<(PathBuf, AudioChannel)>>>,
+    queue: Arc<parking_lot::Mutex<Vec<WaveKey>>>,
     working: Arc<AtomicBool>,
     /// The files playing now: theirs are made first.
     playing: Arc<parking_lot::Mutex<Vec<PathBuf>>>,
@@ -115,15 +119,19 @@ impl ChannelWaves {
 
     pub fn get(
         &mut self,
-        path: &Path,
-        channel: AudioChannel,
+        (path, channel, fine): (&Path, Option<AudioChannel>, bool),
         (cfg, directory): (&crate::engine::EngineConfig, &Path),
         wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Option<Wave> {
         for (key, read) in self.inbox.lock().drain(..) {
             self.files.insert(key, read.map_or(WaveFile::Failed(Instant::now()), WaveFile::Ready));
         }
-        let key = (path.to_path_buf(), channel);
+        // Fine envelopes are large (1.4 MB an hour): those not drawn for a
+        // while go.
+        if self.files.len() > 200 {
+            self.files.retain(|(_, _, fine), file| !*fine || !matches!(file, WaveFile::Ready(_)));
+        }
+        let key = (path.to_path_buf(), channel, fine);
         match self.files.get(&key) {
             Some(WaveFile::Ready(wave)) => return Some(wave.clone()),
             _ if self.stopped => return None,
@@ -144,12 +152,12 @@ impl ChannelWaves {
                     let next = {
                         let mut queue = queue.lock();
                         let playing = playing.lock();
-                        match queue.iter().rposition(|(path, _)| playing.contains(path)) {
+                        match queue.iter().rposition(|(path, _, _)| playing.contains(path)) {
                             Some(at) => Some(queue.remove(at)),
                             None => queue.pop(),
                         }
                     };
-                    let Some((path, channel)) = next else {
+                    let Some((path, channel, fine)) = next else {
                         working.store(false, Ordering::Release);
                         // Asked for meanwhile: go on.
                         if queue.lock().is_empty() || working.swap(true, Ordering::AcqRel) {
@@ -157,8 +165,12 @@ impl ChannelWaves {
                         }
                         continue;
                     };
-                    let read = wave_of(&path, channel, &cfg, &directory);
-                    inbox.lock().push(((path, channel), read));
+                    let read = match (channel, fine) {
+                        (_, true) => fine_wave_of(&path, channel, &cfg, &directory),
+                        (Some(channel), false) => wave_of(&path, channel, &cfg, &directory),
+                        (None, false) => None,
+                    };
+                    inbox.lock().push(((path, channel, fine), read));
                     made.fetch_add(1, Ordering::Relaxed);
                     if let Some(wake) = &wake {
                         wake();
@@ -185,6 +197,58 @@ fn wave_of(path: &Path, channel: AudioChannel, cfg: &crate::engine::EngineConfig
             .ok()
     })?;
     Some((Arc::new(peaks), duration))
+}
+
+/// Envelope points a second in a fine envelope.
+const FINE_PER_SECOND: usize = 100;
+
+/// A fine envelope of `path`'s sound (one channel, or the sound it plays),
+/// from the 8 kHz copy the synchronization keeps, made first if missing.
+fn fine_wave_of(
+    path: &Path,
+    channel: Option<AudioChannel>,
+    cfg: &crate::engine::EngineConfig,
+    directory: &Path,
+) -> Option<Wave> {
+    use crate::engine::waveform::{self, SYNC_RATE};
+    use std::io::Read;
+    let (stream, ch) = match channel {
+        Some(c) => (c.stream, Some(c.channel)),
+        None => (
+            crate::engine::probe::probe(&crate::engine::MediaSource::File(path.to_path_buf()), cfg)?.audio_stream?,
+            None,
+        ),
+    };
+    let open = || waveform::open_sync_cached_channel(path, stream, ch, directory);
+    let (mut file, count) = open().ok().or_else(|| {
+        let (stop, progress) = (AtomicBool::new(false), waveform::Progress::default());
+        waveform::load_or_generate_channel(path, cfg, (stream, ch), directory, false, true, &stop, &progress, &|| true)
+            .map_err(|err| log::debug!("fine waveform of {}: {err:#}", path.display()))
+            .ok()?;
+        open().ok()
+    })?;
+    let mut bytes = Vec::with_capacity(count as usize * 2);
+    file.read_to_end(&mut bytes).ok()?;
+    let per = SYNC_RATE / FINE_PER_SECOND;
+    let peaks: Peaks = bytes
+        .chunks(per * 2)
+        .map(|chunk| {
+            let mut range = [0i16, 0i16];
+            for b in chunk.as_chunks::<2>().0 {
+                let v = i16::from_le_bytes([b[0], b[1]]);
+                range = [range[0].min(v), range[1].max(v)];
+            }
+            range
+        })
+        .collect();
+    let duration = peaks.len() as f64 / FINE_PER_SECOND as f64;
+    (!peaks.is_empty()).then(|| (Arc::new(peaks), duration))
+}
+
+/// Whether a lane `seconds_per_pixel` wide a pixel wants the fine envelope
+/// of a file `duration` long: its cached points over 2 pixels apart.
+pub(super) fn wants_fine(duration: f64, seconds_per_pixel: f64) -> bool {
+    duration / crate::engine::waveform::BINS as f64 > 2.0 * seconds_per_pixel
 }
 
 impl PlayerView {
@@ -272,7 +336,7 @@ impl PlayerView {
                     path: seq.source.clone().unwrap_or_else(|| PathBuf::from(&seq.key)),
                     stream: None,
                     cache_directory: directory,
-                    description: format!("Channel waveforms · {waiting} left"),
+                    description: format!("Waveforms · {waiting} left"),
                 });
                 self.background_tasks.transition(id, TaskState::Running, None);
                 seq.channel_waves.task = Some((id, made));
@@ -283,7 +347,7 @@ impl PlayerView {
             }
             Some((id, began)) => {
                 let done = made - began;
-                self.background_tasks.set_description(id, format!("Channel waveforms · {waiting} left"));
+                self.background_tasks.set_description(id, format!("Waveforms · {waiting} left"));
                 self.background_tasks.progress(id, (done * 100 / (done + waiting)).min(99) as u8);
             }
             None => {}
@@ -314,7 +378,11 @@ impl PlayerView {
     }
 
     /// The envelopes of the channel rows' clips in `a`..`b`.
-    pub(super) fn sequence_channel_waves(&mut self, (a, b): (f64, f64)) -> HashMap<(PathBuf, AudioChannel), Wave> {
+    pub(super) fn sequence_channel_waves(
+        &mut self,
+        (a, b): (f64, f64),
+        seconds_per_pixel: f64,
+    ) -> HashMap<(PathBuf, AudioChannel), Wave> {
         let mut waves = HashMap::new();
         let (cfg, directory) = (self.engine_config(), self.settings.thumbnail_cache_dir());
         let wake = self.player.ui_waker();
@@ -351,7 +419,13 @@ impl PlayerView {
             })
             .collect();
         for (path, channel) in wanted {
-            if let Some(wave) = seq.channel_waves.get(&path, channel, (&cfg, &directory), Some(wake.clone())) {
+            let coarse = seq.channel_waves.get((&path, Some(channel), false), (&cfg, &directory), Some(wake.clone()));
+            // Zoomed in: the fine one, once made.
+            let fine =
+                coarse.as_ref().filter(|(_, duration)| wants_fine(*duration, seconds_per_pixel)).and_then(|_| {
+                    seq.channel_waves.get((&path, Some(channel), true), (&cfg, &directory), Some(wake.clone()))
+                });
+            if let Some(wave) = fine.or(coarse) {
                 waves.insert((path, channel), wave);
             }
         }
@@ -450,5 +524,54 @@ impl PlayerView {
                 }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fine_envelope_has_a_hundred_points_a_second() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("navp-fine-wave-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let result = (|| -> anyhow::Result<()> {
+            // 8 kHz mono, 3 s: silent, then loud from 1.5 s on.
+            let (rate, frames) = (8000u32, 24_000u32);
+            let mut bytes = b"RIFF".to_vec();
+            bytes.extend((36 + frames * 2).to_le_bytes());
+            bytes.extend(b"WAVEfmt ");
+            bytes.extend(16u32.to_le_bytes());
+            bytes.extend(1u16.to_le_bytes());
+            bytes.extend(1u16.to_le_bytes());
+            bytes.extend(rate.to_le_bytes());
+            bytes.extend((rate * 2).to_le_bytes());
+            bytes.extend(2u16.to_le_bytes());
+            bytes.extend(16u16.to_le_bytes());
+            bytes.extend(b"data");
+            bytes.extend((frames * 2).to_le_bytes());
+            for i in 0..frames {
+                let v: i16 = if i < 12_000 {
+                    0
+                } else if i % 2 == 0 {
+                    20_000
+                } else {
+                    -20_000
+                };
+                bytes.extend(v.to_le_bytes());
+            }
+            let media = root.join("mono.wav");
+            std::fs::write(&media, bytes)?;
+            let channel = Some(AudioChannel { stream: 0, channel: 0 });
+            let (peaks, duration) = fine_wave_of(&media, channel, &crate::engine::EngineConfig::default(), &root)
+                .ok_or_else(|| anyhow::anyhow!("no fine envelope"))?;
+            assert_eq!(peaks.len(), 300);
+            assert!((duration - 3.0).abs() < 0.01);
+            assert!(peaks[..140].iter().all(|[lo, hi]| *lo == 0 && *hi == 0));
+            assert!(peaks[160..].iter().all(|[_, hi]| *hi > 10_000));
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&root);
+        result
     }
 }

@@ -1779,7 +1779,11 @@ impl PlayerView {
     /// the recordings, every clip's as far as it is (so it shows how far);
     /// otherwise the sound-only lanes' (and every lane's with "Waveform" for
     /// the lanes' pictures), from the cache playing or synchronizing fills.
-    fn sequence_lane_waves(&mut self, (a, b): (f64, f64)) -> std::collections::HashMap<PathBuf, Wave> {
+    fn sequence_lane_waves(
+        &mut self,
+        (a, b): (f64, f64),
+        seconds_per_pixel: f64,
+    ) -> std::collections::HashMap<PathBuf, Wave> {
         let mut waves = std::collections::HashMap::new();
         let Some(seq) = self.sequence.as_ref() else { return waves };
         if let Some(live) = self.live_sync_of(seq).filter(|live| !live.placed && !live.resync) {
@@ -1791,6 +1795,7 @@ impl PlayerView {
             return waves;
         }
         let directory = self.settings.thumbnail_cache_dir();
+        let cfg = self.engine_config();
         let ui_wake = self.player.ui_waker();
         let Some(seq) = self.sequence.as_mut() else { return waves };
         let wake = seq.wake.clone().or_else(|| Some(ui_wake.clone()));
@@ -1806,7 +1811,11 @@ impl PlayerView {
             .collect();
         for path in paths {
             if let Some(wave) = seq.waves.get(&path, &directory, wake.clone()) {
-                waves.insert(path, wave);
+                // Zoomed in: the fine envelope (`track_channels::wants_fine`), once made.
+                let fine = super::track_channels::wants_fine(wave.1, seconds_per_pixel)
+                    .then(|| seq.channel_waves.get((&path, None, true), (&cfg, &directory), wake.clone()))
+                    .flatten();
+                waves.insert(path, fine.unwrap_or(wave));
             }
         }
         // Sound files of the lanes without a waveform: made in the background
@@ -4876,9 +4885,10 @@ impl PlayerView {
             preview
         });
         let tiles = self.sequence_lane_tiles(lanes_w, (a, b), lane, scroll, top, cx);
-        let waves = self.sequence_lane_waves((a, b));
+        let seconds_per_pixel = (b - a) / f64::from(lanes_w.max(1.));
+        let waves = self.sequence_lane_waves((a, b), seconds_per_pixel);
         self.sequence_read_channels(cx);
-        let channel_waves = self.sequence_channel_waves((a, b));
+        let channel_waves = self.sequence_channel_waves((a, b), seconds_per_pixel);
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         // The sound around the moment under the pointer, closer than the lane shows it.
         let hover_wave = hover_sound.and_then(|(at, row)| {
