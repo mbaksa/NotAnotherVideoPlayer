@@ -66,11 +66,8 @@ impl PlayerView {
             .filter_map(|(_, c)| c.audio)
             .flat_map(sources)
             .collect();
-        if desk.is_empty()
-            && let Some(location) = &camera.location
-        {
-            return self.osd(format!("No recording without pictures at {location} to tell the applause from"), cx);
-        }
+        // None there: by the camera's sound alone, as without a desk.
+        let alone = desk.is_empty();
         let name = camera.name.clone();
         let position = self.sequence_position();
         let (cfg, directory) = (self.engine_config(), self.settings.thumbnail_cache_dir());
@@ -84,7 +81,14 @@ impl PlayerView {
             description: name.clone(),
         });
         self.background_tasks.transition(id, TaskState::Running, None);
-        self.osd(format!("Finding applause in “{name}”…"), cx);
+        self.osd(
+            if alone {
+                format!("Finding applause in “{name}” by its own sound (no recording without pictures there)…")
+            } else {
+                format!("Finding applause in “{name}”…")
+            },
+            cx,
+        );
         let progress = Arc::new(AtomicU8::new(0));
         let (send, receive) = futures::channel::oneshot::channel();
         let shared = progress.clone();
