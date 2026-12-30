@@ -379,6 +379,11 @@ struct Source {
     features: Option<Features>,
     landmarks: Option<Landmarks>,
     recording_start: Option<i64>,
+    /// Which run of its camera's clock `recording_start` is from: a camera
+    /// that lost its clock (a flat battery) numbers its files on but dates
+    /// them anew (`clock_resets`); clocks of different runs say nothing
+    /// about each other.
+    clock_run: u32,
 }
 
 #[derive(Default)]
@@ -497,6 +502,7 @@ pub(crate) fn synchronize_to_otio(
         }
         sources.push(source);
     }
+    clock_resets(&mut sources);
     // Groups the user chose are named already.
     tell_cameras_apart(
         sources
@@ -720,6 +726,7 @@ pub(crate) fn synchronize_to_target(
         sources.push(source);
     }
     // The same file however written (Windows: `\\?\` from canonicalizing).
+    clock_resets(&mut sources);
     let canonical = target.canonicalize().ok();
     let seed = sources
         .iter()
@@ -758,7 +765,7 @@ pub(crate) fn synchronize_to_target(
             }
             let mut order = vec![seed];
             for index in 0..sources.len() {
-                if !open[index] || index == seed || sources[index].camera != sources[seed].camera {
+                if !open[index] || index == seed || !same_clock(&sources[index], &sources[seed]) {
                     continue;
                 }
                 let Some(delta) = sources[index].recording_start.and_then(|r| r.checked_sub(recorded)) else {
@@ -1350,6 +1357,7 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
         features: None,
         landmarks: None,
         recording_start,
+        clock_run: 0,
     })
 }
 
@@ -1424,7 +1432,9 @@ fn estimate_from_same_camera(candidate: &Source, sources: &[Source]) -> Option<i
             let confidence = anchor.clip.confidence?;
             // Treat clips from a shared camera clock as belonging to the same
             // shoot only within a bounded span of the anchored recording.
-            (candidate.group == anchor.group && delta.abs() < 12 * 3600 * waveform::SYNC_RATE as i64)
+            (candidate.group == anchor.group
+                && candidate.clock_run == anchor.clock_run
+                && delta.abs() < 12 * 3600 * waveform::SYNC_RATE as i64)
                 .then_some((anchor.clip.start + delta, confidence))
         })
         .collect::<Vec<_>>();
@@ -1682,7 +1692,9 @@ fn clashes(sources: &[Source], index: usize, start: i64, frame: impl Fn(usize, &
         // its 11:06 one). Not cameras: the files a Canon splits a recording
         // into all carry the recording's start.
         match (me.recording_start, other.recording_start) {
-            (Some(mine), Some(theirs)) if me.clip.video.is_none() && other.clip.video.is_none() => {
+            (Some(mine), Some(theirs))
+                if me.clip.video.is_none() && other.clip.video.is_none() && me.clock_run == other.clock_run =>
+            {
                 let apart = if mine < theirs {
                     mine + me.clip.duration <= theirs + OWN_OVERLAP
                 } else {
@@ -1693,6 +1705,67 @@ fn clashes(sources: &[Source], index: usize, start: i64, frame: impl Fn(usize, &
             _ => false,
         }
     })
+}
+
+/// How far forward a camera's clock may jump between two files numbered one
+/// after the other on a card and still be the same clock (beyond: set again
+/// after it was lost).
+const CLOCK_SET_AGAIN: i64 = 30 * 24 * 3600 * waveform::SYNC_RATE as i64;
+
+/// Two recordings dated by the same clock: the same camera, and the same
+/// run of its clock (`clock_resets`).
+fn same_clock(a: &Source, b: &Source) -> bool {
+    a.camera == b.camera && a.clock_run == b.clock_run
+}
+
+/// The number a camera gave a file (C0213, MVI_2299, 00042): the digits
+/// its name ends with.
+fn file_number(path: &Path) -> Option<u64> {
+    let stem = path.file_stem()?.to_str()?;
+    let digits = stem.len() - stem.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    (digits > 0).then(|| stem[stem.len() - digits..].parse().ok()).flatten()
+}
+
+/// A camera numbers its files on whatever its clock says: when, among one
+/// camera's files in one folder (a card), a later number is dated earlier
+/// than the one before it (beyond `CLOCK_SLACK`), the clock was lost there
+/// (a flat or unplugged battery: an A6500 on an external one goes back to
+/// its first date); a jump of more than `CLOCK_SET_AGAIN` forward is the
+/// clock set right again. The files from there on are on another run of
+/// the clock (`Source::clock_run`), so its dates don't place them against
+/// the others; their sound still does.
+fn clock_resets(sources: &mut [Source]) {
+    let mut cards: HashMap<(String, PathBuf), Vec<(u64, usize)>> = HashMap::new();
+    for (i, source) in sources.iter().enumerate() {
+        if source.camera.is_empty() || source.recording_start.is_none() {
+            continue;
+        }
+        let Some(number) = file_number(&source.clip.path) else { continue };
+        let folder = source.clip.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        cards.entry((source.camera.clone(), folder)).or_default().push((number, i));
+    }
+    // Each run after a reset is a clock of its own (runs 0 of all cards
+    // are the camera's clock as it was).
+    let mut next = 1;
+    for files in cards.values_mut() {
+        files.sort_unstable();
+        let mut run = 0;
+        for pair in files.windows(2) {
+            let (before, after) = (&sources[pair[0].1], &sources[pair[1].1]);
+            if let (Some(a), Some(b)) = (before.recording_start, after.recording_start)
+                && (b + CLOCK_SLACK < a || b > a + CLOCK_SET_AGAIN)
+            {
+                run = next;
+                next += 1;
+                log::info!(
+                    "{}: its camera's clock jumps here (lost, or set again); not placed by it against {}",
+                    file_name(&after.clip.path),
+                    file_name(&before.clip.path)
+                );
+            }
+            sources[pair[1].1].clock_run = run;
+        }
+    }
 }
 
 /// A camera key that names one body: by its serial number, or a model the
@@ -2015,7 +2088,7 @@ fn clock_disagrees(
     let Some(mine) = me.recording_start else { return false };
     let half_day = 12 * 3600 * waveform::SYNC_RATE as i64;
     sources.iter().enumerate().any(|(j, other)| {
-        if j == index || other.camera != me.camera || me.camera.is_empty() {
+        if j == index || !same_clock(other, me) || me.camera.is_empty() {
             return false;
         }
         let (Some(theirs), Some(at)) = (other.recording_start, frame(j, other)) else { return false };
@@ -2038,7 +2111,7 @@ fn by_own_clock(
         .filter_map(|i| {
             let mine = sources[i].recording_start?;
             let (j, theirs) = (0..sources.len())
-                .filter(|&j| found[j].as_deref() == Some(location) && sources[j].camera == sources[i].camera)
+                .filter(|&j| found[j].as_deref() == Some(location) && same_clock(&sources[j], &sources[i]))
                 .filter_map(|j| Some((j, sources[j].recording_start?)))
                 .filter(|(_, theirs)| *theirs != mine && (theirs - mine).abs() < half_day)
                 .min_by_key(|(_, theirs)| (theirs - mine).abs())?;
@@ -2091,9 +2164,14 @@ fn assemble_by_locations(
     clock_start: Option<(PathBuf, i64)>,
     placing: &mut Placing,
 ) -> anyhow::Result<(Sequence, ExportReport)> {
-    let bodies: HashSet<String> = sources.iter().filter(|s| s.clock).map(|s| s.camera.clone()).collect();
+    // The body's clips on the clock the marked ones are on (not those dated
+    // after it was lost).
+    let bodies: HashSet<(String, u32)> =
+        sources.iter().filter(|s| s.clock).map(|s| (s.camera.clone(), s.clock_run)).collect();
     let clocked: Vec<usize> = (0..sources.len())
-        .filter(|&i| bodies.contains(&sources[i].camera) && sources[i].recording_start.is_some())
+        .filter(|&i| {
+            bodies.contains(&(sources[i].camera.clone(), sources[i].clock_run)) && sources[i].recording_start.is_some()
+        })
         .collect();
     anyhow::ensure!(!clocked.is_empty(), "The time-of-day camera's recordings carry no recording time");
     let is_clock = |i: usize| clocked.contains(&i);
@@ -2276,7 +2354,7 @@ fn assemble_by_locations(
                 // agrees (consecutive clips share no sound).
                 if let Some(recorded) = sources[anchor].recording_start {
                     for i in 0..sources.len() {
-                        if found[i].is_some() || i == anchor || sources[i].camera != sources[anchor].camera {
+                        if found[i].is_some() || i == anchor || !same_clock(&sources[i], &sources[anchor]) {
                             continue;
                         }
                         let Some(theirs) = sources[i].recording_start else { continue };
@@ -2413,7 +2491,7 @@ fn seed_from_clock(
         let me = &sources[i];
         let window = me.recording_start.and_then(|mine| {
             (0..sources.len())
-                .filter(|&j| at_location(j) && sources[j].camera == me.camera)
+                .filter(|&j| at_location(j) && same_clock(&sources[j], me))
                 .find_map(|j| Some(sources[j].clip.start + mine - sources[j].recording_start?))
         });
         clocked
@@ -2842,6 +2920,7 @@ mod tests {
             features: None,
             landmarks: None,
             recording_start: None,
+            clock_run: 0,
         };
         let sources = [
             source("camera:Some(\"PXW-X200\"):0421288", 0),
@@ -2897,6 +2976,7 @@ mod tests {
             features: None,
             landmarks: None,
             recording_start: Some(seconds * waveform::SYNC_RATE as i64),
+            clock_run: 0,
         };
         let candidate = source("Camera A", 110, 0, None);
         let good = source("Camera A", 100, 8_000, Some(0.9));
@@ -2907,6 +2987,54 @@ mod tests {
             estimate_from_same_camera(&candidate, &[inconsistent, source("Camera A", 100, 8_000, Some(0.9))]),
             None
         );
+    }
+
+    #[test]
+    fn a_camera_clock_set_anew_starts_another_run() {
+        let rate = waveform::SYNC_RATE as i64;
+        let day = 24 * 3600 * rate;
+        let clip = |name: &str, at: i64| Source {
+            clip: SequenceClip {
+                path: PathBuf::from(format!("/card/{name}.MP4")),
+                start: 0,
+                duration: 60 * rate,
+                video: Some(0),
+                audio: Some(1),
+                confidence: None,
+                source_timecode: None,
+                timestamp_aligned: false,
+                drift_ppm: None,
+                edited: false,
+                file_name_time: false,
+                island: None,
+                clock_only: false,
+                location: None,
+                location_reference: false,
+            },
+            group: "ILCE-6500".into(),
+            camera: "ILCE-6500".into(),
+            locations: Vec::new(),
+            clock: false,
+            label: "ILCE-6500".into(),
+            fps: Some(25.0),
+            features: None,
+            landmarks: None,
+            recording_start: Some(at),
+            clock_run: 0,
+        };
+        // C0011 after a flat battery (back to its first date), C0013 after
+        // the clock was set again; C0012 on the lost clock with C0011.
+        let year = 365 * day;
+        let mut sources =
+            vec![clip("C0010", 9 * year), clip("C0012", 600 * rate), clip("C0011", 0), clip("C0013", 9 * year + day)];
+        clock_resets(&mut sources);
+        let runs: Vec<u32> = sources.iter().map(|s| s.clock_run).collect();
+        assert_eq!(runs[0], 0);
+        assert!(runs[2] != 0 && runs[1] == runs[2]);
+        assert!(runs[3] != 0 && runs[3] != runs[2]);
+        assert!(!same_clock(&sources[0], &sources[3]));
+        assert_eq!(file_number(Path::new("/x/MVI_2299.MOV")), Some(2299));
+        assert_eq!(file_number(Path::new("/x/clip.wav")), None);
     }
 
     #[test]
