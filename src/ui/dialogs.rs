@@ -5421,6 +5421,11 @@ impl PlayerView {
                         audio, true, false, |t, _| t.settings.timeline_waveform = !t.settings.timeline_waveform, cx,
                     ))
                     .child(self.option_toggle(
+                        "half-waveform", "Half waveforms",
+                        "Show only the louder side of the sound, from the bottom up at the full height, as Resolve can: quieter passages read better. In the seek bar, a sequence's timeline and its hover card.",
+                        s.half_waveform, audio, true, |t, _| t.settings.half_waveform = !t.settings.half_waveform, cx,
+                    ))
+                    .child(self.option_toggle(
                         "waveform-playback-audio", "Analyze audio files on playback",
                         "Analyze music and other files without video when playback starts.",
                         s.waveform_on_playback(false), audio, true,
@@ -6680,14 +6685,6 @@ impl PlayerView {
                             t.settings.sequence_lane_waveform = !t.settings.lane_waveform();
                             t.settings.sequence_lane_thumbnails = t.settings.lane_pictures();
                         },
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        "half-waveform",
-                        "Half waveforms",
-                        Some("Waveforms show only the sound's upper half, from the bottom up at the full height, as Resolve can: quieter passages read better. In the seek bar, a sequence's timeline and its hover card"),
-                        s.half_waveform,
-                        |t, _| t.settings.half_waveform = !t.settings.half_waveform,
                         cx,
                     ))
                     .child(self.row(
