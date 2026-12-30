@@ -6661,13 +6661,26 @@ impl PlayerView {
                                     ("At the clip's start and end".into(), L::ClipEnds),
                                     ("At the start and end in view".into(), L::VisibleEnds),
                                     ("All along the clip".into(), L::Along),
-                                    ("Waveform".into(), L::Waveform),
                                 ]
                             },
-                            s.sequence_lane_thumbnails,
-                            |t, v, _| t.settings.sequence_lane_thumbnails = v,
+                            s.lane_pictures(),
+                            |t, v, _| {
+                                t.settings.sequence_lane_waveform = t.settings.lane_waveform();
+                                t.settings.sequence_lane_thumbnails = v;
+                            },
                             cx,
                         ),
+                    ))
+                    .child(self.toggle_row(
+                        "lane-waveform",
+                        "Audio waveform in the timeline",
+                        Some("Each clip's sound, beneath its pictures (below them when they go all along the clip)"),
+                        s.lane_waveform(),
+                        |t, _| {
+                            t.settings.sequence_lane_waveform = !t.settings.lane_waveform();
+                            t.settings.sequence_lane_thumbnails = t.settings.lane_pictures();
+                        },
+                        cx,
                     ))
                     .child(self.row(
                         "Picture under the pointer",

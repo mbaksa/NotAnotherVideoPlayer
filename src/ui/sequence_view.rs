@@ -452,6 +452,11 @@ pub(super) struct SequencePlayback {
     pub location: Option<String>,
     /// The cameras shown, in their rows' order (each location's together).
     pub rows: Vec<usize>,
+    /// Tracks with nothing in view are left out (`Settings::sequence_hide_empty_tracks`).
+    pub hide_empty: bool,
+    /// The timeline only from the first recording to the last, not whole
+    /// days (`Settings::sequence_content_only`, `surveillance_content_only`).
+    pub content_only: bool,
     /// The most height the lanes take: the control bar up to half the
     /// screen (`sequence_fit_rows`); more lanes scroll.
     rows_most: f32,
@@ -593,6 +598,8 @@ impl SequencePlayback {
             picking_target: None,
             location: None,
             rows: Vec::new(),
+            hide_empty: false,
+            content_only: false,
             rows_most: LANES_MAX_H,
             lane_wheel: 0.,
             audio_player: None,
@@ -669,6 +676,12 @@ impl SequencePlayback {
     /// The cameras in the grid, in order: those with pictures.
     /// The grid's cameras: those with pictures, or with "only recording"
     /// those of them recording now (the chosen camera alone when none is).
+    /// A surveillance cameras' sequence (laid out by their clocks), not one
+    /// synchronized by sound.
+    fn surveillance(&self) -> bool {
+        self.model.wall_clock.is_some() && self.model.reference.is_none()
+    }
+
     /// Whether camera `i` is shown (at the location chosen).
     fn shows(&self, i: usize) -> bool {
         let Some(camera) = self.cameras.get(i) else { return false };
@@ -686,7 +699,16 @@ impl SequencePlayback {
             let name = c.location.as_deref().unwrap_or(crate::sequence::OTHER_LOCATION);
             order.iter().position(|o| o == name).unwrap_or(order.len())
         };
-        let mut rows: Vec<usize> = (0..self.cameras.len()).filter(|&i| self.shows(i)).collect();
+        let (a, b) = self.view;
+        let in_view = |camera: &Camera| {
+            Self::camera_track(camera).is_some_and(|track| {
+                self.model.tracks[track].clips.iter().any(|clip| clip.start <= b && clip.end() >= a)
+            })
+        };
+        let mut rows: Vec<usize> = (0..self.cameras.len())
+            .filter(|&i| self.shows(i))
+            .filter(|&i| !self.hide_empty || i == self.active || in_view(&self.cameras[i]))
+            .collect();
         rows.sort_by_key(|&i| rank(&self.cameras[i]));
         self.rows = rows;
     }
@@ -807,6 +829,11 @@ impl SequencePlayback {
     /// a recording at 9:45 sits at 9:45 with the empty morning before it.
     fn bounds(&self) -> (f64, f64) {
         let end = self.model.duration().max(1.0);
+        if self.content_only {
+            let start = self.start();
+            let margin = ((end - start) * 0.02).max(1.0);
+            return (start - margin, end.max(start + 10.0) + margin);
+        }
         match self.model.wall_clock {
             Some(w) => {
                 let midnight = -((w as f64).rem_euclid(DAY));
@@ -838,8 +865,9 @@ impl SequencePlayback {
 
     fn clamp_view(&self, (a, b): (f64, f64)) -> (f64, f64) {
         let (lo, hi) = self.bounds();
-        let span = (b - a).clamp(5.0, hi - lo);
-        let a = a.clamp(lo, hi - span);
+        let span = (b - a).clamp(5.0_f64.min(hi - lo), hi - lo);
+        // (Rounding may leave hi - span a hair below lo.)
+        let a = a.clamp(lo, (hi - span).max(lo));
         (a, a + span)
     }
 
@@ -981,6 +1009,11 @@ struct LaneTile {
     image: Arc<RenderImage>,
 }
 
+/// The time the view zooms around: a scrub's, else the playhead's.
+fn scrub_or(scrub: Option<f64>, playhead: Option<f64>) -> Option<f64> {
+    scrub.or(playhead)
+}
+
 /// Lanes at least this high show pictures in video clips.
 const TILE_LANE: f32 = 30.;
 /// The clip's color left around its pictures.
@@ -1004,6 +1037,9 @@ fn vbar_thumb(top: f32, shown: f32, total: f32, scroll: f32) -> (f32, f32) {
 /// (from where, row too, and how far, eased), and while a synchronization
 /// analyses the recordings' sound, how far each is.
 struct LaneLook {
+    /// The bottom strip of video lanes their sound's envelope takes, below
+    /// the pictures (`sequence_wave_strip`), or none.
+    wave_strip: f32,
     /// Rows where another location starts: a line above them.
     breaks: Vec<usize>,
     /// Pictures in video clips (tall lanes).
@@ -1160,6 +1196,14 @@ impl PlayerView {
         playback.grid = self.settings.sequence_grid && playback.has_grid();
         playback.focus = self.settings.sequence_grid_focus;
         playback.recording_only = self.settings.sequence_grid_recording_only;
+        playback.hide_empty = self.settings.sequence_hide_empty_tracks.contains(&playback.key);
+        playback.content_only = if playback.surveillance() {
+            self.settings.surveillance_content_only
+        } else {
+            self.settings.sequence_content_only
+        };
+        playback.view = playback.fit_all();
+        playback.set_rows();
         let first = playback.start();
         playback.recording = playback.recording_at(first);
         self.sequence = Some(playback);
@@ -1401,8 +1445,9 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Vec<LaneTile> {
         let mut tiles = Vec::new();
-        let mode = self.settings.sequence_lane_thumbnails;
-        if lane < TILE_LANE || width <= 0. || matches!(mode, LaneThumbnails::Off | LaneThumbnails::Waveform) {
+        let mode = self.settings.lane_pictures();
+        let strip = self.sequence_wave_strip(lane);
+        if lane < TILE_LANE || width <= 0. || mode == LaneThumbnails::Off {
             return tiles;
         }
         let (policy, directory) = (self.settings.thumbnail_policy(), self.settings.thumbnail_cache_dir());
@@ -1417,7 +1462,7 @@ impl PlayerView {
         let span = (b - a).max(1e-3);
         let scale = seq.pixel_scale.get();
         let x_of = |time: f64| pixel_x(time, (a, span), width, scale);
-        let inner = lane - 6. - 2. * TILE_FRAME;
+        let inner = lane - 6. - 2. * TILE_FRAME - strip;
         // Device pixels, for a sharp picture on screens up to twice as dense.
         let height = (inner * 2.).round() as u32;
         let (mut budget, mut freed, mut wanting) = (TILES_PER_FRAME, Vec::new(), false);
@@ -1566,7 +1611,7 @@ impl PlayerView {
         let ui_wake = self.player.ui_waker();
         let Some(seq) = self.sequence.as_mut() else { return waves };
         let wake = seq.wake.clone().or_else(|| Some(ui_wake.clone()));
-        let every = self.settings.sequence_lane_thumbnails == LaneThumbnails::Waveform;
+        let every = self.settings.lane_waveform();
         let paths: Vec<PathBuf> = seq
             .cameras
             .iter()
@@ -2286,17 +2331,17 @@ impl PlayerView {
     fn open_lane_thumbnails_menu(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         use super::menu::MenuItem as M;
         use crate::settings::LaneThumbnails as L;
-        let now = self.settings.sequence_lane_thumbnails;
-        let items = [
+        let now = self.settings.lane_pictures();
+        let mut items: Vec<M> = [
             ("Don't show", L::Off),
             ("At the clip's start and end", L::ClipEnds),
             ("At the start and end in view", L::VisibleEnds),
             ("All along the clip", L::Along),
-            ("Waveform", L::Waveform),
         ]
         .into_iter()
         .map(|(label, choice)| {
             M::action(label.to_string(), move |this, _, cx| {
+                this.settings.sequence_lane_waveform = this.settings.lane_waveform();
                 this.settings.sequence_lane_thumbnails = choice;
                 this.settings.save();
                 cx.notify();
@@ -2304,7 +2349,24 @@ impl PlayerView {
             .selected(now == choice)
         })
         .collect();
+        items.push(M::Separator);
+        items.push(
+            M::action("Audio waveform", |this, _, cx| {
+                this.settings.sequence_lane_waveform = !this.settings.lane_waveform();
+                this.settings.sequence_lane_thumbnails = this.settings.lane_pictures();
+                this.settings.save();
+                cx.notify();
+            })
+            .checked(self.settings.lane_waveform()),
+        );
         self.open_menu_above(items, at, cx);
+    }
+
+    /// The height kept at the bottom of video lanes for the sound's
+    /// envelope, below pictures all along the clip.
+    fn sequence_wave_strip(&self, lane: f32) -> f32 {
+        let along = self.settings.lane_pictures() == LaneThumbnails::Along && lane >= TILE_LANE;
+        if along && self.settings.lane_waveform() { ((lane - 6.) * 0.3).round().max(5.) } else { 0. }
     }
 
     /// Whether the card over the timeline shows the picture under the
@@ -2812,6 +2874,37 @@ impl PlayerView {
         self.sequence_set_audio_player(cx);
         self.sequence_seek(t, cx);
         self.osd(label, cx);
+    }
+
+    /// The timeline only where there are recordings, or whole days.
+    fn sequence_toggle_content_only(&mut self, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.content_only = !seq.content_only;
+        if seq.surveillance() {
+            self.settings.surveillance_content_only = seq.content_only;
+        } else {
+            self.settings.sequence_content_only = seq.content_only;
+        }
+        seq.view = seq.clamp_view(seq.view);
+        if seq.content_only {
+            seq.view = seq.fit_all();
+        }
+        self.settings.save();
+        cx.notify();
+    }
+
+    /// Tracks with nothing in view left out, or every track (per sequence).
+    fn sequence_toggle_hide_empty(&mut self, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.hide_empty = !seq.hide_empty;
+        seq.set_rows();
+        if seq.hide_empty {
+            self.settings.sequence_hide_empty_tracks.insert(seq.key.clone());
+        } else {
+            self.settings.sequence_hide_empty_tracks.remove(&seq.key);
+        }
+        self.settings.save();
+        cx.notify();
     }
 
     /// Shows the cameras of `location` only (again: every camera), with the
@@ -3635,6 +3728,10 @@ impl PlayerView {
         let position = self.sequence_position().unwrap_or(0.0);
         let paused = self.sequence_paused();
         let gliding = self.sequence_glide_step();
+        // Tracks with nothing in view left out: as the view is now.
+        if let Some(seq) = self.sequence.as_mut().filter(|seq| seq.hide_empty) {
+            seq.set_rows();
+        }
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         let model = seq.model.clone();
         let playhead = seq.scrub.unwrap_or(position);
@@ -3670,7 +3767,18 @@ impl PlayerView {
             .child(div().flex_1())
             // A sequence synchronized location by location: a switch each,
             // showing only its cameras (again: all of them).
-            .children(model.location_names().into_iter().enumerate().map(|(i, name)| {
+            // Joined by a line beneath: one switch of the view.
+            .when(!model.location_names().is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pb(px(1.))
+                        .border_b_1()
+                        .border_color(t.text_dim.opacity(0.7))
+                        .children(model.location_names().into_iter().enumerate().map(|(i, name)| {
                 let on = seq.location.as_ref() == Some(&name);
                 let tip = if name == crate::sequence::OTHER_LOCATION {
                     "Show only the cameras of no location (between the locations). Again: every camera".to_owned()
@@ -3695,7 +3803,9 @@ impl PlayerView {
                         window.focus(&this.focus);
                         this.sequence_show_location(chosen.clone(), cx)
                     }))
-            }))
+                        })),
+                )
+            })
             // A sequence NAVP synchronized: the clip to synchronize the
             // ones not in step yet to, by their sound or the camera's clock.
             .when(seq.source.is_some() && model.reference.is_some() && self.live_sync.is_none(), |d| {
@@ -3740,7 +3850,23 @@ impl PlayerView {
                 cx,
                 |this, cx| this.sequence_toggle_skip_gaps(cx),
             ))
-            .when(model.wall_clock.is_some(), |d| {
+            .child(self.sequence_icon_chip(
+                "seq-content-only",
+                Icon::ContentOnly,
+                seq.content_only,
+                "Only show the part of the timeline with recordings (its times stay the real ones)",
+                cx,
+                |this, cx| this.sequence_toggle_content_only(cx),
+            ))
+            .child(self.sequence_icon_chip(
+                "seq-hide-empty",
+                Icon::HideEmptyTracks,
+                seq.hide_empty,
+                "Hide the tracks with nothing in view (kept for this sequence)",
+                cx,
+                |this, cx| this.sequence_toggle_hide_empty(cx),
+            ))
+            .when(model.wall_clock.is_some() && !seq.content_only, |d| {
                 d.child(self.sequence_chip("seq-day", "Day", false, "Show the whole day", cx, |this, cx| {
                     let p = this.sequence_position().unwrap_or(0.0);
                     if let Some(seq) = this.sequence.as_mut() {
@@ -3865,7 +3991,8 @@ impl PlayerView {
             // Where the lanes' pictures go, as in Preferences.
             .child({
                 let t = self.theme;
-                let on = self.settings.sequence_lane_thumbnails != crate::settings::LaneThumbnails::Off;
+                let on = self.settings.lane_pictures() != crate::settings::LaneThumbnails::Off
+                    || self.settings.lane_waveform();
                 div()
                     .id("seq-thumbnails")
                     .flex_none()
@@ -4510,6 +4637,7 @@ impl PlayerView {
         let in_out = self.in_out;
         let program = seq.source.is_some().then(|| seq.program.preview(position));
         let look = LaneLook {
+            wave_strip: self.sequence_wave_strip(lane),
             breaks: seq.location_breaks(),
             hidden: self.settings.hidden_event_kinds.clone(),
             ranks: self.event_ranks(&model),
@@ -5149,18 +5277,21 @@ impl PlayerView {
     }
 
     fn sequence_bar_drag(&mut self, x: f32, w: f32, cx: &mut Context<Self>) {
+        let playhead = self.sequence_position();
         let Some(seq) = self.sequence.as_mut() else { return };
         let Some(BarDrag { from, view: (start, end), edge }) = seq.bar_drag else { return };
         let (lo, hi) = seq.bounds();
         if let Some(right) = edge {
-            // One end follows the pointer, the other stays: zoom.
+            // An end pulled out or in: zoom, around the playhead (where it
+            // is in the view stays), as the wheel does.
             let moved = (x - from) as f64 / w.max(1.0) as f64 * (hi - lo);
-            let min = 5.0;
-            seq.view = if right {
-                (start, (end + moved).clamp(start + min, hi))
-            } else {
-                ((start + moved).clamp(lo, end - min), end)
-            };
+            let span = end - start;
+            let wanted = if right { span + moved } else { span - moved };
+            let wanted = wanted.clamp(5.0_f64.min(hi - lo), hi - lo);
+            let at = scrub_or(seq.scrub, playhead).unwrap_or(start + span / 2.0);
+            let fraction = ((at - start) / span.max(1e-6)).clamp(0.0, 1.0);
+            let a = at.clamp(start, end) - fraction * wanted;
+            seq.view = seq.clamp_view((a, a + wanted));
             seq.panned = Some(Instant::now());
             cx.notify();
             return;
@@ -5505,7 +5636,10 @@ fn paint_lanes(
             row_rect(x, y + 3., w, lane - 6., color);
             if let Some(wave) = look.waves.get(&clip.path) {
                 let ink: Hsla = rgb(0x101010).into();
-                paint_wave(&mut row_rect, clip, wave, (x, w), (y + 3., lane - 6.), (width, scale), ink.opacity(0.4));
+                // Below pictures all along the clip, in a strip of its own.
+                let strip = if video { look.wave_strip } else { 0. };
+                let (wy, wh) = if strip > 0. { (y + lane - 3. - strip, strip) } else { (y + 3., lane - 6.) };
+                paint_wave(&mut row_rect, clip, wave, (x, w), (wy, wh), (width, scale), ink.opacity(0.4));
             }
             // Its clock drifts enough to move its ends half a frame or more:
             // an orange notch at each end.
@@ -5542,7 +5676,7 @@ fn paint_lanes(
     for tile in &look.tiles {
         // Inside a frame of the clip's color: where it starts and ends, and
         // which row it is, stay plain.
-        let h = lane - 6. - 2. * TILE_FRAME;
+        let h = lane - 6. - 2. * TILE_FRAME - look.wave_strip;
         let y = row_y(tile.row) + 3. + TILE_FRAME;
         let end = tile.clip.0 + (tile.clip.1 - tile.clip.0) * tile.shown.clamp(0., 1.);
         let (x0, x1) = ((tile.clip.0 + TILE_FRAME).max(0.), (end - TILE_FRAME).min(width));

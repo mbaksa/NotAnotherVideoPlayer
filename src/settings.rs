@@ -1027,6 +1027,17 @@ pub struct Settings {
     pub preferences_height: f32,
     /// Pictures in a sequence timeline's camera lanes.
     pub sequence_lane_thumbnails: LaneThumbnails,
+    /// Each clip's sound envelope in a sequence timeline's lanes, with or
+    /// without pictures (beneath them; below them when all along).
+    pub sequence_lane_waveform: bool,
+    /// Sequences (by their key) whose timeline leaves out the tracks with
+    /// nothing in view.
+    pub sequence_hide_empty_tracks: std::collections::HashSet<String>,
+    /// The timeline only from the first recording to the last (not whole
+    /// days): for sequences synchronized by sound, and for surveillance
+    /// cameras' sequences.
+    pub sequence_content_only: bool,
+    pub surveillance_content_only: bool,
     /// Pictures of a video played alone wait in the queue prepared for the
     /// whole screen (or as decoded, if smaller), not for the window, and are
     /// fitted to it only as they are shown: sharp at once when the window is
@@ -1309,6 +1320,10 @@ impl Default for Settings {
             sequence_wait_on_jump: false,
             preferences_height: 520.,
             sequence_lane_thumbnails: LaneThumbnails::Along,
+            sequence_lane_waveform: false,
+            sequence_hide_empty_tracks: Default::default(),
+            sequence_content_only: true,
+            surveillance_content_only: false,
             full_resolution_single: true,
             full_resolution_multicam: MulticamFullResolution::Adaptive,
             stream_quality: StreamQuality::High,
@@ -1470,6 +1485,20 @@ fn sub_lang_prefs(own: &str) -> Vec<String> {
 }
 
 impl Settings {
+    /// The pictures in a sequence's lanes (the old "Waveform" choice is
+    /// no pictures, with the waveform).
+    pub fn lane_pictures(&self) -> LaneThumbnails {
+        match self.sequence_lane_thumbnails {
+            LaneThumbnails::Waveform => LaneThumbnails::Off,
+            mode => mode,
+        }
+    }
+
+    /// Whether a sequence's lanes show each clip's sound envelope.
+    pub fn lane_waveform(&self) -> bool {
+        self.sequence_lane_waveform || self.sequence_lane_thumbnails == LaneThumbnails::Waveform
+    }
+
     /// What shows behind transparent pictures by default, a color with
     /// the one chosen.
     pub fn effective_backdrop(&self) -> crate::engine::Backdrop {
