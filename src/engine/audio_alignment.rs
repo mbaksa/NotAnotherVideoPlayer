@@ -580,7 +580,12 @@ pub(crate) fn synchronize_to_target(
         });
         sources.push(source);
     }
-    let seed = sources.iter().position(|s| s.clip.path == target).context("The clip is not in the sequence")?;
+    // The same file however written (Windows: `\\?\` from canonicalizing).
+    let canonical = target.canonicalize().ok();
+    let seed = sources
+        .iter()
+        .position(|s| s.clip.path == target || (canonical.is_some() && s.clip.path.canonicalize().ok() == canonical))
+        .context("The clip is not in the sequence")?;
     let reference =
         model.reference.as_ref().and_then(|r| sources.iter().position(|s| &s.clip.path == r)).unwrap_or(seed);
     let order = match by {
