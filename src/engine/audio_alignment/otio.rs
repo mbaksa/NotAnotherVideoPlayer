@@ -34,6 +34,19 @@ fn timeline(sequence: &Sequence, options: &ExportOptions) -> anyhow::Result<Valu
     // by file-name times has none (its first file isn't one).
     let by_sound = sequence.tracks.iter().flat_map(|t| &t.clips).any(|c| c.confidence.is_some() && !c.file_name_time);
     let mut navp = if by_sound { json!({"reference": file_url(&sequence.reference)?.as_str()}) } else { json!({}) };
+    // Each location's own reference: the clip its synchronization started from.
+    let mut references = serde_json::Map::new();
+    for clip in sequence.tracks.iter().flat_map(|t| &t.clips) {
+        if let Some(location) = &clip.location
+            && clip.location_reference
+            && !references.contains_key(location)
+        {
+            references.insert(location.clone(), json!(file_url(&clip.path)?.as_str()));
+        }
+    }
+    if !references.is_empty() {
+        navp["location_references"] = Value::Object(references);
+    }
     if let Some(wall_clock) = sequence.wall_clock {
         // Our viewer reads the date and time of day from here; timecode alone has no date.
         navp["wall_clock_start"] = json!(super::names::format_wall_clock(wall_clock));
@@ -82,7 +95,8 @@ fn track_json(
         return Ok(None);
     }
     Ok(Some(json!({
-        "OTIO_SCHEMA": "Track.1", "name": track.name, "metadata": {},
+        "OTIO_SCHEMA": "Track.1", "name": track.name,
+        "metadata": match track.location() { Some(location) => json!({"navp": {"location": location}}), None => json!({}) },
         "source_range": null, "effects": [], "markers": [], "enabled": video || !track.guide_audio,
         "children": children, "kind": if video { "Video" } else { "Audio" },
     })))
@@ -199,6 +213,7 @@ mod tests {
             island: None,
             clock_only: false,
             location: None,
+            location_reference: false,
         };
         let mut next = clip.clone();
         next.start = 881 * SYNC_RATE as i64 + 7_000;
@@ -227,6 +242,7 @@ mod tests {
             island: None,
             clock_only: false,
             location: None,
+            location_reference: false,
         };
         let mut next = clip.clone();
         next.start = 98 * (SYNC_RATE as i64 / 25);
@@ -271,6 +287,7 @@ mod tests {
                         island: None,
                         clock_only: false,
                         location: None,
+                        location_reference: false,
                     }],
                 },
                 SequenceTrack {
@@ -291,6 +308,7 @@ mod tests {
                         island: None,
                         clock_only: false,
                         location: None,
+                        location_reference: false,
                     }],
                 },
             ],

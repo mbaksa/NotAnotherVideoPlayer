@@ -101,6 +101,10 @@ pub(crate) struct ExportOptions {
     /// Recordings of the time-of-day camera(s), whose clock lays out the
     /// day and places the locations in it (`assemble_by_locations`).
     pub clock: HashSet<PathBuf>,
+    /// The real time of day a time-of-day camera's recording started (its
+    /// path, seconds counted as if UTC), when that camera's clock was not
+    /// set: the timeline's time of day goes by it.
+    pub clock_start: Option<(PathBuf, i64)>,
 }
 
 /// A synchronization stopped by the user (`ExportOptions::stop`).
@@ -151,6 +155,7 @@ impl Default for ExportOptions {
             stop: None,
             locations: HashMap::new(),
             clock: HashSet::new(),
+            clock_start: None,
         }
     }
 }
@@ -192,6 +197,14 @@ struct SequenceTrack {
     guide_audio: bool,
 }
 
+impl SequenceTrack {
+    /// Where its clips were recorded, when they all say the same place.
+    fn location(&self) -> Option<String> {
+        let first = self.clips.first()?.location.clone()?;
+        self.clips.iter().all(|clip| clip.location.as_deref() == Some(first.as_str())).then_some(first)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SequenceClip {
     path: PathBuf,
@@ -218,6 +231,8 @@ struct SequenceClip {
     clock_only: bool,
     /// The location it was synchronized at (`assemble_by_locations`).
     location: Option<String>,
+    /// Its location's reference: the clip its synchronization started from.
+    location_reference: bool,
 }
 
 impl SequenceClip {
@@ -447,7 +462,8 @@ pub(crate) fn synchronize_to_otio(
     // A time-of-day camera: its clock lays out the day, and each location
     // is synchronized by its own sound into it.
     let assembled = if sources.iter().any(|s| s.clock) {
-        assemble_by_locations(&mut sources, directory, name.clone(), &mut placing)
+        let clock_start = options.clock_start.as_ref().and_then(|(path, at)| Some((path.canonicalize().ok()?, *at)));
+        assemble_by_locations(&mut sources, directory, name.clone(), clock_start, &mut placing)
     } else {
         assemble(&mut sources, requested_reference.as_deref(), directory, name.clone(), &mut placing)
     };
@@ -982,6 +998,7 @@ pub(crate) fn sequence_from_names_to_otio(
                 island: None,
                 clock_only: false,
                 location: None,
+                location_reference: false,
             },
             time,
             fps,
@@ -1174,6 +1191,7 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
             island: None,
             clock_only: false,
             location: None,
+            location_reference: false,
         },
         group,
         camera,
@@ -1806,12 +1824,87 @@ fn lay_out(entries: Vec<(String, String, SequenceClip, bool)>, fps: f64, overlap
     // come first, so a camera on V2 has its sound on A2, and the recorders
     // follow on the audio tracks after them.
     tracks.sort_by_key(|track| !track.clips.iter().any(|clip| clip.video.is_some()));
+    // Each location's tracks together, in the order they first come; those
+    // of no location after them.
+    let mut order: Vec<String> = Vec::new();
+    for location in tracks.iter().filter_map(SequenceTrack::location) {
+        if !order.contains(&location) {
+            order.push(location);
+        }
+    }
+    tracks
+        .sort_by_key(|track| track.location().map_or(order.len(), |l| order.iter().position(|o| *o == l).unwrap_or(0)));
     tracks
 }
 
 /// Hears the clips placed so far: (all sources, the reference, the order
 /// they were placed in).
 type Placing<'a> = dyn FnMut(&[Source], usize, &[usize]) + 'a;
+
+/// Whether placing `sources[index]` at `start` goes against its camera's
+/// own clock: another clip of the camera placed (`frame`) whose start by
+/// the clock (different from this one's: a camera's split files may all
+/// carry the recording's start) is more than `CLOCK_SLACK` off from where
+/// the two are, within half a day. A camera's clock may be wrong, but it
+/// runs right between its own clips (synchronizing by locations).
+fn clock_disagrees(
+    sources: &[Source],
+    index: usize,
+    start: i64,
+    frame: impl Fn(usize, &Source) -> Option<i64>,
+) -> bool {
+    let me = &sources[index];
+    let Some(mine) = me.recording_start else { return false };
+    let half_day = 12 * 3600 * waveform::SYNC_RATE as i64;
+    sources.iter().enumerate().any(|(j, other)| {
+        if j == index || other.camera != me.camera || me.camera.is_empty() {
+            return false;
+        }
+        let (Some(theirs), Some(at)) = (other.recording_start, frame(j, other)) else { return false };
+        theirs != mine && (theirs - mine).abs() < half_day && ((at - start) - (theirs - mine)).abs() > CLOCK_SLACK
+    })
+}
+
+/// A clip at `location` not placed yet whose camera has a clip placed there:
+/// (it, where its clock puts it from the placed clip nearest in clock
+/// time). The earliest such by its clock first.
+fn by_own_clock(
+    sources: &[Source],
+    found: &[Option<String>],
+    location: &str,
+    here: impl Fn(usize, &[Source]) -> bool,
+) -> Option<(usize, i64)> {
+    let half_day = 12 * 3600 * waveform::SYNC_RATE as i64;
+    (0..sources.len())
+        .filter(|&i| found[i].is_none() && here(i, sources))
+        .filter_map(|i| {
+            let mine = sources[i].recording_start?;
+            let (j, theirs) = (0..sources.len())
+                .filter(|&j| found[j].as_deref() == Some(location) && sources[j].camera == sources[i].camera)
+                .filter_map(|j| Some((j, sources[j].recording_start?)))
+                .filter(|(_, theirs)| *theirs != mine && (theirs - mine).abs() < half_day)
+                .min_by_key(|(_, theirs)| (theirs - mine).abs())?;
+            let start = sources[j].clip.start + mine - theirs;
+            let frame = |k: usize, other: &Source| (found[k].as_deref() == Some(location)).then_some(other.clip.start);
+            (!clashes(sources, i, start, frame)).then_some((i, start, mine))
+        })
+        .min_by_key(|(_, _, mine)| *mine)
+        .map(|(i, start, _)| (i, start))
+}
+
+/// How far local time is ahead of UTC at `utc` (seconds since 1970).
+fn local_offset(utc: i64) -> i64 {
+    #[cfg(unix)]
+    {
+        let time = utc as libc::time_t;
+        let mut local = unsafe { std::mem::zeroed::<libc::tm>() };
+        if !unsafe { libc::localtime_r(&time, &mut local) }.is_null() {
+            return local.tm_gmtoff;
+        }
+    }
+    let _ = utc;
+    0
+}
 
 /// How far a time-of-day camera's clip found by sound may be from where its
 /// clock puts it (the clock is right to about a second).
@@ -1837,6 +1930,7 @@ fn assemble_by_locations(
     sources: &mut [Source],
     directory: &Path,
     name: String,
+    clock_start: Option<(PathBuf, i64)>,
     placing: &mut Placing,
 ) -> anyhow::Result<(Sequence, ExportReport)> {
     let bodies: HashSet<String> = sources.iter().filter(|s| s.clock).map(|s| s.camera.clone()).collect();
@@ -1847,6 +1941,21 @@ fn assemble_by_locations(
     let is_clock = |i: usize| clocked.contains(&i);
     // 1. The day, by the clock.
     let first = clocked.iter().filter_map(|&i| sources[i].recording_start).min().unwrap_or(0);
+    let day_utc = clocked.iter().any(|&i| sources[i].clip.video.is_some());
+    // A sound recorder naming its files by its clock (a desk's), the clock
+    // set (within half a day of the time of day), is never placed more than
+    // `CLOCK_SEARCH` from it: a jingle heard again hours later is no match.
+    // Cameras' clocks are often hours off (a time zone).
+    let off_the_day = |source: &Source, start: i64| {
+        let Some(own) = source.recording_start.filter(|_| source.clip.video.is_none()) else { return false };
+        let rate = waveform::SYNC_RATE as i64;
+        let local = |samples: i64, utc: bool| {
+            let seconds = samples.div_euclid(rate);
+            if utc { seconds + local_offset(seconds) } else { seconds }
+        };
+        let apart = (local(own, source.clip.video.is_some()) - local(first + start, day_utc)).abs() * rate;
+        apart > CLOCK_SEARCH && apart < 12 * 3600 * rate
+    };
     for &i in &clocked {
         let clip = &mut sources[i].clip;
         clip.start = sources[i].recording_start.unwrap_or(first) - first;
@@ -1901,6 +2010,8 @@ fn assemble_by_locations(
         clip.confidence = Some(pairing.confidence);
         found[c] = Some(location.clone());
         found[s] = Some(location.clone());
+        // The location's own reference (`otio::write`).
+        sources[s].clip.location_reference = true;
         reference.get_or_insert(s);
         order.push(s);
         placing(sources, reference.unwrap_or(s), &order);
@@ -1930,7 +2041,19 @@ fn assemble_by_locations(
                         queue.push_back(c);
                         i
                     }
-                    None => break,
+                    // None either: a clip of a camera placed here, where its
+                    // own clock puts it from its clip placed nearest in time
+                    // (a camera's clock runs right between its clips).
+                    None => match by_own_clock(sources, &found, location, |i, sources| here(i, sources, &standing)) {
+                        Some((i, start)) => {
+                            sources[i].clip.start = start;
+                            sources[i].clip.timestamp_aligned = true;
+                            found[i] = Some(location.clone());
+                            order.push(i);
+                            i
+                        }
+                        None => break,
+                    },
                 },
             };
             let mut placed_now = Vec::new();
@@ -1945,10 +2068,19 @@ fn assemble_by_locations(
                     continue;
                 }
                 let Some(pairing) = pair(&sources[anchor], &sources[i], None, directory) else { continue };
+                // A camera of no location joins this one only on a clear
+                // match (repeated jingles are heard everywhere).
+                if !here(i, sources, &standing) && pairing.confidence < ISLAND_MATCH {
+                    continue;
+                }
                 let frame = |j: usize, other: &Source| {
                     (found[j].as_deref() == Some(location.as_str())).then_some(other.clip.start)
                 };
-                if clashes(sources, i, sources[anchor].clip.start + pairing.offset, frame) {
+                let start = sources[anchor].clip.start + pairing.offset;
+                if clashes(sources, i, start, frame)
+                    || clock_disagrees(sources, i, start, frame)
+                    || off_the_day(&sources[i], start)
+                {
                     continue;
                 }
                 place(sources, anchor, i, &pairing);
@@ -2026,7 +2158,14 @@ fn assemble_by_locations(
                 continue;
             }
             let Some(pairing) = pair(&sources[anchor], &sources[i], None, directory) else { continue };
-            if clashes(sources, i, sources[anchor].clip.start + pairing.offset, on_timeline) {
+            if pairing.confidence < ISLAND_MATCH {
+                continue;
+            }
+            let at = sources[anchor].clip.start + pairing.offset;
+            if clashes(sources, i, at, on_timeline)
+                || clock_disagrees(sources, i, at, on_timeline)
+                || off_the_day(&sources[i], at)
+            {
                 continue;
             }
             place(sources, anchor, i, &pairing);
@@ -2036,15 +2175,36 @@ fn assemble_by_locations(
             placing(sources, reference.unwrap_or(anchor), &order);
         }
     }
-    // The tracks of a location's cameras are named after it.
+    // The tracks of a location's cameras are named after it; the
+    // time-of-day camera's clips go on a track at each location they were
+    // found at (and one of their own, between the locations).
     for (i, source) in sources.iter_mut().enumerate() {
-        source.clip.location = found[i].clone();
-        if let Some(location) = standing.get(&source.camera).filter(|_| !is_clock(i)) {
+        let location = if is_clock(i) { found[i].clone() } else { standing.get(&source.camera).cloned() };
+        if let Some(location) = &location {
             source.label = format!("{location} · {}", source.label);
+            if is_clock(i) {
+                source.group = format!("{}@{location}", source.group);
+            }
         }
+        source.clip.location = location;
     }
     let reference = reference.unwrap_or(order[0]);
-    let sequence = snapshot(sources, reference, name);
+    let mut sequence = snapshot(sources, reference, name);
+    // The time of day: the time-of-day camera's clock (a container's date is
+    // UTC, shown in local time; a name's time is local already), or what the
+    // user said one of its recordings started at.
+    let rate = waveform::SYNC_RATE as i64;
+    let earliest = sources.iter().filter(|s| s.clip.positioned()).map(|s| s.clip.start).min().unwrap_or(0);
+    let at_zero = (first + earliest).div_euclid(rate);
+    let utc = clocked.iter().any(|&i| sources[i].clip.video.is_some());
+    let local = |seconds: i64| if utc { seconds + local_offset(seconds) } else { seconds };
+    let correction = clock_start
+        .and_then(|(path, at)| {
+            let source = clocked.iter().map(|&i| &sources[i]).find(|s| s.clip.path == path)?;
+            Some(at - local(source.recording_start?.div_euclid(rate)))
+        })
+        .unwrap_or(0);
+    sequence.wall_clock = Some(local(at_zero) + correction);
     let report = ExportReport {
         matched: sources.iter().filter(|s| s.clip.confidence.is_some()).count(),
         timestamp_aligned: sources.iter().filter(|s| s.clip.timestamp_aligned).count(),
@@ -2094,7 +2254,9 @@ fn seed_from_clock(
                 continue;
             }
             let frame = |j: usize, other: &Source| at_location(j).then_some(other.clip.start);
-            if !clashes(sources, i, clip.start + pairing.offset, frame) {
+            if !clashes(sources, i, clip.start + pairing.offset, frame)
+                && !clock_disagrees(sources, i, clip.start + pairing.offset, frame)
+            {
                 return Some((c, i, pairing));
             }
         }
@@ -2328,6 +2490,8 @@ pub fn surveillance_sequence(path: &Path, duration: Option<f64>) -> Option<crate
         reference: None,
         navp_made: false,
         program: Vec::new(),
+        locations: Vec::new(),
+        location_references: Vec::new(),
     })
 }
 
@@ -2493,6 +2657,7 @@ mod tests {
                 island: None,
                 clock_only: false,
                 location: None,
+                location_reference: false,
             },
             group: camera.into(),
             camera: camera.into(),
@@ -2547,6 +2712,7 @@ mod tests {
                 island: None,
                 clock_only: false,
                 location: None,
+                location_reference: false,
             },
             group: group.into(),
             camera: group.into(),
@@ -2637,6 +2803,20 @@ mod tests {
             assert!((start("R_20260205-110030.wav") - start("hall a.wav") - 30.0).abs() < 0.01);
             assert_eq!(clip("R_20260205-110030.wav").timing.as_deref(), Some("recording_timestamp"));
             assert!(sequence.tracks.iter().any(|t| t.name.starts_with("Hall B · ")));
+            // The timeline in the time of day, from the halls' start.
+            let day = crate::sequence::parse_wall_clock;
+            assert_eq!(sequence.wall_clock, day("2026-02-05 11:00:00"));
+            assert_eq!(sequence.location_names(), ["Hall A", "Hall B", "Other"]);
+            assert!(sequence.reference_at(Some("Hall B")).is_some_and(|p| p.ends_with("hall b.wav")));
+            // The camera's clock was an hour off: a recording's real start.
+            let set = ExportOptions {
+                clock_start: Some((root.join("clock/R_20260205-110012.wav"), day("2026-02-05 12:00:12").unwrap())),
+                ..options
+            };
+            let files = files.iter().map(|(name, _)| root.join(name)).collect();
+            synchronize_to_otio(files, None, &EngineConfig::default(), &root, &output, &set, &|_| {})?;
+            let sequence = crate::sequence::Sequence::load(&output)?;
+            assert_eq!(sequence.wall_clock, day("2026-02-05 12:00:00"));
             anyhow::Ok(())
         })();
         let _ = std::fs::remove_dir_all(&root);

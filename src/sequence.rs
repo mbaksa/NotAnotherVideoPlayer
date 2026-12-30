@@ -34,6 +34,11 @@ pub struct Sequence {
     /// The edited version made in NAVP (a rough multicam cut): where each
     /// camera (by name) takes over, in timeline seconds.
     pub program: Vec<(f64, String)>,
+    /// Each track's location (`metadata.navp.location`), by track index,
+    /// when synchronizing went location by location.
+    pub locations: Vec<Option<String>>,
+    /// Each location's own reference recording (its sound).
+    pub location_references: Vec<(String, PathBuf)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,7 +125,12 @@ pub struct Camera {
     pub video: Option<usize>,
     /// Index of the track with its sound, if any.
     pub audio: Option<usize>,
+    /// Where it stood (its track's location).
+    pub location: Option<String>,
 }
+
+/// The location of tracks that stood at none, when others did.
+pub const OTHER_LOCATION: &str = "Other";
 
 /// Tolerance for "the next clip starts right where this one ends".
 pub const JOIN: f64 = 0.25;
@@ -140,6 +150,7 @@ impl Sequence {
         let stack = &json["tracks"];
         let mut fps = rate_of(&json["global_start_time"]);
         let mut tracks = Vec::new();
+        let mut locations = Vec::new();
         for track in stack["children"].as_array().into_iter().flatten() {
             if !track["OTIO_SCHEMA"].as_str().is_some_and(|s| s.starts_with("Track.")) {
                 continue;
@@ -187,6 +198,7 @@ impl Sequence {
                 }
                 head += duration;
             }
+            locations.push(track["metadata"]["navp"]["location"].as_str().map(str::to_owned));
             tracks.push(Track {
                 name: track["name"].as_str().unwrap_or("").to_owned(),
                 video,
@@ -238,6 +250,16 @@ impl Sequence {
                 .into_iter()
                 .flatten()
                 .filter_map(|cut| Some((cut["at"].as_f64()?, cut["camera"].as_str().unwrap_or("").to_owned())))
+                .collect(),
+            locations,
+            location_references: json["metadata"]["navp"]["location_references"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(location, target)| {
+                    let path = media_path(&serde_json::json!({ "target_url": target.as_str()? }), base)?;
+                    Some((location.clone(), path))
+                })
                 .collect(),
         };
         if json["metadata"]["navp"]["joined"].is_object() {
@@ -296,14 +318,44 @@ impl Sequence {
             if let Some(a) = audio {
                 taken[a] = true;
             }
-            cameras.push(Camera { name: track.name.clone(), video: Some(index), audio });
+            let location = self.location_of(index).or_else(|| audio.and_then(|a| self.location_of(a)));
+            cameras.push(Camera { name: track.name.clone(), video: Some(index), audio, location });
         }
         for (index, track) in self.tracks.iter().enumerate() {
             if !track.video && !taken[index] && !track.clips.is_empty() {
-                cameras.push(Camera { name: track.name.clone(), video: None, audio: Some(index) });
+                let location = self.location_of(index);
+                cameras.push(Camera { name: track.name.clone(), video: None, audio: Some(index), location });
             }
         }
         cameras
+    }
+
+    fn location_of(&self, track: usize) -> Option<String> {
+        self.locations.get(track).cloned().flatten()
+    }
+
+    /// The locations the tracks stood at, in the tracks' order; "Other" last
+    /// for tracks of none (when any track has one).
+    pub fn location_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for location in self.locations.iter().flatten() {
+            if !names.contains(location) {
+                names.push(location.clone());
+            }
+        }
+        let other = self.tracks.iter().enumerate().any(|(i, t)| !t.clips.is_empty() && self.location_of(i).is_none());
+        if !names.is_empty() && other {
+            names.push(OTHER_LOCATION.to_owned());
+        }
+        names
+    }
+
+    /// The reference of `location` (its own), or the sequence's.
+    pub fn reference_at(&self, location: Option<&str>) -> Option<&PathBuf> {
+        match location {
+            Some(location) => self.location_references.iter().find(|(name, _)| name == location).map(|(_, path)| path),
+            None => self.reference.as_ref(),
+        }
     }
 
     /// The camera whose recordings include the reference, else the first

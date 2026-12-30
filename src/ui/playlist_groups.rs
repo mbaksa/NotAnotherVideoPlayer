@@ -382,6 +382,9 @@ impl PlayerView {
             groups.items.retain(|id, _| present.contains(id));
             groups.locations.retain(|id, _| present.contains(id));
             groups.clock.retain(|id| present.contains(id));
+            if groups.clock_start.is_some_and(|(id, _)| !present.contains(&id)) {
+                groups.clock_start = None;
+            }
             let used: HashSet<String> = groups.items.values().cloned().collect();
             groups.names.retain(|key, _| !key.starts_with(USER) || used.contains(key));
         };
@@ -474,6 +477,14 @@ impl PlayerView {
     /// The name the dialog starts with.
     pub(super) fn sync_group_edit_name(&self, cx: &gpui::App) -> String {
         match &self.sync_group_edit {
+            Some(SyncGroupEdit::ClockStart(id)) => {
+                let pid = self.playlist.items.iter().find(|item| item.id == *id).map(|item| item.persistent_id);
+                self.sync_groups()
+                    .clock_start
+                    .filter(|(at, _)| Some(*at) == pid)
+                    .map(|(_, at)| crate::sequence::format_wall_clock(at))
+                    .unwrap_or_default()
+            }
             Some(SyncGroupEdit::Rename(key)) => self
                 .sync_group_choices(cx)
                 .into_iter()
@@ -507,6 +518,30 @@ impl PlayerView {
                             groups.items.insert(id, key.clone());
                         }
                         groups.names.insert(key, name);
+                    },
+                    cx,
+                );
+            }
+            Some(SyncGroupEdit::ClockStart(id)) => {
+                let Some(item) = self.playlist.items.iter().find(|item| item.id == id) else { return };
+                let pid = item.persistent_id;
+                let at = if name.is_empty() {
+                    None
+                } else {
+                    match crate::sequence::parse_wall_clock(&name) {
+                        Some(at) => Some(at),
+                        None => {
+                            self.sync_group_edit = Some(SyncGroupEdit::ClockStart(id));
+                            return self.osd("Type a date and time, like 2026-02-05 11:06:59", cx);
+                        }
+                    }
+                };
+                self.change_sync_groups(
+                    move |groups| {
+                        groups.clock_start = at.map(|at| (pid, at));
+                        if at.is_some() {
+                            groups.clock.insert(pid);
+                        }
                     },
                     cx,
                 );
@@ -610,11 +645,45 @@ impl PlayerView {
             })
             .checked(clock),
         );
+        if let [item] = items[..] {
+            let id = item.id;
+            let set = chosen.clock_start.is_some_and(|(pid, _)| pid == item.persistent_id);
+            menu.push(
+                MenuItem::action("Its real start time…", move |this, w, cx| {
+                    this.ask_sync_group_name(SyncGroupEdit::ClockStart(id), w, cx)
+                })
+                .checked(set),
+            );
+        }
+        menu.push(MenuItem::Separator);
+        let marked = !chosen.locations.is_empty() || !chosen.clock.is_empty() || chosen.clock_start.is_some();
+        menu.push(
+            MenuItem::action("Clear all locations in the playlist", |this, _, cx| {
+                this.change_sync_groups(
+                    |groups| {
+                        groups.locations.clear();
+                        groups.clock.clear();
+                        groups.clock_start = None;
+                    },
+                    cx,
+                )
+            })
+            .enabled(marked),
+        );
         Some(MenuItem::submenu("Recorded at", menu))
     }
 
     /// Where the items `ids` were recorded and which are the time-of-day
     /// camera's (`ExportOptions::locations`, `clock`).
+    pub(super) fn chosen_clock_start(&self) -> Option<(std::path::PathBuf, i64)> {
+        let (pid, at) = self.sync_groups().clock_start?;
+        let item = self.playlist.items.iter().find(|item| item.persistent_id == pid)?;
+        match &item.source {
+            MediaSource::File(path) => Some((path.clone(), at)),
+            _ => None,
+        }
+    }
+
     pub(super) fn chosen_locations(
         &self,
         ids: &[u64],
@@ -705,6 +774,8 @@ pub(super) enum SyncGroupEdit {
     New(Vec<u64>),
     /// A new location for these items.
     Location(Vec<u64>),
+    /// The real time of day this item started at.
+    ClockStart(u64),
     Rename(String),
 }
 

@@ -143,6 +143,7 @@ mod tests {
             island: None,
             clock_only: false,
             location: None,
+            location_reference: false,
         };
         let colors = Colors { synced: None, approximate: Some(ClipColor::Orange), unmatched: Some(ClipColor::Violet) };
         assert_eq!(colors.of(&clip), None);

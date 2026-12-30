@@ -3975,8 +3975,11 @@ impl PlayerView {
             Dialog::SyncGroupName => {
                 use super::playlist_groups::SyncGroupEdit;
                 let location = matches!(self.sync_group_edit, Some(SyncGroupEdit::Location(_)));
-                let new = location || matches!(self.sync_group_edit, Some(SyncGroupEdit::New(_)));
-                let note = if location {
+                let clock = matches!(self.sync_group_edit, Some(SyncGroupEdit::ClockStart(_)));
+                let new = location || clock || matches!(self.sync_group_edit, Some(SyncGroupEdit::New(_)));
+                let note = if clock {
+                    "When this recording really started (date and time, like 2026-02-05 11:06:59), if its camera's clock was wrong. Its camera becomes the time-of-day camera, and the timeline shows the real time of day. Leave it empty to go by the camera's clock."
+                } else if location {
                     "Where the selected recordings were made. Each location is synchronized by its own sound, and the time-of-day camera's clock places them in the day."
                 } else if new {
                     "The selected recordings go on a track of their own when they are synchronized."
@@ -3994,13 +3997,21 @@ impl PlayerView {
                 let footer = self
                     .text_button(
                         "sync-group-ok",
-                        if new { "Make" } else { "Rename" },
+                        if clock {
+                            "Set"
+                        } else if new {
+                            "Make"
+                        } else {
+                            "Rename"
+                        },
                         true,
                         |this, _, w, cx| this.on_input_submit("sync_group_name", w, cx),
                         cx,
                     )
                     .into_any_element();
-                let title = if location {
+                let title = if clock {
+                    "Real start time"
+                } else if location {
                     "New location"
                 } else if new {
                     "New sync group"

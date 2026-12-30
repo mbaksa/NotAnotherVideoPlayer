@@ -1152,6 +1152,8 @@ pub struct Settings {
     /// A sequence timeline's lane (camera row) height, set with the handle
     /// above the controls.
     pub sequence_lane_height: u32,
+    /// The width of a sequence's track names, dragged at their right edge.
+    pub sequence_label_width: f32,
     /// The same for sequences of surveillance cameras (by the time of day):
     /// each kind keeps its own.
     pub surveillance_lane_height: u32,
@@ -1387,6 +1389,7 @@ impl Default for Settings {
             timeline_adaptive: true,
             timeline_filmstrip_height: 32,
             sequence_lane_height: 18,
+            sequence_label_width: 168.,
             surveillance_lane_height: 18,
             timeline_filmstrip_min_height: 16,
             timeline_hover: true,
@@ -1490,6 +1493,7 @@ impl Settings {
             stop: None,
             locations: Default::default(),
             clock: Default::default(),
+            clock_start: None,
         }
     }
 

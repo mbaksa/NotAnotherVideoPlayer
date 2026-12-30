@@ -28,7 +28,8 @@ const PARKED_FOR: Duration = Duration::from_secs(60);
 /// How long parked cameras play on (silent, their pictures not converted):
 /// the grid turned back on within this shows them in step without a seek.
 const PARKED_PLAYING: Duration = Duration::from_secs(15);
-const LABEL_W: f32 = 168.;
+const LABEL_MIN: f32 = 90.;
+const LABEL_MAX: f32 = 480.;
 const RULER_H: f32 = 18.;
 const MARKER_H: f32 = 10.;
 /// The program lane (the rough cut), under the markers.
@@ -446,6 +447,11 @@ pub(super) struct SequencePlayback {
     /// "Set sync target" (by sound or by camera clock): the next click on
     /// a clip chooses it; a click beside every clip, or Esc, gives up.
     pub picking_target: Option<TargetBy>,
+    /// The location whose cameras are shown (a synchronization by
+    /// locations), or none for every camera.
+    pub location: Option<String>,
+    /// The cameras shown, in their rows' order (each location's together).
+    pub rows: Vec<usize>,
     /// The most height the lanes take: the control bar up to half the
     /// screen (`sequence_fit_rows`); more lanes scroll.
     rows_most: f32,
@@ -585,6 +591,8 @@ impl SequencePlayback {
             slides: Default::default(),
             tall: false,
             picking_target: None,
+            location: None,
+            rows: Vec::new(),
             rows_most: LANES_MAX_H,
             lane_wheel: 0.,
             audio_player: None,
@@ -637,6 +645,7 @@ impl SequencePlayback {
                     .is_some()
             });
         playback.view = playback.fit_all();
+        playback.set_rows();
         playback
     }
 
@@ -660,8 +669,61 @@ impl SequencePlayback {
     /// The cameras in the grid, in order: those with pictures.
     /// The grid's cameras: those with pictures, or with "only recording"
     /// those of them recording now (the chosen camera alone when none is).
+    /// Whether camera `i` is shown (at the location chosen).
+    fn shows(&self, i: usize) -> bool {
+        let Some(camera) = self.cameras.get(i) else { return false };
+        match self.location.as_deref() {
+            None => true,
+            Some(crate::sequence::OTHER_LOCATION) => camera.location.is_none(),
+            Some(location) => camera.location.as_deref() == Some(location),
+        }
+    }
+
+    /// The rows: the cameras shown, each location's together.
+    fn set_rows(&mut self) {
+        let order = self.model.location_names();
+        let rank = |c: &Camera| {
+            let name = c.location.as_deref().unwrap_or(crate::sequence::OTHER_LOCATION);
+            order.iter().position(|o| o == name).unwrap_or(order.len())
+        };
+        let mut rows: Vec<usize> = (0..self.cameras.len()).filter(|&i| self.shows(i)).collect();
+        rows.sort_by_key(|&i| rank(&self.cameras[i]));
+        self.rows = rows;
+    }
+
+    /// The camera in row `row`.
+    fn row_camera(&self, row: usize) -> Option<usize> {
+        self.rows.get(row).copied()
+    }
+
+    /// The row camera `camera` is in.
+    fn camera_row(&self, camera: usize) -> Option<usize> {
+        self.rows.iter().position(|&c| c == camera)
+    }
+
+    /// Where a new location starts among the rows (each location's first row
+    /// but the first), when every camera is shown.
+    fn location_breaks(&self) -> Vec<usize> {
+        if self.location.is_some() || self.model.location_names().is_empty() {
+            return Vec::new();
+        }
+        let at = |row: usize| self.cameras[self.rows[row]].location.clone();
+        (1..self.rows.len()).filter(|&row| at(row) != at(row - 1)).collect()
+    }
+
+    /// The camera holding the sound to hear at the location shown: its own
+    /// reference's, or the sequence's.
+    fn reference_camera_here(&self) -> Option<usize> {
+        let reference = self.model.reference_at(self.location.as_deref())?;
+        let holds = |track: Option<usize>| {
+            track.is_some_and(|t| self.model.tracks[t].clips.iter().any(|c| &c.path == reference))
+        };
+        (0..self.cameras.len())
+            .find(|&i| self.shows(i) && (holds(self.cameras[i].audio) || holds(self.cameras[i].video)))
+    }
+
     fn grid_cameras(&self) -> Vec<usize> {
-        let all = self.cameras.iter().enumerate().filter(|(_, c)| c.video.is_some()).map(|(i, _)| i);
+        let all = self.cameras.iter().enumerate().filter(|(i, c)| c.video.is_some() && self.shows(*i)).map(|(i, _)| i);
         if self.recording_only {
             let now: Vec<usize> = all.filter(|c| self.recording.contains(c)).take(GRID_MAX).collect();
             return if now.is_empty() { vec![self.active] } else { now };
@@ -671,7 +733,7 @@ impl SequencePlayback {
 
     /// Whether there is more than one camera with pictures to show at once.
     fn has_grid(&self) -> bool {
-        self.cameras.iter().filter(|c| c.video.is_some()).count() > 1
+        self.cameras.iter().enumerate().filter(|(i, c)| c.video.is_some() && self.shows(*i)).count() > 1
     }
 
     /// The cameras with pictures that record at `t`, or within a second of
@@ -681,10 +743,11 @@ impl SequencePlayback {
         self.cameras
             .iter()
             .enumerate()
-            .filter(|(_, c)| {
-                c.video
-                    .and_then(|track| self.model.tracks.get(track))
-                    .is_some_and(|track| track.clips.iter().any(|clip| clip.start <= t + 1.0 && clip.end() >= t - 1.0))
+            .filter(|(i, c)| {
+                self.shows(*i)
+                    && c.video.and_then(|track| self.model.tracks.get(track)).is_some_and(|track| {
+                        track.clips.iter().any(|clip| clip.start <= t + 1.0 && clip.end() >= t - 1.0)
+                    })
             })
             .map(|(i, _)| i)
             .collect()
@@ -702,7 +765,9 @@ impl SequencePlayback {
         if self.cameras.get(self.active).is_some_and(records) {
             return self.active;
         }
-        self.cameras.iter().position(|c| c.video.is_some() && records(c)).unwrap_or(self.active)
+        (0..self.cameras.len())
+            .find(|&i| self.shows(i) && self.cameras[i].video.is_some() && records(&self.cameras[i]))
+            .unwrap_or(self.active)
     }
 
     /// The track the sound plays from, when it needs a player of its own:
@@ -729,9 +794,10 @@ impl SequencePlayback {
 
     /// Tracks whose recordings keep the sequence going: every camera's, and the sound's.
     fn playing_tracks(&self) -> Vec<usize> {
-        let mut tracks: Vec<usize> = self.cameras.iter().filter_map(|c| c.video).collect();
+        let shown = || self.cameras.iter().enumerate().filter(|(i, _)| self.shows(*i)).map(|(_, c)| c);
+        let mut tracks: Vec<usize> = shown().filter_map(|c| c.video).collect();
         if tracks.is_empty() {
-            tracks.extend(self.cameras.iter().filter_map(Self::camera_track));
+            tracks.extend(shown().filter_map(Self::camera_track));
         }
         tracks.extend(self.sound_track());
         tracks
@@ -890,11 +956,12 @@ fn clip_lines(clip: &Clip, fps: f64, one_way: bool) -> Vec<(String, bool)> {
 }
 
 /// The row (camera) each clip of `model` is drawn in.
-fn clip_rows(model: &Sequence, cameras: &[Camera]) -> std::collections::HashMap<PathBuf, usize> {
-    cameras
+fn clip_rows(seq: &SequencePlayback) -> std::collections::HashMap<PathBuf, usize> {
+    let model = &seq.model;
+    seq.rows
         .iter()
         .enumerate()
-        .filter_map(|(row, camera)| Some((row, SequencePlayback::camera_track(camera)?)))
+        .filter_map(|(row, &camera)| Some((row, SequencePlayback::camera_track(&seq.cameras[camera])?)))
         .flat_map(|(row, track)| model.tracks[track].clips.iter().map(move |clip| (clip.path.clone(), row)))
         .collect()
 }
@@ -937,6 +1004,8 @@ fn vbar_thumb(top: f32, shown: f32, total: f32, scroll: f32) -> (f32, f32) {
 /// (from where, row too, and how far, eased), and while a synchronization
 /// analyses the recordings' sound, how far each is.
 struct LaneLook {
+    /// Rows where another location starts: a line above them.
+    breaks: Vec<usize>,
     /// Pictures in video clips (tall lanes).
     tiles: Vec<LaneTile>,
     /// Sound envelopes of the files (over each file's length, in seconds).
@@ -1182,17 +1251,22 @@ impl PlayerView {
         let Some(seq) = self.sequence.as_ref().filter(|seq| seq.source.as_deref() == Some(path)) else { return };
         let before: std::collections::HashMap<PathBuf, f64> =
             seq.model.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.path.clone(), c.start))).collect();
-        let rows_before = clip_rows(&seq.model, &seq.cameras);
+        let rows_before = clip_rows(seq);
         let position = self.sequence_position().unwrap_or(0.0);
         let paused = self.sequence_paused();
         let tall = seq.tall;
+        let location = seq.location.clone();
         if !self.open_sequence(path, paused, cx) {
             return;
         }
         let Some(seq) = self.sequence.as_mut() else { return };
         seq.tall = tall;
+        if location.as_ref().is_some_and(|l| seq.model.location_names().contains(l)) {
+            seq.location = location;
+            seq.set_rows();
+        }
         let now = Instant::now();
-        let rows_now = clip_rows(&seq.model, &seq.cameras);
+        let rows_now = clip_rows(seq);
         let moved: Vec<(&PathBuf, Option<usize>)> = order
             .iter()
             .chain(before.keys().filter(|p| !order.contains(p)))
@@ -1226,7 +1300,7 @@ impl PlayerView {
         let Some(seq) = self.sequence.as_mut().filter(|seq| seq.source.as_deref() == Some(path)) else { return };
         let before: std::collections::HashMap<PathBuf, f64> =
             seq.model.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.path.clone(), c.start))).collect();
-        let rows_before = clip_rows(&seq.model, &seq.cameras);
+        let rows_before = clip_rows(seq);
         let chosen = seq.cameras.get(seq.active).map(|c| c.name.clone());
         let cameras = model.cameras();
         seq.active = chosen
@@ -1238,8 +1312,12 @@ impl PlayerView {
         }
         seq.cameras = cameras;
         seq.model = Arc::new(model);
+        if seq.location.as_ref().is_some_and(|l| !seq.model.location_names().contains(l)) {
+            seq.location = None;
+        }
+        seq.set_rows();
         let now = Instant::now();
-        let rows_now = clip_rows(&seq.model, &seq.cameras);
+        let rows_now = clip_rows(seq);
         let moved: Vec<(&PathBuf, Option<usize>)> = order
             .iter()
             .chain(before.keys().filter(|p| !order.contains(p)))
@@ -1345,10 +1423,9 @@ impl PlayerView {
         let (mut budget, mut freed, mut wanting) = (TILES_PER_FRAME, Vec::new(), false);
         let wake = seq.wake.clone().or_else(|| Some(ui_wake.clone()));
         seq.thumbs.frame += 1;
-        let rows = (0, seq.cameras.len());
-        for row in rows.0..rows.1 {
+        for row in 0..seq.rows.len() {
             let y = top + row as f32 * lane - scroll;
-            let Some(track) = seq.cameras[row].video else { continue };
+            let Some(track) = seq.cameras[seq.rows[row]].video else { continue };
             if y + lane < top || y > top + seq.rows_most {
                 continue;
             }
@@ -1924,7 +2001,7 @@ impl PlayerView {
     pub(super) fn sequence_lane_h(&self) -> f32 {
         if let Some(seq) = self.sequence.as_ref().filter(|seq| seq.tall) {
             // As tall as they fit, many of them lower, never too low for pictures.
-            let rows = seq.cameras.len().max(1) as f32;
+            let rows = seq.rows.len().max(1) as f32;
             return (seq.rows_most / rows).floor().clamp(TILE_LANE, SYNC_LANE);
         }
         let surveillance = self.sequence.as_ref().is_some_and(|seq| seq.model.wall_clock.is_some());
@@ -1937,7 +2014,7 @@ impl PlayerView {
     /// within the most the lanes take, so making them taller never makes
     /// them scroll (with very many, they scroll at the least height anyway).
     pub(super) fn sequence_lane_most(&self) -> f32 {
-        let rows = self.sequence.as_ref().map_or(1, |seq| seq.cameras.len().max(1)) as f32;
+        let rows = self.sequence.as_ref().map_or(1, |seq| seq.rows.len().max(1)) as f32;
         let most = self.sequence.as_ref().map_or(LANES_MAX_H, |seq| seq.rows_most);
         (most / rows).floor().clamp(LANE_MIN, LANE_MAX)
     }
@@ -1977,7 +2054,7 @@ impl PlayerView {
     /// less than one lane).
     fn sequence_rows_h(seq: &SequencePlayback, lane: f32) -> f32 {
         let most = if seq.tall { seq.rows_most } else { seq.rows_most.max(3. * lane) };
-        (seq.cameras.len().max(1) as f32 * lane).min(most)
+        (seq.rows.len().max(1) as f32 * lane).min(most)
     }
 
     /// The most the lanes scroll.
@@ -2103,7 +2180,7 @@ impl PlayerView {
     }
 
     fn sequence_scroll_max(seq: &SequencePlayback, lane: f32) -> f32 {
-        (seq.cameras.len() as f32 * lane - Self::sequence_rows_h(seq, lane)).max(0.)
+        (seq.rows.len() as f32 * lane - Self::sequence_rows_h(seq, lane)).max(0.)
     }
 
     /// The fullscreen controls' height with the sequence's timeline.
@@ -2647,6 +2724,10 @@ impl PlayerView {
         if index >= seq.cameras.len() {
             return;
         }
+        if !seq.shows(index) {
+            let name = seq.cameras[index].name.clone();
+            return self.osd(format!("{name} isn't at the location shown"), cx);
+        }
         if !self.program_switching {
             self.program_camera_chosen(index, t, cx);
         }
@@ -2654,7 +2735,7 @@ impl PlayerView {
         seq.active = index;
         // Its lane in sight.
         let rows_h = Self::sequence_rows_h(seq, lane);
-        let top = index as f32 * lane;
+        let top = seq.camera_row(index).unwrap_or(0) as f32 * lane;
         seq.lane_scroll = seq.lane_scroll.min(top).max(top + lane - rows_h).max(0.);
         let name = seq.cameras[index].name.clone();
         if seq.grid {
@@ -2731,6 +2812,38 @@ impl PlayerView {
         self.sequence_set_audio_player(cx);
         self.sequence_seek(t, cx);
         self.osd(label, cx);
+    }
+
+    /// Shows the cameras of `location` only (again: every camera), with the
+    /// sound of its own reference when the sound comes from the reference.
+    pub(super) fn sequence_show_location(&mut self, location: String, cx: &mut Context<Self>) {
+        let Some(t) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let location = (seq.location.as_ref() != Some(&location)).then_some(location);
+        seq.location = location.clone();
+        seq.set_rows();
+        seq.lane_scroll = 0.;
+        if !seq.shows(seq.active) {
+            let first = seq.rows.iter().copied().find(|&i| seq.cameras[i].video.is_some());
+            seq.active = first.or(seq.rows.first().copied()).unwrap_or(seq.active);
+        }
+        if matches!(seq.audio, AudioSource::Camera(i) if !seq.shows(i))
+            || (matches!(seq.audio, AudioSource::Camera(_)) && seq.reference_camera_here().is_some())
+        {
+            seq.audio = seq.reference_camera_here().map_or(AudioSource::FollowVideo, AudioSource::Camera);
+        }
+        seq.recording = seq.recording_at(t);
+        let (active, grid) = (seq.active, seq.grid);
+        if grid {
+            self.sequence_set_tiles(t, cx);
+        }
+        let was = self.program_switching;
+        self.program_switching = true;
+        self.sequence_set_camera(active, cx);
+        self.program_switching = was;
+        self.sequence_set_audio_player(cx);
+        self.sequence_seek(t, cx);
+        self.osd(location.map_or_else(|| "Every location".to_owned(), |l| format!("Location · {l}")), cx);
     }
 
     /// Jumps to the next or previous recording of the camera on screen.
@@ -3555,6 +3668,34 @@ impl PlayerView {
                 d.child(div().text_size(px(11.)).text_color(t.accent).child(status))
             })
             .child(div().flex_1())
+            // A sequence synchronized location by location: a switch each,
+            // showing only its cameras (again: all of them).
+            .children(model.location_names().into_iter().enumerate().map(|(i, name)| {
+                let on = seq.location.as_ref() == Some(&name);
+                let tip = if name == crate::sequence::OTHER_LOCATION {
+                    "Show only the cameras of no location (between the locations). Again: every camera".to_owned()
+                } else {
+                    format!("Show only the cameras at {name}, with its own reference's sound. Again: every camera")
+                };
+                let chosen = name.clone();
+                div()
+                    .id(("seq-location", i))
+                    .flex_none()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(t.accent_soft).text_color(t.text))
+                    .when(!on, |d| d.text_color(t.text_dim).hover(|s| s.bg(t.hover)))
+                    .child(name)
+                    .tooltip(tooltip(tip, t))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus);
+                        this.sequence_show_location(chosen.clone(), cx)
+                    }))
+            }))
             // A sequence NAVP synchronized: the clip to synchronize the
             // ones not in step yet to, by their sound or the camera's clock.
             .when(seq.source.is_some() && model.reference.is_some() && self.live_sync.is_none(), |d| {
@@ -3942,7 +4083,9 @@ impl PlayerView {
         let has_program = seq.source.is_some() && (seq.program.recording || !seq.program.cuts.is_empty());
         // Camera names: click to switch, the shown one highlighted.
         let mut names = div().absolute().left_0().right_0().top(px(-scroll)).flex().flex_col();
-        for (i, camera) in seq.cameras.iter().enumerate() {
+        let breaks = seq.location_breaks();
+        for (row, &i) in seq.rows.iter().enumerate() {
+            let camera = &seq.cameras[i];
             let active = i == seq.active;
             // On screen in place of the chosen camera, which isn't recording.
             let standing_in = seq.shown == Some(i) && !active;
@@ -3985,6 +4128,7 @@ impl PlayerView {
                     .px_2()
                     .cursor_pointer()
                     .text_size(px(11.))
+                    .when(breaks.contains(&row), |d| d.border_t_1().border_color(t.text_dim))
                     .when(active, |d| d.bg(t.accent_soft).text_color(t.text))
                     .when(standing_in, |d| d.bg(t.hover).text_color(t.text))
                     .when(!active && !standing_in, |d| d.text_color(t.text_dim).hover(|s| s.bg(t.hover)))
@@ -4047,8 +4191,41 @@ impl PlayerView {
                     this.program_toggle_record(cx)
                 }))
         });
+        let label_w = self.settings.sequence_label_width.clamp(LABEL_MIN, LABEL_MAX);
+        let resize = div()
+            .id("seq-names-resize")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(-3.))
+            .w(px(6.))
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    let start_x = f32::from(ev.position.x);
+                    let viewport = window.viewport_size();
+                    this.drag = Some(super::player::Drag {
+                        shield: Some(gpui::CursorStyle::ResizeLeftRight),
+                        bounds: std::rc::Rc::new(std::cell::Cell::new(Bounds::new(
+                            gpui::point(px(0.), px(0.)),
+                            viewport,
+                        ))),
+                        vertical: false,
+                        last: 0.,
+                        on_change: std::rc::Rc::new(move |this, fraction, _, _| {
+                            let x = fraction * f32::from(viewport.width);
+                            this.settings.sequence_label_width = (label_w + x - start_x).clamp(LABEL_MIN, LABEL_MAX);
+                        }),
+                        on_release: Some(std::rc::Rc::new(|this, _, _, _| this.settings.save())),
+                    });
+                    cx.notify();
+                    cx.stop_propagation();
+                }),
+            );
         let labels = div()
-            .w(px(LABEL_W))
+            .w(px(label_w))
+            .relative()
             .flex_none()
             .flex()
             .flex_col()
@@ -4073,7 +4250,8 @@ impl PlayerView {
                         cx.notify();
                     }
                 }),
-            ));
+            ))
+            .child(resize);
 
         // Ruler labels at round times of day (or of timecode).
         let span = (b - a).max(1e-3);
@@ -4151,8 +4329,8 @@ impl PlayerView {
         let hover_thumb = seq.hover_x.filter(|_| lanes_w > 0.).map(|x| {
             let at = a + (x / lanes_w).clamp(0., 1.) as f64 * (b - a);
             let row = ((seq.hover_y - top + scroll) / lane).floor();
-            let camera = if row >= 0. && (row as usize) < seq.cameras.len() { row as usize } else { seq.active };
-            (at, camera, row >= 0. && (row as usize) < seq.cameras.len())
+            let on_row = if row >= 0. { seq.row_camera(row as usize) } else { None };
+            (at, on_row.unwrap_or(seq.active), on_row.is_some())
         });
         // The clip under the pointer: how it was placed, and its clock's drift.
         let clip_info = hover_thumb.filter(|(_, _, on_row)| *on_row).and_then(|(at, row, _)| {
@@ -4325,12 +4503,14 @@ impl PlayerView {
                 })
         });
         let theme = t;
-        let cameras = seq.cameras.clone();
-        let active = seq.active;
+        // The rows' cameras, in their order.
+        let cameras: Vec<Camera> = seq.rows.iter().map(|&i| seq.cameras[i].clone()).collect();
+        let active = seq.camera_row(seq.active).unwrap_or(usize::MAX);
         let painted = model.clone();
         let in_out = self.in_out;
         let program = seq.source.is_some().then(|| seq.program.preview(position));
         let look = LaneLook {
+            breaks: seq.location_breaks(),
             hidden: self.settings.hidden_event_kinds.clone(),
             ranks: self.event_ranks(&model),
             tiles,
@@ -4343,7 +4523,7 @@ impl PlayerView {
             hovered: pick_hover,
             target: self.live_sync_of(seq).and_then(|live| live.target.clone()),
         };
-        let gutter = if seq.cameras.len() as f32 * lane > rows_h + 0.5 { VBAR_GUTTER } else { 0. };
+        let gutter = if seq.rows.len() as f32 * lane > rows_h + 0.5 { VBAR_GUTTER } else { 0. };
         let lanes_canvas = canvas(
             move |bounds, window, _| {
                 // The time runs left of the scroll bar: everything placed
@@ -4420,7 +4600,7 @@ impl PlayerView {
                         let bounds = seq.lanes.get();
                         let (x, y) = (ev.position.x - bounds.left(), ev.position.y - bounds.top());
                         let (top, shown) = (lanes_top(seq), Self::sequence_rows_h(seq, lane));
-                        let total = seq.cameras.len() as f32 * lane;
+                        let total = seq.rows.len() as f32 * lane;
                         if total > shown + 0.5 && f32::from(x) >= f32::from(bounds.size.width) && f32::from(y) >= top {
                             let max = Self::sequence_scroll_max(seq, lane);
                             let (thumb, h) = vbar_thumb(top, shown, total, seq.lane_scroll.clamp(0., max));
@@ -4513,7 +4693,7 @@ impl PlayerView {
                     if let Some(seq) = this.sequence.as_mut() {
                         let y = f32::from(ev.position.y - seq.lanes.get().top());
                         let shown = Self::sequence_rows_h(seq, lane);
-                        let total = seq.cameras.len() as f32 * lane;
+                        let total = seq.rows.len() as f32 * lane;
                         let max = Self::sequence_scroll_max(seq, lane);
                         let (_, h) = vbar_thumb(0., shown, total, 0.);
                         // The thumb follows the pointer.
@@ -5008,7 +5188,7 @@ impl PlayerView {
             return None;
         }
         let row = ((y + scroll) / lane).floor() as usize;
-        let track = SequencePlayback::camera_track(seq.cameras.get(row)?)?;
+        let track = SequencePlayback::camera_track(seq.cameras.get(seq.row_camera(row)?)?)?;
         let clip = seq.model.tracks[track].clips.iter().find(|c| c.start <= at && at < c.end())?;
         Some(clip.path.clone())
     }
@@ -5268,6 +5448,13 @@ fn paint_lanes(
         let y = row_y(row);
         if y < rows_bottom && y + lane > rows_top {
             row_rect(0., y, width, lane, t.accent_soft.opacity(0.35));
+        }
+    }
+    // Between locations, a line.
+    for &row in &look.breaks {
+        let y = row_y(row);
+        if y > rows_top && y < rows_bottom {
+            row_rect(0., y, width, 1., t.text_dim.opacity(0.8));
         }
     }
     // "Set sync target": the clip a click would choose, and the one chosen

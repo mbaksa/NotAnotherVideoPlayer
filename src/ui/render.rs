@@ -2943,6 +2943,8 @@ impl PlayerView {
                         this.playlist_previews.set_pack_rows(all);
                     }
                 }
+                // Where items were recorded, for their badges.
+                let places = this.sync_groups();
                 range
                     .map(|list_row| {
                         let display_index = match item_at(list_row) {
@@ -2966,6 +2968,8 @@ impl PlayerView {
                             PlaylistLabels::FileName
                         };
                         let (title, secondary_title) = it.labels(labels);
+                        let place = places.locations.get(&it.persistent_id).cloned();
+                        let time_of_day = places.clock.contains(&it.persistent_id);
                         let mut dur = if mode == PlaylistThumbnails::Inline {
                             this.playlist_previews
                                 .hover
@@ -3436,6 +3440,28 @@ impl PlayerView {
                                                 )
                                             }),
                                     )
+                                    // Where it was recorded (Recorded at), and
+                                    // the time-of-day camera's mark.
+                                    .when(place.is_some() || time_of_day, |d| {
+                                        let label = match (&place, time_of_day) {
+                                            (Some(place), true) => format!("{place} · time of day"),
+                                            (Some(place), false) => place.clone(),
+                                            (None, _) => "Time of day".to_owned(),
+                                        };
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .max_w(px(120.))
+                                                .truncate()
+                                                .px_1()
+                                                .rounded(px(3.))
+                                                .border_1()
+                                                .border_color(t.accent.opacity(0.6))
+                                                .text_size(px(10.))
+                                                .text_color(t.accent)
+                                                .child(label),
+                                        )
+                                    })
                                     .when(
                                         (!mode.inline() && (cached.video.is_some() || cached.audio))
                                             || (it.video_stream.is_some() && it.has_subtitles),

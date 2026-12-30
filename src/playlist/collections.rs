@@ -272,6 +272,10 @@ pub(crate) struct SyncGroups {
     /// other clips count too).
     #[serde(default, skip_serializing_if = "std::collections::HashSet::is_empty")]
     pub clock: std::collections::HashSet<PlaylistItemId>,
+    /// The real time of day (seconds counted as if UTC) one of the
+    /// time-of-day camera's recordings started at, when its clock was wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_start: Option<(PlaylistItemId, i64)>,
 }
 
 impl SyncGroups {

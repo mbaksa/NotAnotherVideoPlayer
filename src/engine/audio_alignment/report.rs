@@ -241,6 +241,7 @@ mod tests {
             island: None,
             clock_only: false,
             location: None,
+            location_reference: false,
         }
     }
 
