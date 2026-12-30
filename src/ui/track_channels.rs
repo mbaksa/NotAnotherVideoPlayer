@@ -66,9 +66,16 @@ pub(super) struct ChannelWaves {
     inbox: Arc<parking_lot::Mutex<Vec<WaveRead>>>,
     queue: Arc<parking_lot::Mutex<Vec<(PathBuf, AudioChannel)>>>,
     working: Arc<AtomicBool>,
+    /// The files playing now: theirs are made first.
+    playing: Arc<parking_lot::Mutex<Vec<PathBuf>>>,
 }
 
 impl ChannelWaves {
+    /// The files playing now, whose channels go first.
+    pub fn set_playing(&self, files: Vec<PathBuf>) {
+        *self.playing.lock() = files;
+    }
+
     pub fn get(
         &mut self,
         path: &Path,
@@ -90,11 +97,20 @@ impl ChannelWaves {
         self.queue.lock().push(key);
         if !self.working.swap(true, Ordering::AcqRel) {
             let (queue, inbox, working) = (self.queue.clone(), self.inbox.clone(), self.working.clone());
+            let playing = self.playing.clone();
             let (cfg, directory) = (cfg.clone(), directory.to_path_buf());
             let spawned = std::thread::Builder::new().name("channel-waves".into()).spawn(move || {
                 super::background_priority::lower();
                 loop {
-                    let next = queue.lock().pop();
+                    // The files playing first, else the latest asked.
+                    let next = {
+                        let mut queue = queue.lock();
+                        let playing = playing.lock();
+                        match queue.iter().rposition(|(path, _)| playing.contains(path)) {
+                            Some(at) => Some(queue.remove(at)),
+                            None => queue.pop(),
+                        }
+                    };
                     let Some((path, channel)) = next else {
                         working.store(false, Ordering::Release);
                         // Asked for meanwhile: go on.
@@ -204,7 +220,22 @@ impl PlayerView {
         let mut waves = HashMap::new();
         let (cfg, directory) = (self.engine_config(), self.settings.thumbnail_cache_dir());
         let wake = self.player.ui_waker();
+        let now = self.sequence_position();
         let Some(seq) = self.sequence.as_mut() else { return waves };
+        // The clips at the playhead, of the tracks opened.
+        let playing: Vec<PathBuf> = now
+            .map(|t| {
+                (0..seq.cameras.len())
+                    .filter(|&i| seq.opened.contains(&seq.cameras[i].name))
+                    .filter_map(|i| SequencePlayback::camera_track(&seq.cameras[i]))
+                    .filter_map(|track| {
+                        let clip = seq.model.clip_at(track, t)?;
+                        Some(seq.model.tracks[track].clips[clip].path.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        seq.channel_waves.set_playing(playing.clone());
         let wanted: Vec<(PathBuf, AudioChannel)> = seq
             .rows
             .iter()
@@ -217,7 +248,7 @@ impl PlayerView {
                 seq.model.tracks[track]
                     .clips
                     .iter()
-                    .filter(move |c| c.start <= b && c.end() >= a)
+                    .filter(|c| (c.start <= b && c.end() >= a) || playing.contains(&c.path))
                     .map(move |c| (c.path.clone(), channel))
             })
             .collect();
