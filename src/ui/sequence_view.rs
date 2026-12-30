@@ -2864,7 +2864,17 @@ impl PlayerView {
                     };
                     let setter: SizeSetter = Box::new(player.sizes_setter());
                     let lut = player.color_transform().map(|r| r.label);
-                    (camera, seq.cameras[camera].name.clone(), records, waiting, lut, setter)
+                    // A surveillance camera's stream shown (HQ/LQ), from the file playing.
+                    let stream = player
+                        .with_state(|s| match &s.source {
+                            Some(crate::engine::MediaSource::File(path)) => {
+                                crate::engine::audio_alignment::is_low_stream(path)
+                            }
+                            _ => None,
+                        })
+                        .filter(|_| records)
+                        .map(|low| if low { "LQ" } else { "HQ" });
+                    (camera, seq.cameras[camera].name.clone(), records, waiting, (lut, stream), setter)
                 })
                 .collect(),
         )
@@ -6247,7 +6257,8 @@ fn paint_lanes(
 /// A grid cell for the chrome: camera, name, whether it records now,
 /// whether its picture is from before a jump still under way, the color
 /// transform applied to it, and the size setter of the player drawing it.
-pub(super) type GridCell = (usize, String, bool, bool, Option<String>, SizeSetter);
+/// A grid cell: camera, name, records, waiting, (LUT label, stream shown), sizes.
+pub(super) type GridCell = (usize, String, bool, bool, (Option<String>, Option<&'static str>), SizeSetter);
 
 /// Sets a grid camera's sizes: its cell's, and the whole picture's, which
 /// the focus key may make it (`Controls::room_size`).

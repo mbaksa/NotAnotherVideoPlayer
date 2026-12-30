@@ -183,6 +183,21 @@ fn recorder_root(path: &Path) -> PathBuf {
 /// See `audio_alignment::stream_variant`. Reolink names both streams of a
 /// moment alike but for M/S and what follows the start time (end time,
 /// flags, size): `Rec{M|S}{lens}A_DST20260705_140658_…`.
+/// Which of a surveillance camera's streams `path` is, by its name: the
+/// smaller (`true`, Reolink's `RecS…`) or the main one (`RecM…`).
+pub(super) fn is_low_stream(path: &Path) -> Option<bool> {
+    let name = path.file_name()?.to_str()?;
+    let bytes = name.as_bytes();
+    if !name.starts_with("Rec") || bytes.len() < 30 || bytes[6] != b'_' {
+        return None;
+    }
+    match bytes[3] {
+        b'S' => Some(true),
+        b'M' => Some(false),
+        _ => None,
+    }
+}
+
 pub(super) fn stream_variant(path: &Path, low: bool) -> Option<PathBuf> {
     use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};

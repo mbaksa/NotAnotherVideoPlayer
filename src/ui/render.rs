@@ -750,7 +750,7 @@ impl PlayerView {
         let grid_cells = self.sequence_grid_cells();
         let grid_n = grid_cells.as_ref().map_or(0, Vec::len);
         #[allow(clippy::type_complexity)]
-        let grid_labels: Vec<(usize, String, bool, bool, Option<String>)> = grid_cells
+        let grid_labels: Vec<GridLabel> = grid_cells
             .iter()
             .flatten()
             .map(|(camera, name, records, waiting, lut, _)| (*camera, name.clone(), *records, *waiting, lut.clone()))
@@ -5809,9 +5809,12 @@ fn video_cache_label(spec: crate::engine::thumbnails::ThumbnailSpec) -> String {
     format!("Cached filmstrip: {} x {} px, {} requested samples", spec.width, spec.height, spec.count)
 }
 
+/// A cell's camera, name, records, waiting, LUT label and stream shown.
+type GridLabel = (usize, String, bool, bool, (Option<String>, Option<&'static str>));
+
 /// What a sequence's grid shows over its cameras' pictures (see `grid_labels`).
 struct GridLabels {
-    labels: Vec<(usize, String, bool, bool, Option<String>)>,
+    labels: Vec<GridLabel>,
     n: usize,
     focus: Option<usize>,
     inset: super::picture::Corner,
@@ -5829,7 +5832,7 @@ impl PlayerView {
         let mut cells: Vec<_> = grid_labels.into_iter().enumerate().collect();
         // The large cell beneath, so the small ones over it take their clicks.
         cells.sort_by_key(|(i, _)| Some(*i) != grid_focus);
-        for (i, (camera, name, records, waiting, lut)) in cells {
+        for (i, (camera, name, records, waiting, (lut, stream))) in cells {
             let cell = super::picture::grid_cell(whole, grid_n, grid_focus, grid_inset, i);
             let picked = chosen == Some(camera);
             let small = grid_focus.is_some_and(|f| f != i);
@@ -5881,6 +5884,29 @@ impl PlayerView {
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .child("LUT")
                                             .tooltip(tooltip(format!("Color transform: {label}"), t)),
+                                    )
+                                })
+                                // A surveillance camera's stream shown.
+                                .when_some(stream, |d, label| {
+                                    d.child(
+                                        div()
+                                            .id(("grid-stream", i))
+                                            .flex_none()
+                                            .px(px(3.))
+                                            .rounded(px(2.))
+                                            .border_1()
+                                            .border_color(gpui::rgba(0xffffffb0))
+                                            .text_size(px(if small { 8. } else { 9. }))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(label)
+                                            .tooltip(tooltip(
+                                                if label == "LQ" {
+                                                    "Shown from the camera's smaller stream"
+                                                } else {
+                                                    "Shown from the camera's main stream"
+                                                },
+                                                t,
+                                            )),
                                     )
                                 }),
                         ),

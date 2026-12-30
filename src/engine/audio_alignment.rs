@@ -2677,6 +2677,12 @@ pub fn stream_variant(path: &Path, low: bool) -> Option<std::path::PathBuf> {
     names::stream_variant(path, low)
 }
 
+/// Whether `path` is a surveillance camera's smaller stream (`Some(true)`)
+/// or its main one (`Some(false)`), by its name; `None` for other files.
+pub fn is_low_stream(path: &Path) -> Option<bool> {
+    names::is_low_stream(path)
+}
+
 pub fn file_events(path: &Path, duration: f64) -> Vec<FileEvent> {
     let Some(name) = names::parse(path) else { return Vec::new() };
     let start = name.start;
