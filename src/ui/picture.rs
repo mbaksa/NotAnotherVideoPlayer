@@ -566,15 +566,26 @@ pub fn picture_rect(
     scale: f32,
 ) -> Bounds<Pixels> {
     let r = video_rect(area, shape, aspect, zoom);
-    let (iw, ih) = (fsize.0 as f32 / scale, fsize.1 as f32 / scale);
     let (rw, rh) = (f32::from(r.size.width), f32::from(r.size.height));
-    if (rw - iw).abs() <= 1.0 / scale + 0.01 && (rh - ih).abs() <= 1.0 / scale + 0.01 {
-        let x = f32::from(r.origin.x) + (rw - iw) / 2.0;
-        let y = f32::from(r.origin.y) + (rh - ih) / 2.0;
-        Bounds::new(point(px((x * scale).round() / scale), px((y * scale).round() / scale)), size(px(iw), px(ih)))
-    } else {
-        r
+    let near = |(w, h): (f32, f32)| (rw - w).abs() <= 1.0 / scale + 0.01 && (rh - h).abs() <= 1.0 / scale + 0.01;
+    let centered = |(w, h): (f32, f32)| {
+        let x = f32::from(r.origin.x) + (rw - w) / 2.0;
+        let y = f32::from(r.origin.y) + (rh - h) / 2.0;
+        Bounds::new(point(px((x * scale).round() / scale), px((y * scale).round() / scale)), size(px(w), px(h)))
+    };
+    let own = (fsize.0 as f32 / scale, fsize.1 as f32 / scale);
+    if near(own) {
+        return centered(own);
     }
+    // A picture made for another size (the first after a layout change):
+    // drawn where and as large as the one made for this size will be (the
+    // presenter's even width, the height from the shape), so the picture
+    // doesn't move by a pixel when that one comes.
+    let ew = (rw * scale).round();
+    let ew = if ew % 2.0 == 1.0 { ew - 1.0 } else { ew };
+    let eh = if shape > 0.0 { (ew / shape as f32).round() } else { (rh * scale).round() };
+    let expected = (ew / scale, eh / scale);
+    if ew >= 2.0 && near(expected) { centered(expected) } else { r }
 }
 
 /// Everything in the window but the picture: rendered by `PlayerView` and
