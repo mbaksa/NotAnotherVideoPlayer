@@ -442,6 +442,7 @@ impl PlayerView {
             MenuItem::Action { run, .. } => Some(run.clone()),
             _ => None,
         };
+        let submenu_label = label.clone();
         let waveform = label.contains("waveform") && (label.starts_with("Generate") || label.starts_with("Regenerate"));
         let picture = label.starts_with("Generate") && label.contains("playlist thumbnail");
         let filmstrip =
@@ -503,7 +504,13 @@ impl PlayerView {
                                 this.note_activity(cx);
                             }
                         } else if let Some(menu) = this.menu.as_mut() {
-                            menu.open_path = vec![index];
+                            // By its label: the panel's list may differ from the
+                            // menu's ("Edit title" is left out), so `index` can
+                            // be off by one and open the submenu before it.
+                            let own = menu.items.iter().position(
+                                |item| matches!(item, MenuItem::Submenu { label: l, .. } if *l == submenu_label),
+                            );
+                            menu.open_path = vec![own.unwrap_or(index)];
                         }
                         cx.notify();
                     },
