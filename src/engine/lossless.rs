@@ -95,6 +95,227 @@ pub fn keyframes(path: &Path, cache_dir: &Path, stop: &AtomicBool) -> anyhow::Re
     Ok(Keyframes { times })
 }
 
+/// What the keyframes' strip shows besides the places a cut can start:
+/// I-frames of open GOPs (whole pictures, but those after them may lean on
+/// the GOP before, so no clean start) and damaged packets, in player time.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct FrameMarks {
+    pub open: Vec<f64>,
+    pub damaged: Vec<f64>,
+}
+
+/// The kind of picture a video packet starts, from its first slice's NAL
+/// header (H.264, HEVC).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Picture {
+    /// IDR (HEVC: IDR, BLA without leading pictures): a clean start.
+    Clean,
+    /// An I-frame pictures after it may lean past (H.264 non-IDR I, HEVC CRA/BLA).
+    Open,
+    Other,
+}
+
+/// The NAL units of `data`: Annex B (start codes) or each `len_size`
+/// bytes of length first.
+fn nal_units(data: &[u8], len_size: usize) -> Vec<&[u8]> {
+    let mut units = Vec::new();
+    if data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1]) {
+        let mut starts = Vec::new();
+        let mut i = 0;
+        while i + 3 <= data.len() {
+            if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+                starts.push(i + 3);
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        for (k, &s) in starts.iter().enumerate() {
+            let e = starts.get(k + 1).map_or(data.len(), |&n| n - 3);
+            units.push(&data[s..e.max(s)]);
+        }
+        return units;
+    }
+    let mut i = 0;
+    while len_size > 0 && i + len_size <= data.len() {
+        let n = data[i..i + len_size].iter().fold(0usize, |a, &b| (a << 8) | usize::from(b));
+        i += len_size;
+        if n == 0 || i + n > data.len() {
+            break;
+        }
+        units.push(&data[i..i + n]);
+        i += n;
+    }
+    units
+}
+
+/// Exp-Golomb numbers from the start of a slice header (emulation
+/// prevention bytes skipped).
+struct Bits<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl Bits<'_> {
+    fn bit(&mut self) -> Option<u32> {
+        let byte = *self.data.get(self.bit / 8)?;
+        let b = (byte >> (7 - self.bit % 8)) & 1;
+        self.bit += 1;
+        Some(u32::from(b))
+    }
+
+    fn ue(&mut self) -> Option<u32> {
+        let mut zeros = 0;
+        while self.bit()? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        let mut v = 0u32;
+        for _ in 0..zeros {
+            v = (v << 1) | self.bit()?;
+        }
+        Some((1u32 << zeros) - 1 + v)
+    }
+}
+
+fn unescape(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len().min(64));
+    let mut zeros = 0;
+    for &b in data.iter().take(64) {
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        out.push(b);
+    }
+    out
+}
+
+fn picture_kind(data: &[u8], len_size: usize, hevc: bool) -> Picture {
+    for nal in nal_units(data, len_size) {
+        let Some(&head) = nal.first() else { continue };
+        if hevc {
+            let kind = (head >> 1) & 0x3f;
+            if kind < 32 {
+                return match kind {
+                    18..=20 => Picture::Clean,
+                    16 | 17 | 21 => Picture::Open,
+                    _ => Picture::Other,
+                };
+            }
+        } else {
+            match head & 0x1f {
+                5 => return Picture::Clean,
+                1 => {
+                    // first_mb_in_slice, then slice_type: I is 2 or 7 (SI 4, 9).
+                    let bytes = unescape(&nal[1..]);
+                    let mut bits = Bits { data: &bytes, bit: 0 };
+                    let kind = bits.ue().and_then(|_| bits.ue());
+                    return if matches!(kind, Some(2 | 4 | 7 | 9)) { Picture::Open } else { Picture::Other };
+                }
+                _ => {}
+            }
+        }
+    }
+    Picture::Other
+}
+
+/// The length of NAL lengths in `extradata` (avcC, hvcC), if it is one.
+fn nal_length_size(extradata: &[u8], hevc: bool) -> usize {
+    if hevc {
+        if extradata.len() > 22 && extradata[0] == 1 { usize::from(extradata[21] & 3) + 1 } else { 4 }
+    } else if extradata.len() > 5 && extradata[0] == 1 {
+        usize::from(extradata[4] & 3) + 1
+    } else {
+        4
+    }
+}
+
+/// The open-GOP I-frames and damaged packets of `path`'s video: every
+/// packet read once (no decoding), kept in `cache_dir` by file, size and
+/// change time. H.264 and HEVC pictures are told by their NAL headers
+/// (an open-GOP I-frame may be among the places a cut can start, in
+/// containers flagging every I-frame); other codecs' key-flagged packets
+/// that aren't in `cut` (the places a cut can start) count as open.
+pub fn frame_marks(path: &Path, cut: &[f64], cache_dir: &Path, stop: &AtomicBool) -> anyhow::Result<FrameMarks> {
+    let meta = std::fs::metadata(path)?;
+    let stamp = format!(
+        "{}\u{1f}{}\u{1f}{}",
+        path.display(),
+        meta.len(),
+        meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs())
+    );
+    let hash = stamp.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let file = cache_dir.join("frame-marks").join(format!("v1-{hash:016x}.json"));
+    if let Ok(bytes) = std::fs::read(&file)
+        && let Ok(marks) = serde_json::from_slice::<FrameMarks>(&bytes)
+    {
+        return Ok(marks);
+    }
+    let ic = super::demux::open_packet_input(path)?;
+    let video = video_stream(&ic).ok_or_else(|| anyhow::anyhow!("no video"))?;
+    let start = start_of(&ic);
+    let (tb, codec, extradata) = unsafe {
+        let st = &*ic.stream(video);
+        let par = &*st.codecpar;
+        let extra = if par.extradata.is_null() {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(par.extradata, par.extradata_size.max(0) as usize).to_vec()
+        };
+        (st.time_base, par.codec_id, extra)
+    };
+    let hevc = codec == ff::AVCodecID::AV_CODEC_ID_HEVC;
+    let parsed = hevc || codec == ff::AVCodecID::AV_CODEC_ID_H264;
+    let len_size = nal_length_size(&extradata, hevc);
+    let mut marks = FrameMarks::default();
+    let mut packet = Packet::new();
+    loop {
+        anyhow::ensure!(!stop.load(Ordering::Relaxed), "stopped");
+        packet.unref();
+        if unsafe { ff::av_read_frame(ic.0, packet.0) } < 0 {
+            break;
+        }
+        if packet.stream_index() as usize != video {
+            continue;
+        }
+        let ts = if packet.pts() != ff::AV_NOPTS_VALUE { packet.pts() } else { packet.dts() };
+        if ts == ff::AV_NOPTS_VALUE {
+            continue;
+        }
+        let t = av::ts_to_secs(ts, tb) - start;
+        let (flags, data) = unsafe {
+            let p = &*packet.0;
+            let data =
+                if p.data.is_null() { &[][..] } else { std::slice::from_raw_parts(p.data, p.size.max(0) as usize) };
+            (p.flags, data)
+        };
+        if flags & ff::AV_PKT_FLAG_CORRUPT as c_int != 0 || data.is_empty() {
+            marks.damaged.push(t);
+        }
+        let open = if parsed {
+            picture_kind(data, len_size, hevc) == Picture::Open
+        } else {
+            flags & ff::AV_PKT_FLAG_KEY as c_int != 0 && !cut.iter().any(|&k| (k - t).abs() < 1e-3)
+        };
+        if open {
+            marks.open.push(t);
+        }
+    }
+    marks.open.sort_by(f64::total_cmp);
+    marks.damaged.sort_by(f64::total_cmp);
+    if let Some(dir) = file.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+        && let Ok(json) = serde_json::to_vec(&marks)
+    {
+        let _ = std::fs::write(&file, json);
+    }
+    Ok(marks)
+}
+
 /// The first video packet's pts − dts (its reorder delay), in its time base.
 fn first_reorder_delay(ic: &av::FormatCtx, stream: usize) -> Option<i64> {
     let mut packet = Packet::new();
@@ -940,6 +1161,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pictures_are_told_by_their_nal_headers() {
+        let nal = |b: &[u8]| [&[0, 0, 0, b.len() as u8][..], b].concat();
+        // H.264: IDR; non-IDR I (slice_type 7); P (5), after an AUD.
+        assert_eq!(picture_kind(&nal(&[0x65, 0x88]), 4, false), Picture::Clean);
+        assert_eq!(picture_kind(&[nal(&[0x09, 0x10]), nal(&[0x41, 0x88])].concat(), 4, false), Picture::Open);
+        assert_eq!(picture_kind(&nal(&[0x41, 0x98]), 4, false), Picture::Other);
+        // Annex B as in MPEG-TS.
+        assert_eq!(picture_kind(&[0, 0, 0, 1, 0x41, 0x88], 4, false), Picture::Open);
+        // HEVC: IDR_W_RADL (19), CRA (21), TRAIL_R (1).
+        assert_eq!(picture_kind(&nal(&[0x26, 0x01]), 4, true), Picture::Clean);
+        assert_eq!(picture_kind(&nal(&[0x2a, 0x01]), 4, true), Picture::Open);
+        assert_eq!(picture_kind(&nal(&[0x02, 0x01]), 4, true), Picture::Other);
+    }
+
+    #[test]
     fn keyframes_put_in_on_the_nearest_and_leave_out() {
         let k = Keyframes { times: vec![0.0, 2.0, 4.0, 6.0] };
         assert_eq!(k.nearest(2.9), Some(2.0));
@@ -973,6 +1209,15 @@ mod tests {
         for (f, s) in fast.times.iter().zip(&scanned).take(6) {
             eprintln!("  {f:.4} {s:.4}");
         }
+        let t0 = std::time::Instant::now();
+        let marks = frame_marks(&src, &fast.times, &cache, &stop)?;
+        eprintln!(
+            "marks: {} open-GOP I-frames, {} damaged, in {:?}; first open {:?}",
+            marks.open.len(),
+            marks.damaged.len(),
+            t0.elapsed(),
+            &marks.open[..marks.open.len().min(4)]
+        );
         let (i, o) = fast.snap(a, b);
         eprintln!("asked {a}–{b}, snapped {i:.4}–{o:.4}");
         let t0 = std::time::Instant::now();

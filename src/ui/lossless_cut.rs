@@ -19,6 +19,7 @@ use std::sync::atomic::AtomicBool;
 
 type Found = Arc<parking_lot::Mutex<Option<Result<Keyframes, String>>>>;
 type EndSlot = Arc<parking_lot::Mutex<Option<f64>>>;
+type FramesSlot = Arc<parking_lot::Mutex<Option<Result<lossless::FrameMarks, String>>>>;
 
 /// The playing file's keyframes: being read, read, or not to be had.
 #[derive(Default)]
@@ -37,6 +38,10 @@ pub(super) struct KeyframeMarks {
     finding_end: Option<(PathBuf, f64, EndSlot)>,
     /// The dialog's choices.
     pub(super) draft: Option<CutDraft>,
+    /// Open-GOP I-frames and damaged packets of a file, read only while
+    /// the keyframes' strip shows, and the reading.
+    frames: Option<(PathBuf, Arc<lossless::FrameMarks>)>,
+    frames_reading: Option<(PathBuf, FramesSlot, Arc<AtomicBool>)>,
 }
 
 /// Export without Recompression's choices.
@@ -55,6 +60,9 @@ pub(super) struct CutDraft {
 impl Drop for KeyframeMarks {
     fn drop(&mut self) {
         if let Some((_, stop)) = &self.reading {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some((_, _, stop)) = &self.frames_reading {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -83,6 +91,7 @@ impl PlayerView {
     /// From `tick`: starts reading the playing file's keyframes when they
     /// are wanted, and takes them when read.
     pub(super) fn keyframes_tick(&mut self, cx: &mut Context<Self>) {
+        self.frame_marks_tick(cx);
         let file = if self.keyframes_wanted() { self.cut_file() } else { None };
         let marks = &mut self.keyframe_marks;
         if file.is_none() && marks.reading.is_none() {
@@ -128,6 +137,57 @@ impl PlayerView {
             self.snap_in_out_to_keyframes();
         }
         cx.notify();
+    }
+
+    /// Reads the open-GOP I-frames and damaged packets of the file playing
+    /// while the keyframes' strip shows (and only then: every packet is
+    /// read); stops when it hides.
+    fn frame_marks_tick(&mut self, cx: &mut Context<Self>) {
+        let wanted =
+            if self.keyframe_strip_shown() && self.keyframes_here().is_some() { self.cut_file() } else { None };
+        let marks = &mut self.keyframe_marks;
+        let Some(file) = wanted else {
+            if let Some((_, _, stop)) = marks.frames_reading.take() {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            return;
+        };
+        if marks.frames.as_ref().is_some_and(|(p, _)| *p == file) {
+            return;
+        }
+        if let Some((path, slot, stop)) = &marks.frames_reading {
+            if *path != file {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                marks.frames_reading = None;
+            } else {
+                let Some(result) = slot.lock().take() else { return };
+                let path = path.clone();
+                marks.frames_reading = None;
+                match result {
+                    Ok(found) => marks.frames = Some((path, Arc::new(found))),
+                    Err(e) => {
+                        log::info!("frame marks: {e}");
+                        // Nothing more to show: don't read it again.
+                        marks.frames = Some((path, Default::default()));
+                    }
+                }
+                cx.notify();
+                return;
+            }
+        }
+        let cut = marks.ready.as_ref().map(|k| k.times.clone()).unwrap_or_default();
+        let slot: FramesSlot = Default::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sl, st, path) = (slot.clone(), stop.clone(), file.clone());
+        let cache = self.settings.thumbnail_cache_dir();
+        let spawned = std::thread::Builder::new().name("frame-marks".into()).spawn(move || {
+            let result = lossless::frame_marks(&path, &cut, &cache, &st).map_err(|e| format!("{e:#}"));
+            *sl.lock() = Some(result);
+        });
+        if spawned.is_ok() {
+            log::info!("frame marks: reading {}", file.display());
+            marks.frames_reading = Some((file, slot, stop));
+        }
     }
 
     /// While the dialog is open: where its copy ends, found off the UI
@@ -242,27 +302,51 @@ impl PlayerView {
             return None;
         }
         let k = self.keyframes_here()?;
-        let fractions: Vec<f32> = k.times.iter().map(|&t| at(t)).collect();
+        let file = self.cut_file();
+        let frames =
+            self.keyframe_marks.frames.as_ref().filter(|(p, _)| Some(p) == file.as_ref()).map(|(_, f)| f.clone());
+        let near = |list: &[f64], t: f64| {
+            let i = list.partition_point(|&x| x < t - 1e-3);
+            list.get(i).is_some_and(|&x| (x - t).abs() < 1e-3)
+        };
+        // Clean starts full height; open-GOP I-frames (also when the
+        // container counts them among its keyframes) dimmer and shorter;
+        // damaged packets red, drawn last.
+        let mut clean = Vec::new();
+        let mut open = Vec::new();
+        for &t in &k.times {
+            if frames.as_ref().is_some_and(|f| near(&f.open, t)) { open.push(at(t)) } else { clean.push(at(t)) }
+        }
+        if let Some(f) = &frames {
+            open.extend(f.open.iter().filter(|&&t| !near(&k.times, t)).map(|&t| at(t)));
+        }
+        let damaged: Vec<f32> = frames.as_ref().map_or_else(Vec::new, |f| f.damaged.iter().map(|&t| at(t)).collect());
+        let dim = gpui::rgba(0xffffff60);
+        let red = gpui::rgba(0xff4a3dff);
         Some(
             canvas(
                 |_, _, _| (),
                 move |bounds: Bounds<Pixels>, _, window, _| {
                     let scale = window.scale_factor();
                     let width = f32::from(bounds.size.width);
-                    let mut last = i64::MIN;
-                    for f in &fractions {
-                        let column = (f.clamp(0.0, 1.0) * width * scale).round() as i64;
-                        if column == last {
-                            continue;
+                    let one = px(1.0 / scale);
+                    let full = bounds.size.height;
+                    let mut draw = |fractions: &[f32], color: Rgba, h: Pixels, w: Pixels| {
+                        let mut last = i64::MIN;
+                        for f in fractions {
+                            let column = (f.clamp(0.0, 1.0) * width * scale).round() as i64;
+                            if column == last {
+                                continue;
+                            }
+                            last = column;
+                            let x = bounds.origin.x + px(column as f32 / scale);
+                            let y = bounds.origin.y + (full - h);
+                            window.paint_quad(fill(Bounds::new(point(x, y), size(w, h)), color));
                         }
-                        last = column;
-                        let x = bounds.origin.x + px(column as f32 / scale);
-                        let one = px(1.0 / scale);
-                        window.paint_quad(fill(
-                            Bounds::new(point(x, bounds.origin.y), size(one, bounds.size.height)),
-                            color,
-                        ));
-                    }
+                    };
+                    draw(&open, dim, full * 0.6, one);
+                    draw(&clean, color, full, one);
+                    draw(&damaged, red, full, one * 2.0);
                 },
             )
             .absolute()

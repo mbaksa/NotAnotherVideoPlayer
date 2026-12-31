@@ -1870,15 +1870,11 @@ impl PlayerView {
         // the moment they are asked for (the bar keeps its height while
         // they are read).
         let keyframe_strip = self.keyframe_strip_shown().then(|| {
-            div()
-                .absolute()
-                .left_0()
-                .bottom(px(18.))
-                .w_full()
-                .h(px(KEYFRAME_STRIP))
-                .rounded(px(2.))
-                .bg(t.track)
-                .children(self.keyframe_ticks(&at, KEYFRAME_STRIP, gpui::rgba(0xffffffd8)))
+            div().absolute().left_0().bottom(px(18.)).w_full().h(px(KEYFRAME_STRIP)).children(self.keyframe_ticks(
+                &at,
+                KEYFRAME_STRIP,
+                gpui::rgba(0xffffffd8),
+            ))
         });
         // The filmstrip's room stays while its pictures are still to come
         // (in a window, so the bar keeps its height and the window its
