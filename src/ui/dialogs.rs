@@ -6788,12 +6788,14 @@ impl PlayerView {
                         .chain(ClipColor::ALL.into_iter().map(|color| (color.name().to_owned(), Some(color))))
                         .collect();
                     // The color itself before its name; Default is the
-                    // lanes' own: blue for video, green for sound.
-                    let swatch = |rgb: u32| div().flex_1().h_full().bg(gpui::rgb(rgb));
+                    // lanes' own: blue for video above, green for sound
+                    // below (as the timeline has them).
+                    let swatch = |rgb: u32| div().flex_1().w_full().bg(gpui::rgb(rgb));
                     let square = div()
                         .size(px(16.))
                         .flex_none()
                         .flex()
+                        .flex_col()
                         .rounded(px(3.))
                         .overflow_hidden()
                         .border_1()
