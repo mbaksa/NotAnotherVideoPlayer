@@ -5874,6 +5874,42 @@ impl PlayerView {
                 .text_color(t.text)
                 .text_size(px(13.))
                 .font_family(".SystemUIFont")
+                // A slider held (the seek bar…) follows the pointer beyond
+                // the window too, and lets go where the button goes up.
+                .when(self.drag.is_some(), |d| {
+                    let view = cx.entity().downgrade();
+                    d.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |_, _, window, _| {
+                                let moved = view.clone();
+                                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                                    // Within the window the root's own handler has it.
+                                    let size = window.viewport_size();
+                                    let inside = ev.position.x >= px(0.)
+                                        && ev.position.y >= px(0.)
+                                        && ev.position.x < size.width
+                                        && ev.position.y < size.height;
+                                    if phase != gpui::DispatchPhase::Bubble || inside {
+                                        return;
+                                    }
+                                    let _ = moved.update(cx, |this, cx| {
+                                        this.handle_drag_move(ev, window, cx);
+                                    });
+                                });
+                                let up = view.clone();
+                                window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, window, cx| {
+                                    if phase != gpui::DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                                        return;
+                                    }
+                                    let _ = up.update(cx, |this, cx| this.end_drag(window, cx));
+                                });
+                            },
+                        )
+                        .absolute()
+                        .size_0(),
+                    )
+                })
                 .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                     if this.validate_collection_scrub(window, cx) {
                         cx.notify();

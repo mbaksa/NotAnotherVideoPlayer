@@ -349,10 +349,52 @@ struct GraphKey {
     serial: i32,
 }
 
+/// A graph kept across seeks (see [`kept_across_seeks`]) sees timestamps
+/// that only go on: each picture gets the next one, and what came out is
+/// mapped back to its own time and seek (serial) here.
+#[derive(Default)]
+struct Retimed {
+    next: i64,
+    /// Given timestamp (input time base), the picture's own time, its serial.
+    given: std::collections::VecDeque<(i64, f64, i32)>,
+}
+
+impl Retimed {
+    fn give(&mut self, frame: &mut Frame, pts: f64, serial: i32) {
+        let ts = self.next;
+        unsafe { (*frame.0).pts = ts };
+        self.next = ts + frame.raw().duration.max(1);
+        self.given.push_back((ts, pts, serial));
+        // Graphs hold a frame or two: anything far older is gone.
+        while self.given.len() > 64 {
+            self.given.pop_front();
+        }
+    }
+
+    /// The time and serial of a picture that came out at `ts` (`otb`),
+    /// given in `tb`.
+    fn take(&mut self, ts: i64, otb: ff::AVRational, tb: ff::AVRational) -> Option<(f64, i32)> {
+        let ts = unsafe { ff::av_rescale_q(ts, otb, tb) };
+        let i = self.given.iter().position(|(g, ..)| (g - ts).abs() <= 1)?;
+        let (_, pts, serial) = self.given[i];
+        self.given.drain(..=i);
+        Some((pts, serial))
+    }
+}
+
+/// Whether a graph is kept across seeks: libplacebo's (upscaling, the
+/// color transform on the GPU) take 400–500 ms to build when FFmpeg's
+/// Vulkan device isn't shared, which every keyframe jump paid. Not with
+/// filters that hold pictures from before a seek (deinterlacers, denoise).
+fn kept_across_seeks(chain: &Chain) -> bool {
+    (chain.upscale.is_some() || chain.gpu_lut) && !["bwdif", "yadif", "hqdn3d"].iter().any(|f| chain.desc.contains(f))
+}
+
 pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, stop: Arc<AtomicBool>) {
     let mut frame = Frame::new();
     let mut filtered = Frame::new();
     let mut graph: Option<(GraphKey, Graph)> = None;
+    let mut retimed: Option<Retimed> = None;
     let mut adj_gen = u64::MAX;
     let mut adj = VideoAdjust::default();
     let frame_dur =
@@ -434,7 +476,13 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                     g.push_eof();
                     let otb = g.out_time_base();
                     while g.pull(&mut filtered) {
-                        let p = av::ts_to_secs(filtered.raw().pts, otb);
+                        let mut p = av::ts_to_secs(filtered.raw().pts, otb);
+                        if let Some(r) = retimed.as_mut() {
+                            match r.take(filtered.raw().pts, otb, info.time_base) {
+                                Some((own, s)) if s == k.serial => p = own,
+                                _ => p = f64::NAN,
+                            }
+                        }
                         if !p.is_finite() {
                             filtered.unref();
                             continue;
@@ -731,9 +779,18 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             sar: unsafe { ((*frame.0).sample_aspect_ratio.num, (*frame.0).sample_aspect_ratio.den) },
             serial,
         };
+        // Kept across a seek: only its serial changes.
+        if let Some((k, _)) = graph.as_mut()
+            && k.serial != key.serial
+            && kept_across_seeks(&key.chain)
+            && (GraphKey { serial: key.serial, ..k.clone() }) == key
+        {
+            k.serial = key.serial;
+        }
         if graph.as_ref().map(|(k, _)| k != &key).unwrap_or(true) {
             let t0 = Instant::now();
             graph_works = false;
+            retimed = kept_across_seeks(&key.chain).then(Retimed::default);
             graph = match make_graph(&frame, &info, &key.chain) {
                 Ok(g) => {
                     if key.chain.upscale.is_some() {
@@ -777,6 +834,9 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             let d = if frame_dur > 0.0 { (frame_dur / av::q2d(tb)).round() as i64 } else { 1 };
             unsafe { (*frame.0).duration = d.max(1) };
         }
+        if let Some(r) = retimed.as_mut() {
+            r.give(&mut frame, pts, serial);
+        }
         if let Err(e) = g.push(&mut frame) {
             log::debug!("{e}");
             // Some filters only find out what they can't do from the first
@@ -794,7 +854,17 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         let otb = g.out_time_base();
         while g.pull(&mut filtered) {
             graph_works = true;
-            let p = av::ts_to_secs(filtered.raw().pts, otb);
+            let mut p = av::ts_to_secs(filtered.raw().pts, otb);
+            if let Some(r) = retimed.as_mut() {
+                match r.take(filtered.raw().pts, otb, tb) {
+                    Some((own, s)) if s == serial => p = own,
+                    // From before the seek.
+                    _ => {
+                        filtered.unref();
+                        continue;
+                    }
+                }
+            }
             let sar = frame_sar(&filtered, &info);
             let dur = frame_duration(&filtered, otb, frame_dur);
             let vf = VideoFrame {
