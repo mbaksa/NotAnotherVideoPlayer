@@ -5,8 +5,8 @@
 use super::background_tasks::{TaskId, TaskInfo, TaskKind, TaskState};
 use super::dialogs::Dialog;
 use super::player::PlayerView;
-use crate::engine::export::{Container, ExportSpec, Quality, Usable, VideoCodec};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use crate::engine::export::{AudioCodec, Container, ExportSpec, Quality, Usable, VideoCodec};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +19,8 @@ pub(super) struct ExportDraft {
     /// The encoder's FFmpeg name.
     pub encoder: &'static str,
     pub container: Container,
+    /// The sound's codec (one the container takes).
+    pub audio: AudioCodec,
     pub ten_bit: bool,
     pub quality: Quality,
     /// Picture height (16:9).
@@ -49,6 +51,17 @@ impl ExportDraft {
         if !codec.containers().contains(&self.container) {
             self.container = codec.containers()[0];
         }
+        self.fit_audio(None);
+    }
+
+    /// The sound's codec for the container: `wanted` (the one chosen
+    /// before) when it takes it, else the one there now, else its usual.
+    fn fit_audio(&mut self, wanted: Option<AudioCodec>) {
+        let available = AudioCodec::available(self.container);
+        self.audio = wanted
+            .filter(|a| available.contains(a))
+            .or_else(|| available.contains(&self.audio).then_some(self.audio))
+            .unwrap_or_else(|| AudioCodec::default_for(self.container));
     }
 
     /// 10-bit, when chosen and the codec and encoder can.
@@ -128,6 +141,7 @@ impl PlayerView {
             codec,
             encoder: "",
             container: settings.export_container.unwrap_or(Container::Mp4),
+            audio: AudioCodec::Aac,
             ten_bit: settings.export_ten_bit,
             quality: settings.export_quality,
             height: if HEIGHTS.contains(&settings.export_height) { settings.export_height } else { 1080 },
@@ -136,6 +150,7 @@ impl PlayerView {
             choices: Arc::new(choices),
         };
         draft.set_codec(codec, settings.export_encoder.as_deref());
+        draft.fit_audio(settings.export_audio);
         self.export_draft = Some(draft);
         self.show_dialog(Dialog::ExportVideo, window, cx);
     }
@@ -188,13 +203,33 @@ impl PlayerView {
                 container.label(),
                 draft.container == container,
                 move |this, _, _, cx| {
+                    let remembered = this.settings.export_audio;
                     if let Some(d) = this.export_draft.as_mut() {
                         d.container = container;
+                        d.fit_audio(remembered);
                     }
                     cx.notify();
                 },
                 cx,
             ));
+        }
+        let mut audio = row().child(label("Audio"));
+        for (i, codec) in AudioCodec::available(draft.container).into_iter().enumerate() {
+            audio = audio.child(
+                self.text_button(
+                    ("export-audio", i),
+                    codec.label(),
+                    draft.audio == codec,
+                    move |this, _, _, cx| {
+                        if let Some(d) = this.export_draft.as_mut() {
+                            d.audio = codec;
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                )
+                .tooltip(super::widgets::tooltip(codec.hint(), t)),
+            );
         }
         let mut quality = row().child(label("Quality"));
         for (i, level) in Quality::ALL.into_iter().enumerate() {
@@ -311,6 +346,7 @@ impl PlayerView {
             .child(codecs)
             .child(encoders)
             .child(containers)
+            .child(audio)
             .child(quality)
             .child(sizes)
             .child(range)
@@ -399,10 +435,12 @@ impl PlayerView {
             container: draft.container,
             ten_bit: draft.ten_bit_on(),
             quality: draft.quality,
+            audio_codec: draft.audio,
         };
         self.settings.export_codec = Some(draft.codec);
         self.settings.export_encoder = Some(draft.encoder.to_owned());
         self.settings.export_container = Some(draft.container);
+        self.settings.export_audio = Some(draft.audio);
         self.settings.export_ten_bit = draft.ten_bit;
         self.settings.export_quality = draft.quality;
         self.settings.export_height = draft.height;

@@ -217,6 +217,80 @@ impl Container {
     }
 }
 
+/// The sound's codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum AudioCodec {
+    Aac,
+    Flac,
+    Pcm,
+    Mp3,
+    Opus,
+}
+
+impl AudioCodec {
+    pub const ALL: [AudioCodec; 5] =
+        [AudioCodec::Aac, AudioCodec::Flac, AudioCodec::Pcm, AudioCodec::Mp3, AudioCodec::Opus];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aac => "AAC",
+            Self::Flac => "FLAC",
+            Self::Pcm => "PCM",
+            Self::Mp3 => "MP3",
+            Self::Opus => "Opus",
+        }
+    }
+
+    /// What it is, for a tooltip.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Aac => "AAC, 256 kbit/s",
+            Self::Flac => "FLAC, lossless, 24-bit",
+            Self::Pcm => "Uncompressed, 24-bit",
+            Self::Mp3 => "MP3, 320 kbit/s",
+            Self::Opus => "Opus, 256 kbit/s",
+        }
+    }
+
+    fn encoder(self) -> &'static str {
+        match self {
+            Self::Aac => "aac",
+            Self::Flac => "flac",
+            Self::Pcm => "pcm_s24le",
+            Self::Mp3 => "libmp3lame",
+            Self::Opus => "libopus",
+        }
+    }
+
+    /// The sample format given to its encoder (24-bit ones as 32-bit integers).
+    fn sample_format(self) -> ff::AVSampleFormat {
+        match self {
+            Self::Aac | Self::Mp3 => ff::AVSampleFormat::AV_SAMPLE_FMT_FLTP,
+            Self::Opus => ff::AVSampleFormat::AV_SAMPLE_FMT_FLT,
+            Self::Flac | Self::Pcm => ff::AVSampleFormat::AV_SAMPLE_FMT_S32,
+        }
+    }
+
+    /// Those with an encoder here that `container` takes. Tried with
+    /// FFmpeg 9.1, as `avformat_query_codec` says yes to FLAC and Opus in
+    /// MOV, which writing the header then refuses.
+    pub fn available(container: Container) -> Vec<AudioCodec> {
+        Self::ALL
+            .into_iter()
+            .filter(|a| container != Container::Mov || !matches!(a, Self::Flac | Self::Opus))
+            .filter(|a| {
+                let name = av::cstr(a.encoder());
+                !unsafe { ff::avcodec_find_encoder_by_name(name.as_ptr()) }.is_null()
+            })
+            .collect()
+    }
+
+    /// The usual one in `container`: AAC in MP4, uncompressed in MOV and MKV.
+    pub fn default_for(container: Container) -> AudioCodec {
+        if container == Container::Mp4 { Self::Aac } else { Self::Pcm }
+    }
+}
+
 /// How good the pictures are: each level about the same (SSIM against the
 /// source) whatever the encoder; levels fitted on 1080p surveillance
 /// footage (High ≈ 22 dB, Very high ≈ 24.6 dB, Near lossless ≈ 27 dB and up).
@@ -255,6 +329,7 @@ pub struct ExportSpec {
     pub container: Container,
     pub ten_bit: bool,
     pub quality: Quality,
+    pub audio_codec: AudioCodec,
 }
 
 const RATE: i32 = 48_000;
@@ -313,7 +388,7 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
         (_, true) => ff::AVPixelFormat::AV_PIX_FMT_YUV420P10LE,
     };
     let video = open_video_encoder(out.ctx, spec, (w, h), fps, pix_fmt, global)?;
-    let audio = open_audio_encoder(out.ctx, spec.container, global)?;
+    let audio = open_audio_encoder(out.ctx, spec.audio_codec, global)?;
     unsafe {
         if (*(*out.ctx).oformat).flags & ff::AVFMT_NOFILE as c_int == 0 {
             av::check(ff::avio_open(&mut (*out.ctx).pb, path.as_ptr(), ff::AVIO_FLAG_WRITE as c_int), "open output")?;
@@ -326,7 +401,11 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
         av::check(ff::avformat_write_header(out.ctx, &mut opts.0), "write header")?;
     }
     let total_frames = (spec.duration * f64::from(fps.num) / f64::from(fps.den)).round().max(1.0) as i64;
-    let frame_size = unsafe { (*audio.ctx.0).frame_size }.max(1024);
+    // The encoder's own frame size (Opus 960, AAC 1024, FLAC 4608); PCM has none.
+    let frame_size = match unsafe { (*audio.ctx.0).frame_size } {
+        n if n > 0 => n,
+        _ => 1024,
+    };
     let total_samples = (spec.duration * f64::from(RATE)).round() as i64;
     let mut pictures = Pictures::new(&spec.video, cfg, (w, h), pix_fmt, spec.encoder);
     let mut sound = Sound::new(&spec.audio, cfg);
@@ -463,16 +542,12 @@ fn encoder_options(name: &str, quality: Quality) -> Vec<(&'static str, String)> 
     }
 }
 
-fn open_audio_encoder(out: *mut ff::AVFormatContext, container: Container, global: bool) -> anyhow::Result<Encoder> {
+fn open_audio_encoder(out: *mut ff::AVFormatContext, codec: AudioCodec, global: bool) -> anyhow::Result<Encoder> {
     unsafe {
-        // MOV and MKV: uncompressed sound, as cameras and editors keep it.
-        let (id, fmt) = if container != Container::Mp4 {
-            (ff::AVCodecID::AV_CODEC_ID_PCM_S24LE, ff::AVSampleFormat::AV_SAMPLE_FMT_S32)
-        } else {
-            (ff::AVCodecID::AV_CODEC_ID_AAC, ff::AVSampleFormat::AV_SAMPLE_FMT_FLTP)
-        };
-        let enc = ff::avcodec_find_encoder(id);
-        anyhow::ensure!(!enc.is_null(), "no audio encoder");
+        let name = av::cstr(codec.encoder());
+        let enc = ff::avcodec_find_encoder_by_name(name.as_ptr());
+        anyhow::ensure!(!enc.is_null(), "no {} encoder", codec.label());
+        let fmt = codec.sample_format();
         let ctx = av::CodecCtx(ff::avcodec_alloc_context3(enc));
         anyhow::ensure!(!ctx.0.is_null(), "audio encoder context");
         let c = &mut *ctx.0;
@@ -480,8 +555,12 @@ fn open_audio_encoder(out: *mut ff::AVFormatContext, container: Container, globa
         c.sample_fmt = fmt;
         ff::av_channel_layout_default(&mut c.ch_layout, 2);
         c.time_base = ff::AVRational { num: 1, den: RATE };
-        if id == ff::AVCodecID::AV_CODEC_ID_AAC {
-            c.bit_rate = 256_000;
+        match codec {
+            AudioCodec::Aac | AudioCodec::Opus => c.bit_rate = 256_000,
+            AudioCodec::Mp3 => c.bit_rate = 320_000,
+            // 24-bit in 32-bit samples.
+            AudioCodec::Flac => c.bits_per_raw_sample = 24,
+            AudioCodec::Pcm => {}
         }
         if global {
             c.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as c_int;
@@ -995,7 +1074,7 @@ impl<'a> Sound<'a> {
 }
 
 /// Interleaved stereo floats as a frame for the encoder: planar floats
-/// (AAC) or 32-bit integers (24-bit PCM).
+/// (AAC, MP3), interleaved floats (Opus) or 32-bit integers (24-bit PCM, FLAC).
 fn to_frame(data: &[f32], count: i32, fmt: ff::AVSampleFormat) -> anyhow::Result<Frame> {
     let f = Frame::new();
     unsafe {
@@ -1012,6 +1091,8 @@ fn to_frame(data: &[f32], count: i32, fmt: ff::AVSampleFormat) -> anyhow::Result
                 l[i] = data[i * 2];
                 r[i] = data[i * 2 + 1];
             }
+        } else if fmt == ff::AVSampleFormat::AV_SAMPLE_FMT_FLT {
+            std::slice::from_raw_parts_mut((*f.0).data[0] as *mut f32, n * 2).copy_from_slice(&data[..n * 2]);
         } else {
             let d = std::slice::from_raw_parts_mut((*f.0).data[0] as *mut i32, n * 2);
             for (o, s) in d.iter_mut().zip(data) {
@@ -1029,6 +1110,20 @@ mod tests {
     /// NAVP_EXPORT_A / NAVP_EXPORT_B: two video files; NAVP_EXPORT_OUT: the
     /// output (its extension picks the codec: .mp4 HEVC, .mkv AV1, .mov ProRes).
     /// 4 s of A, a 1 s gap, 4 s of B from its 10th second; A's sound all along.
+    #[test]
+    fn audio_codecs_by_container() {
+        // What FFmpeg's muxers take (and this FFmpeg can encode).
+        let mov = AudioCodec::available(Container::Mov);
+        assert!(!mov.contains(&AudioCodec::Flac) && !mov.contains(&AudioCodec::Opus));
+        assert!(mov.contains(&AudioCodec::Pcm));
+        for container in [Container::Mp4, Container::Mkv] {
+            let all = AudioCodec::available(container);
+            for codec in [AudioCodec::Aac, AudioCodec::Flac, AudioCodec::Pcm] {
+                assert!(all.contains(&codec), "{codec:?} in {container:?}");
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn export_of_real_files() -> anyhow::Result<()> {
@@ -1059,6 +1154,13 @@ mod tests {
             container,
             ten_bit: true,
             quality: Quality::VeryHigh,
+            audio_codec: match std::env::var("NAVP_EXPORT_AUDIO").as_deref() {
+                Ok("flac") => AudioCodec::Flac,
+                Ok("pcm") => AudioCodec::Pcm,
+                Ok("mp3") => AudioCodec::Mp3,
+                Ok("opus") => AudioCodec::Opus,
+                _ => AudioCodec::default_for(container),
+            },
         };
         let big = std::env::var("NAVP_EXPORT_4K").is_ok();
         let spec = if big {

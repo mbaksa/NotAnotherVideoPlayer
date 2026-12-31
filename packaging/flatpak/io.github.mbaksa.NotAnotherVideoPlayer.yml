@@ -92,7 +92,7 @@ modules:
       - --disable-muxers
       - --enable-encoder=png
       - --enable-muxer=image2
-      - --enable-encoder=prores_ks,aac,pcm_s24le
+      - --enable-encoder=prores_ks,aac,flac,pcm_s24le
       - --enable-muxer=mp4,mov
       - --enable-openssl
       - --enable-libdav1d
