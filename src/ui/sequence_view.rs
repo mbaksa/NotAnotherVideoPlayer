@@ -428,6 +428,10 @@ const NUDGE_MAX: f64 = 0.6;
 /// The furthest a picture ahead waits for the timeline; beyond, it is sought.
 const AHEAD_MAX: f64 = 2.0;
 
+/// Real seconds a grid camera's seek takes to show its picture, about: at
+/// a high speed the timeline goes on that much times the speed meanwhile.
+const SEEK_TAKES: f64 = 0.15;
+
 /// A picture less ahead than this isn't held: it starts again a frame later
 /// anyway.
 const HOLD_FROM: f64 = 0.055;
@@ -3895,6 +3899,14 @@ impl PlayerView {
         // The grid's other cameras: their clips, in step with the timeline.
         let mut went = false;
         let mut holds = Vec::new();
+        // Fast (surveillance at 8×), a seek lands seconds behind: one is
+        // sought only when further off than that, and aimed that far ahead
+        // (it then stands still for the timeline, which doesn't jerk back);
+        // sought each time it landed behind, it went back and forth.
+        let fast = self.player.speed().max(1.0);
+        let behind_max = NUDGE_MAX.max(SEEK_TAKES * fast);
+        let ahead_max = AHEAD_MAX.max(2.0 * SEEK_TAKES * fast);
+        let aim = if fast > 1.5 { SEEK_TAKES * fast } else { 0.0 };
         for tile in &mut seq.tiles {
             tile.lane.settle(&model, &tile.player);
             let track = seq.cameras[tile.camera].video;
@@ -3910,7 +3922,7 @@ impl PlayerView {
                 .map(|at| at - t);
             let nudge = match off {
                 Some(off) if off > 0.02 && off <= HOLD_FROM => -0.02,
-                Some(off) if (-NUDGE_MAX..-0.02).contains(&off) => (-off / 2.0).min(0.12),
+                Some(off) if (-behind_max..-0.02).contains(&off) => (-off / 2.0).min(0.12),
                 _ => 0.0,
             };
             let speed = self.player.speed() * (1.0 + nudge);
@@ -3919,11 +3931,13 @@ impl PlayerView {
             }
             if tile.lane.stale(&model, t, track) {
                 tile.wait = None;
-                tile.lane.go(&model, &mut tile.player, track, t, false);
+                // Opened where the timeline will be once it shows (fast:
+                // its next file, not the last moment of this one).
+                tile.lane.go(&model, &mut tile.player, track, t + aim, false);
                 went = true;
             } else if let Some(off) = off
                 && off > HOLD_FROM
-                && off <= AHEAD_MAX
+                && off <= ahead_max
                 && tile.corrected.elapsed() > Duration::from_secs(1)
             {
                 tile.corrected = Instant::now();
@@ -3935,7 +3949,7 @@ impl PlayerView {
             } else if let Some(at) = tile.lane.position(&model, &tile.player)
                 && tile.lane.steady()
                 && tile.wait.is_none()
-                && (at - t < -NUDGE_MAX || at - t > AHEAD_MAX)
+                && (at - t < -behind_max || at - t > ahead_max)
                 && tile.corrected.elapsed() > Duration::from_secs(2)
                 && let Some(clip) = tile.lane.clip(&model)
             {
@@ -3945,10 +3959,11 @@ impl PlayerView {
                     tile.camera,
                     (at - t) * 1000.0,
                     clip.name,
-                    tile.lane.file_time(clip, t),
+                    tile.lane.file_time(clip, t + aim),
                     tile.player.position()
                 );
-                tile.player.seek(tile.lane.file_time(clip, t), false, true);
+                let end = clip.end() - CLIP_END;
+                tile.player.seek(tile.lane.file_time(clip, (t + aim).min(end)), false, true);
             }
             tile.lane.arm(&model, &mut tile.player);
         }
