@@ -138,6 +138,8 @@ actions!(
         PlaylistExtendDown,
         PlaylistExtendHome,
         PlaylistExtendEnd,
+        PlaylistExtendGroupHome,
+        PlaylistExtendGroupEnd,
         ComboUp,
         ComboDown,
         ComboPageUp,

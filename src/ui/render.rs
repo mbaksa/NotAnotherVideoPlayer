@@ -3165,7 +3165,11 @@ impl PlayerView {
                         // As the control bar's play button (a sequence plays
                         // in players of its own).
                         let playing = is_cur && this.plays_now();
-                        let play = (hovered || is_cur).then(|| {
+                        // Built for every row while nothing covers the list: a row NAVP
+                        // doesn't count as hovered (its mark cleared by another panel while
+                        // the pointer came in) still shows it by GPUI's own hover.
+                        let by_group = !hovered && !is_cur && this.menu.is_none() && !dragging;
+                        let play = (hovered || is_cur || by_group).then(|| {
                             this.icon_button(
                                 ("pl-play", item_id),
                                 if playing { Icon::Pause } else { Icon::Play },
@@ -3195,9 +3199,39 @@ impl PlayerView {
                             .into_any_element()
                         });
                         // Keep the play/pause button outside the preview area in every mode.
-                        let row_play = play;
+                        let row_group = SharedString::from(format!("pl-row-{item_id}"));
+                        let row_play = if by_group {
+                            play.map(|play| {
+                                div()
+                                    .relative()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .child(format!("{}", i + 1))
+                                            .group_hover(row_group.clone(), |s| s.invisible()),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .invisible()
+                                            .group_hover(row_group.clone(), |s| s.visible())
+                                            .child(play),
+                                    )
+                                    .into_any_element()
+                            })
+                        } else {
+                            play
+                        };
                         div()
                             .id(("pl-row", item_id))
+                            .group(row_group)
                             .relative()
                             .h(px(this.playlist_row_height()))
                             .w_full()
@@ -4419,6 +4453,13 @@ impl PlayerView {
                 this.show_dialog(super::dialogs::Dialog::NamePlaylist(false), w, cx)
             })
             .enabled(writable),
+            // In this one (the collection panel's row menu has it for any playlist).
+            M::action("New sub-playlist…", |this, w, cx| {
+                let parent = this.playlist_library.active_playlist_id();
+                this.show_dialog(super::dialogs::Dialog::NamePlaylist(false), w, cx);
+                this.new_playlist_parent = parent;
+            })
+            .enabled(writable && self.playlist_library.active_playlist_id().is_some()),
         ];
         items.extend(self.live_folder_menu(writable));
         let transfer = vec![

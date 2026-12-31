@@ -3665,6 +3665,49 @@ impl PlayerView {
         self.refresh_playlist_hover(cx);
     }
 
+    /// Shift+Home/End: the selection to the start (end) of the lead item's
+    /// group, and when it is there already, of the playlist.
+    fn playlist_extend_group(&mut self, end: bool, cx: &mut Context<Self>) {
+        let visible = self.visible_playlist_indices(cx);
+        let lead = self.playlist_selection.lead();
+        let Some(pos) = visible.iter().position(|&i| Some(self.playlist.items[i].id) == lead) else {
+            return self.playlist_key_move(if end { isize::MAX } else { isize::MIN }, true, cx);
+        };
+        // The places of the items in the lead's group (all of them without groups).
+        let mut start = 0;
+        let mut stop = visible.len().saturating_sub(1);
+        let mut seen: Option<usize> = None;
+        for row in self.playlist_rows(cx) {
+            match row {
+                super::playlist_groups::PlRow::Header(_) => {
+                    if let Some(last) = seen
+                        && last >= pos
+                    {
+                        stop = last;
+                        break;
+                    }
+                    seen = None;
+                }
+                super::playlist_groups::PlRow::Item(place) => {
+                    if seen.is_none() && place <= pos {
+                        start = place;
+                    }
+                    seen = Some(place);
+                }
+            }
+        }
+        let target = match (end, pos) {
+            (false, p) if p == start => 0,
+            (false, _) => start,
+            (true, p) if p == stop => visible.len().saturating_sub(1),
+            (true, _) => stop,
+        };
+        let delta = target as isize - pos as isize;
+        if delta != 0 {
+            self.playlist_key_move(delta, true, cx);
+        }
+    }
+
     fn playlist_key_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let visible = self.visible_playlist_indices(cx);
         let ids: Vec<_> = visible
@@ -11075,6 +11118,8 @@ impl PlayerView {
             PlaylistExtendDown => |this, _w, cx| this.playlist_key_move(1, true, cx),
             PlaylistExtendHome => |this, _w, cx| this.playlist_key_move(isize::MIN, true, cx),
             PlaylistExtendEnd => |this, _w, cx| this.playlist_key_move(isize::MAX, true, cx),
+            PlaylistExtendGroupHome => |this, _w, cx| this.playlist_extend_group(false, cx),
+            PlaylistExtendGroupEnd => |this, _w, cx| this.playlist_extend_group(true, cx),
             ComboUp => |this, _w, cx| this.combo_move(-1, cx),
             ComboDown => |this, _w, cx| this.combo_move(1, cx),
             ComboPageUp => |this, _w, cx| this.combo_move(-this.combo_page_step(), cx),
