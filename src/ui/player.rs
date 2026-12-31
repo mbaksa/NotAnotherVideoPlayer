@@ -1227,10 +1227,19 @@ impl PlayerView {
             }
         }));
         subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
-            if window.window_handle().window_id() != wid || super::keymap::is_modifier_only(&ev.keystroke) {
+            if super::keymap::is_modifier_only(&ev.keystroke) {
                 return;
             }
             let Some(me) = me.upgrade() else { return };
+            let here = window.window_handle().window_id();
+            if here != wid {
+                // The playlist's own window: its collection panel and a
+                // browsed playlist move by keys there as in this one.
+                if me.read(cx).windows.playlist.is_some_and(|w| w.window_id() == here) {
+                    me.update(cx, |v, cx| v.panel_keys(ev, window, cx));
+                }
+                return;
+            }
             if me.read(cx).dialog == Some(Dialog::BackgroundTasks) && me.read(cx).background_cancel_confirmation {
                 // Keep shortcuts away from the underlying panel and playback.
                 // Escape and Enter both choose the safe default (Keep tasks).
@@ -1269,37 +1278,8 @@ impl PlayerView {
                 });
                 return;
             }
-            if me.read(cx).capturing_key.is_none()
-                && me.read(cx).browse_keyboard_focused(window, cx)
-                && !ev.keystroke.modifiers.alt
-                && !ev.keystroke.modifiers.control
-                && !ev.keystroke.modifiers.platform
-            {
-                let key = ev.keystroke.key.clone();
-                if matches!(
-                    key.as_str(),
-                    "up" | "down" | "pageup" | "pagedown" | "home" | "end" | "enter" | "escape" | "tab"
-                ) {
-                    cx.stop_propagation();
-                    me.update(cx, |v, cx| v.browse_key(&key, window, cx));
-                    return;
-                }
-            }
-            if me.read(cx).capturing_key.is_none()
-                && me.read(cx).collection_keyboard_focused(window, cx)
-                && !ev.keystroke.modifiers.alt
-                && !ev.keystroke.modifiers.control
-                && !ev.keystroke.modifiers.platform
-            {
-                let key = ev.keystroke.key.clone();
-                if matches!(
-                    key.as_str(),
-                    "up" | "down" | "pageup" | "pagedown" | "home" | "end" | "enter" | "escape" | "tab"
-                ) {
-                    cx.stop_propagation();
-                    me.update(cx, |v, cx| v.collection_key(&key, window, cx));
-                    return;
-                }
+            if me.update(cx, |v, cx| v.panel_keys(ev, window, cx)) {
+                return;
             }
             if me.read(cx).capturing_key.is_none() {
                 return;
@@ -3663,6 +3643,35 @@ impl PlayerView {
             .scroll_to_item(row, if delta < 0 { gpui::ScrollStrategy::Top } else { gpui::ScrollStrategy::Bottom });
         self.playlist_previews.hover = None;
         self.refresh_playlist_hover(cx);
+    }
+
+    /// The collection panel's and a browsed playlist's moving keys, in
+    /// whichever window the playlist is. True when one was taken.
+    fn panel_keys(&mut self, ev: &gpui::KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = &ev.keystroke.modifiers;
+        let key = ev.keystroke.key.clone();
+        if self.capturing_key.is_some()
+            || m.alt
+            || m.control
+            || m.platform
+            || !matches!(
+                key.as_str(),
+                "up" | "down" | "pageup" | "pagedown" | "home" | "end" | "enter" | "escape" | "tab"
+            )
+        {
+            return false;
+        }
+        if self.browse_keyboard_focused(window, cx) {
+            cx.stop_propagation();
+            self.browse_key(&key, window, cx);
+            return true;
+        }
+        if self.collection_keyboard_focused(window, cx) {
+            cx.stop_propagation();
+            self.collection_key(&key, window, cx);
+            return true;
+        }
+        false
     }
 
     /// Shift+Home/End: the selection to the start (end) of the lead item's
