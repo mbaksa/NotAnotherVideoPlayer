@@ -1,4 +1,5 @@
-//! Exporting a sequence into a video file: the dialog's choices, and the
+//! Exporting into a video file (a sequence, a file, an image sequence):
+//! the dialog's choices, and the
 //! queue of exports (one at a time, on a thread of its own, shown in
 //! Background Tasks with its progress and Cancel).
 
@@ -23,14 +24,34 @@ pub(super) struct ExportDraft {
     pub audio: AudioCodec,
     pub ten_bit: bool,
     pub quality: Quality,
-    /// Picture height (16:9).
+    /// Picture height (0: the source's size); the width follows the
+    /// source's shape (a sequence: 16:9).
     pub height: u32,
+    /// Keep transparency (codecs with alpha).
+    pub alpha: bool,
+    /// What transparency is laid over when it isn't kept.
+    pub backdrop: crate::engine::Backdrop,
+    /// The alpha channel also as a file of its own (a matte).
+    pub matte: bool,
+    /// What is exported.
+    pub source: ExportSource,
     /// In–Out only (else everything recorded).
     pub in_out: bool,
     /// The rough cut's program (else as played: the chosen camera).
     pub program: bool,
     /// The codecs with encoders that work here, and those encoders.
     pub choices: Arc<Vec<(VideoCodec, Vec<Usable>)>>,
+}
+
+/// What an export takes its pictures and sound from.
+#[derive(Clone, Debug)]
+pub(super) enum ExportSource {
+    /// The sequence open.
+    Sequence,
+    /// The file playing (an image sequence's .otio too): its length,
+    /// frame rate, picture size and shape, and whether it has sound.
+    /// `alpha`: its pictures can be transparent.
+    File { path: PathBuf, duration: f64, fps: f64, size: (u32, u32), aspect: f64, sound: bool, alpha: bool },
 }
 
 impl ExportDraft {
@@ -72,6 +93,21 @@ impl ExportDraft {
 
 pub(super) const HEIGHTS: [u32; 3] = [2160, 1080, 720];
 
+/// The output's size: `height` (0: the source's) at the source's shape.
+fn output_size(height: u32, source: &ExportSource) -> (u32, u32) {
+    let even = |v: f64| ((v / 2.0).round() as u32 * 2).max(16);
+    match source {
+        ExportSource::Sequence => {
+            let h = if height == 0 { 1080 } else { height };
+            (even(f64::from(h) * 16.0 / 9.0), h)
+        }
+        ExportSource::File { size, aspect, .. } => {
+            let h = if height == 0 { size.1 } else { height };
+            (even(f64::from(h) * aspect), even(f64::from(h)))
+        }
+    }
+}
+
 struct Queued {
     id: TaskId,
     spec: ExportSpec,
@@ -108,10 +144,36 @@ fn rate_fraction(fps: f64) -> (i32, i32) {
 
 impl PlayerView {
     pub(super) fn open_export_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sequence.is_none() {
-            self.osd("Export Video works on a sequence", cx);
-            return;
-        }
+        let source = if self.sequence.is_some() {
+            ExportSource::Sequence
+        } else {
+            let file = self.player.with_state(|s| {
+                let Some(crate::engine::MediaSource::File(path)) = s.source.clone() else { return None };
+                let media = s.media.as_ref().filter(|m| m.has_video())?;
+                let video = s.video.as_ref().filter(|v| v.width > 0 && v.height > 0)?;
+                let aspect = if video.display_aspect > 0.0 {
+                    video.display_aspect
+                } else {
+                    f64::from(video.width) / f64::from(video.height)
+                };
+                Some(ExportSource::File {
+                    path,
+                    duration: media.duration,
+                    fps: video.fps,
+                    size: (video.width as u32, video.height as u32),
+                    aspect,
+                    sound: media.tracks_of(crate::engine::TrackKind::Audio).next().is_some(),
+                    alpha: crate::engine::alpha::named_has_alpha(&video.pix_fmt),
+                })
+            });
+            match file {
+                Some(file) => file,
+                None => {
+                    self.osd("Export Video works on a sequence or a video file", cx);
+                    return;
+                }
+            }
+        };
         // Which encoders work is found out once (opening each GPU's),
         // off the UI thread.
         let task = cx.background_executor().spawn(async {
@@ -119,7 +181,7 @@ impl PlayerView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let choices = task.await;
-            let _ = this.update_in(cx, |v, window, cx| v.show_export_dialog(choices, window, cx));
+            let _ = this.update_in(cx, |v, window, cx| v.show_export_dialog(choices, source, window, cx));
         })
         .detach();
     }
@@ -127,10 +189,15 @@ impl PlayerView {
     fn show_export_dialog(
         &mut self,
         choices: Vec<(VideoCodec, Vec<Usable>)>,
+        source: ExportSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(seq) = self.sequence.as_ref() else { return };
+        let program = match (&source, self.sequence.as_ref()) {
+            (ExportSource::Sequence, Some(seq)) => !seq.program.cuts.is_empty(),
+            (ExportSource::Sequence, None) => return,
+            _ => false,
+        };
         let Some(&(first, _)) = choices.first() else {
             self.osd("This FFmpeg has no video encoder to export with", cx);
             return;
@@ -144,9 +211,17 @@ impl PlayerView {
             audio: AudioCodec::Aac,
             ten_bit: settings.export_ten_bit,
             quality: settings.export_quality,
-            height: if HEIGHTS.contains(&settings.export_height) { settings.export_height } else { 1080 },
+            height: match settings.export_height {
+                0 if matches!(source, ExportSource::File { .. }) => 0,
+                h if HEIGHTS.contains(&h) => h,
+                _ => 1080,
+            },
+            alpha: settings.export_alpha,
+            backdrop: settings.export_backdrop,
+            matte: settings.export_matte,
+            source,
             in_out: matches!(self.in_out, (Some(i), Some(o)) if o > i),
-            program: !seq.program.cuts.is_empty(),
+            program,
             choices: Arc::new(choices),
         };
         draft.set_codec(codec, settings.export_encoder.as_deref());
@@ -232,7 +307,11 @@ impl PlayerView {
             );
         }
         let mut quality = row().child(label("Quality"));
-        for (i, level) in Quality::ALL.into_iter().enumerate() {
+        let levels = if draft.codec.has_quality() { &Quality::ALL[..] } else { &[] };
+        if !draft.codec.has_quality() {
+            quality = quality.child(note("Lossless".to_owned()));
+        }
+        for (i, &level) in levels.iter().enumerate() {
             quality = quality.child(self.text_button(
                 ("export-quality", i),
                 level.label(),
@@ -260,10 +339,19 @@ impl PlayerView {
             ));
         }
         let mut sizes = row().child(label("Size"));
-        for (i, height) in HEIGHTS.into_iter().enumerate() {
+        let file = matches!(draft.source, ExportSource::File { .. });
+        let heights: Vec<u32> = if file { std::iter::once(0).chain(HEIGHTS).collect() } else { HEIGHTS.to_vec() };
+        for (i, height) in heights.into_iter().enumerate() {
+            let text = match height {
+                0 => {
+                    let (w, h) = output_size(0, &draft.source);
+                    format!("Source ({w}×{h})")
+                }
+                h => format!("{h}p"),
+            };
             sizes = sizes.child(self.text_button(
                 ("export-size", i),
-                format!("{height}p"),
+                text,
                 draft.height == height,
                 move |this, _, _, cx| {
                     if let Some(d) = this.export_draft.as_mut() {
@@ -274,21 +362,77 @@ impl PlayerView {
                 cx,
             ));
         }
-        let (has_range, has_program, location, length) = match self.sequence.as_ref() {
-            Some(seq) => {
-                let range = self.export_range(&draft).map_or(0.0, |(a, b)| b - a);
-                (
-                    matches!(self.in_out, (Some(i), Some(o)) if o > i),
-                    !seq.program.cuts.is_empty(),
-                    seq.location.clone(),
-                    range,
-                )
-            }
-            None => (false, false, None, 0.0),
+        let length = self.export_range(&draft).map_or(0.0, |(a, b)| b - a);
+        let has_range = matches!(self.in_out, (Some(i), Some(o)) if o > i);
+        let (has_program, location) = match (&draft.source, self.sequence.as_ref()) {
+            (ExportSource::Sequence, Some(seq)) => (!seq.program.cuts.is_empty(), seq.location.clone()),
+            _ => (false, None),
         };
+        let source_alpha = matches!(draft.source, ExportSource::File { alpha: true, .. });
+        let mut alpha = row().child(label("Alpha"));
+        if draft.codec.alpha() {
+            alpha = alpha.child(note("Keep transparency".to_owned())).child(self.toggle(
+                "export-alpha",
+                draft.alpha,
+                |this, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.alpha = !d.alpha;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+            alpha = alpha.child(div().w(px(16.)));
+        }
+        alpha = alpha.child(note("Matte as a file of its own".to_owned())).child(self.toggle(
+            "export-matte",
+            draft.matte,
+            |this, cx| {
+                if let Some(d) = this.export_draft.as_mut() {
+                    d.matte = !d.matte;
+                }
+                cx.notify();
+            },
+            cx,
+        ));
+        let kept = draft.alpha && draft.codec.alpha();
+        let mut backdrop = row().child(label("Background"));
+        let color = self.settings.backdrop_color;
+        for (i, (name, choice)) in [
+            ("Black", crate::engine::Backdrop::Black),
+            ("White", crate::engine::Backdrop::White),
+            ("Checkerboard", crate::engine::Backdrop::Checkerboard),
+            ("Color", crate::engine::Backdrop::Color(color)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let on = match (draft.backdrop, choice) {
+                (crate::engine::Backdrop::Color(_), crate::engine::Backdrop::Color(_)) => true,
+                (a, b) => a == b,
+            };
+            let mut button = self.text_button(
+                ("export-backdrop", i),
+                name,
+                on,
+                move |this, _, _, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.backdrop = choice;
+                    }
+                    cx.notify();
+                },
+                cx,
+            );
+            if matches!(choice, crate::engine::Backdrop::Color(_)) {
+                button = button.tooltip(super::widgets::tooltip("The color set in Preferences › Video", t));
+            }
+            backdrop = backdrop.child(button);
+        }
+        backdrop =
+            backdrop.child(div().size(px(18.)).rounded(px(4.)).border_1().border_color(t.border).bg(gpui::rgb(color)));
         let mut range = row().child(label("Range")).child(self.text_button(
             "export-all",
-            "Everything recorded",
+            if file { "The whole file" } else { "Everything recorded" },
             !draft.in_out,
             |this, _, _, cx| {
                 if let Some(d) = this.export_draft.as_mut() {
@@ -346,16 +490,31 @@ impl PlayerView {
             .child(codecs)
             .child(encoders)
             .child(containers)
-            .child(audio)
+            .children((!matches!(draft.source, ExportSource::File { sound: false, .. })).then_some(audio))
             .child(quality)
             .child(sizes)
+            .children(source_alpha.then_some(alpha))
+            .children((source_alpha && !kept).then_some(backdrop))
             .child(range)
-            .child(pictures)
-            .child(note(format!(
-                "{} long. The sound is the camera heard, or each picture's own when it follows the picture. \
-                 Log footage goes through its color transform.",
-                super::widgets::format_time(length)
-            )));
+            .children((!file).then_some(pictures))
+            .child(note(if file {
+                format!(
+                    "{} long. Log footage goes through its color transform, EXR through its view (as shown).",
+                    super::widgets::format_time(length)
+                )
+            } else {
+                format!(
+                    "{} long. The sound is the camera heard, or each picture's own when it follows the picture. \
+                     Log footage goes through its color transform.",
+                    super::widgets::format_time(length)
+                )
+            }));
+        if draft.matte && source_alpha {
+            body = body.child(note(
+                "The matte: the alpha channel as a picture (white where opaque), beside it as \"<name> matte\"."
+                    .to_owned(),
+            ));
+        }
         if let Some(location) = location {
             body = body.child(note(format!("Only the cameras at {location}.")));
         }
@@ -370,23 +529,35 @@ impl PlayerView {
 
     /// The timeline stretch the draft exports.
     fn export_range(&self, draft: &ExportDraft) -> Option<(f64, f64)> {
-        let seq = self.sequence.as_ref()?;
         match self.in_out {
             (Some(i), Some(o)) if draft.in_out && o > i => Some((i, o)),
-            _ => seq.content_range(),
+            _ => match &draft.source {
+                ExportSource::Sequence => self.sequence.as_ref()?.content_range(),
+                ExportSource::File { duration, .. } => (*duration > 0.0).then_some((0.0, *duration)),
+            },
         }
     }
 
     fn export_video_choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self.export_draft.clone() else { return };
-        let Some(seq) = self.sequence.as_ref() else { return };
-        let mut name = seq.model.name.trim().to_owned();
-        if name.is_empty() {
-            name = "Sequence".into();
-        }
-        if let Some(location) = &seq.location {
-            name = format!("{name} - {location}");
-        }
+        let mut name = match (&draft.source, self.sequence.as_ref()) {
+            (ExportSource::Sequence, Some(seq)) => {
+                let mut name = seq.model.name.trim().to_owned();
+                if name.is_empty() {
+                    name = "Sequence".into();
+                }
+                if let Some(location) = &seq.location {
+                    name = format!("{name} - {location}");
+                }
+                name
+            }
+            // Never the file's own name: an export beside it mustn't replace it.
+            (ExportSource::File { path, .. }, _) => {
+                format!("{} - export", path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default())
+            }
+            _ => return,
+        };
+        name = name.trim().to_owned();
         let name = name.replace(['/', '\\'], "-");
         let directory = self
             .settings
@@ -411,7 +582,6 @@ impl PlayerView {
             self.osd("Nothing recorded to export", cx);
             return;
         };
-        let Some(seq) = self.sequence.as_ref() else { return };
         // The container chosen decides: its extension, whatever was typed.
         if out.extension().is_none_or(|e| !e.eq_ignore_ascii_case(draft.container.extension())) {
             let mut name = out.into_os_string();
@@ -419,15 +589,45 @@ impl PlayerView {
             name.push(draft.container.extension());
             out = PathBuf::from(name);
         }
-        let (video, audio) = seq.export_pieces(range, draft.program && !seq.program.cuts.is_empty());
-        let fps = rate_fraction(seq.model.fps);
-        let width = ((draft.height * 16 / 9) + 1) & !1;
+        let (video, audio, fps) = match (&draft.source, self.sequence.as_ref()) {
+            (ExportSource::Sequence, Some(seq)) => {
+                let (video, audio) = seq.export_pieces(range, draft.program && !seq.program.cuts.is_empty());
+                (video, audio, seq.model.fps)
+            }
+            (ExportSource::File { path, fps, sound, .. }, _) => {
+                let length = range.1 - range.0;
+                let video = vec![crate::engine::export::VideoPiece {
+                    path: path.clone(),
+                    at: 0.0,
+                    from: range.0,
+                    length,
+                    lut: crate::engine::color::thumbnail_lut_file(path),
+                }];
+                let audio = if *sound {
+                    vec![crate::engine::export::AudioPiece {
+                        path: path.clone(),
+                        at: 0.0,
+                        from: range.0,
+                        length,
+                        stream: None,
+                        channel: None,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                (video, audio, *fps)
+            }
+            _ => return,
+        };
+        let fps = rate_fraction(fps);
+        let source_alpha = matches!(draft.source, ExportSource::File { alpha: true, .. });
+        let (width, height) = output_size(draft.height, &draft.source);
         log::info!("export {}: pictures {video:?}, sound {audio:?}", out.display());
         let spec = ExportSpec {
             video,
             audio,
             out: out.clone(),
-            size: (width, draft.height),
+            size: (width, height),
             fps,
             duration: range.1 - range.0,
             codec: draft.codec,
@@ -436,6 +636,9 @@ impl PlayerView {
             ten_bit: draft.ten_bit_on(),
             quality: draft.quality,
             audio_codec: draft.audio,
+            alpha: draft.alpha && source_alpha,
+            matte: draft.matte && source_alpha,
+            backdrop: if source_alpha { draft.backdrop } else { crate::engine::Backdrop::Black },
         };
         self.settings.export_codec = Some(draft.codec);
         self.settings.export_encoder = Some(draft.encoder.to_owned());
@@ -444,6 +647,9 @@ impl PlayerView {
         self.settings.export_ten_bit = draft.ten_bit;
         self.settings.export_quality = draft.quality;
         self.settings.export_height = draft.height;
+        self.settings.export_alpha = draft.alpha;
+        self.settings.export_backdrop = draft.backdrop;
+        self.settings.export_matte = draft.matte;
         self.settings.export_dir = out.parent().map(PathBuf::from);
         self.settings.save();
         let file = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

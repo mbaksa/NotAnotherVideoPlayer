@@ -117,10 +117,10 @@ impl PlayerView {
                         act("Redo", ProgramRedo),
                     ],
                 ),
-                M::Separator,
-                act("Export Video…", ExportVideo),
             ]);
         }
+        // A sequence, a video file or an image sequence.
+        v.extend([M::Separator, act("Export Video…", ExportVideo).enabled(playing)]);
         v
     }
 

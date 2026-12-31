@@ -46,6 +46,12 @@ pub fn thumbnail_key(path: &std::path::Path) -> String {
     }
 }
 
+/// Whether pictures in the pixel format named `name` can be transparent.
+pub fn named_has_alpha(name: &str) -> bool {
+    let name = av::cstr(name);
+    has_alpha(unsafe { ff::av_get_pix_fmt(name.as_ptr()) } as c_int)
+}
+
 /// Whether pictures in `fmt` can be transparent.
 pub fn has_alpha(fmt: c_int) -> bool {
     unsafe {

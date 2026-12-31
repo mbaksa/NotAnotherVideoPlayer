@@ -45,11 +45,32 @@ pub enum VideoCodec {
     Av1,
     H264,
     ProRes,
+    /// ProRes 4444: with alpha.
+    ProRes4444,
+    /// FFV1: lossless, with alpha.
+    Ffv1,
 }
 
 impl VideoCodec {
     /// HEVC first: the usual choice.
-    pub const ALL: [VideoCodec; 4] = [VideoCodec::Hevc, VideoCodec::Av1, VideoCodec::H264, VideoCodec::ProRes];
+    pub const ALL: [VideoCodec; 6] = [
+        VideoCodec::Hevc,
+        VideoCodec::Av1,
+        VideoCodec::H264,
+        VideoCodec::ProRes,
+        VideoCodec::ProRes4444,
+        VideoCodec::Ffv1,
+    ];
+
+    /// Whether it can carry transparency.
+    pub fn alpha(self) -> bool {
+        matches!(self, Self::ProRes4444 | Self::Ffv1)
+    }
+
+    /// Whether the quality levels mean anything (FFV1 is lossless).
+    pub fn has_quality(self) -> bool {
+        self != Self::Ffv1
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -57,6 +78,8 @@ impl VideoCodec {
             Self::Av1 => "AV1",
             Self::H264 => "H.264",
             Self::ProRes => "ProRes 422",
+            Self::ProRes4444 => "ProRes 4444",
+            Self::Ffv1 => "FFV1",
         }
     }
 
@@ -65,7 +88,8 @@ impl VideoCodec {
         match self {
             Self::Hevc | Self::H264 => &[Container::Mp4, Container::Mov, Container::Mkv],
             Self::Av1 => &[Container::Mp4, Container::Mkv],
-            Self::ProRes => &[Container::Mov, Container::Mkv],
+            Self::ProRes | Self::ProRes4444 => &[Container::Mov, Container::Mkv],
+            Self::Ffv1 => &[Container::Mkv],
         }
     }
 
@@ -96,17 +120,19 @@ impl VideoCodec {
             e("libx264", "Software (x264)", false),
         ];
         const PRORES: &[EncoderInfo] = &[e("prores_ks", "Software", false)];
+        const FFV1: &[EncoderInfo] = &[e("ffv1", "Software", false)];
         match self {
             Self::Hevc => HEVC,
             Self::Av1 => AV1,
             Self::H264 => H264,
-            Self::ProRes => PRORES,
+            Self::ProRes | Self::ProRes4444 => PRORES,
+            Self::Ffv1 => FFV1,
         }
     }
 
     /// Whether it can be 10-bit (ProRes always is).
     pub fn ten_bit_choice(self) -> bool {
-        matches!(self, Self::Hevc | Self::Av1)
+        matches!(self, Self::Hevc | Self::Av1 | Self::Ffv1)
     }
 
     /// The encoders that work here (a GPU one is tried once: FFmpeg has
@@ -121,7 +147,7 @@ impl VideoCodec {
                     return None;
                 }
                 let ten_bit = match self {
-                    Self::ProRes => true,
+                    Self::ProRes | Self::ProRes4444 | Self::Ffv1 => true,
                     Self::H264 => false,
                     _ => !info.hardware || probe(info.name, true),
                 };
@@ -330,6 +356,22 @@ pub struct ExportSpec {
     pub ten_bit: bool,
     pub quality: Quality,
     pub audio_codec: AudioCodec,
+    /// Keep transparency (a codec with alpha): gaps and borders transparent too.
+    pub alpha: bool,
+    /// What transparent pictures, gaps and borders are laid over when the
+    /// output doesn't keep alpha.
+    pub backdrop: super::Backdrop,
+    /// Also write the alpha channel as a picture of its own (a matte, white
+    /// where opaque) beside the output ([`matte_path`]), with the same
+    /// codec.
+    pub matte: bool,
+}
+
+/// Where the matte of `out` goes: `<name> matte.<ext>` beside it.
+pub fn matte_path(out: &Path) -> PathBuf {
+    let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = out.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    out.with_file_name(format!("{stem} matte.{ext}"))
 }
 
 const RATE: i32 = 48_000;
@@ -340,6 +382,9 @@ pub fn run(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &
     let result = render(spec, cfg, stop, progress);
     if result.is_err() {
         let _ = std::fs::remove_file(&spec.out);
+        if spec.matte {
+            let _ = std::fs::remove_file(matte_path(&spec.out));
+        }
     }
     result
 }
@@ -365,49 +410,199 @@ struct Encoder {
     stream: *mut ff::AVStream,
 }
 
-fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &dyn Fn(f64)) -> anyhow::Result<()> {
-    anyhow::ensure!(spec.duration > 0.0, "nothing to export");
-    let (w, h) = (spec.size.0 & !1, spec.size.1 & !1);
-    anyhow::ensure!(w >= 16 && h >= 16, "output size too small");
-    let path = av::cstr(&spec.out.to_string_lossy());
-    let muxer = av::cstr(spec.container.muxer());
+/// The output format's encoder pixel format for `spec` (`alpha`: the
+/// picture keeps its alpha).
+fn encoder_pix_fmt(spec: &ExportSpec, alpha: bool) -> ff::AVPixelFormat {
+    use ff::AVPixelFormat::*;
+    let software = spec.encoder.starts_with("lib") || !spec.codec.ten_bit_choice() || spec.codec == VideoCodec::Ffv1;
+    match (spec.codec, spec.ten_bit) {
+        (VideoCodec::ProRes, _) => AV_PIX_FMT_YUV422P10LE,
+        (VideoCodec::ProRes4444, _) if alpha => AV_PIX_FMT_YUVA444P10LE,
+        (VideoCodec::ProRes4444, _) => AV_PIX_FMT_YUV444P10LE,
+        (VideoCodec::Ffv1, _) if alpha => AV_PIX_FMT_YUVA420P10LE,
+        (VideoCodec::Ffv1, true) => AV_PIX_FMT_YUV420P10LE,
+        (VideoCodec::Ffv1, false) => AV_PIX_FMT_YUV420P,
+        (_, ten) if !software => gpu_pix_fmt(ten && spec.codec.ten_bit_choice()),
+        (VideoCodec::H264, _) | (_, false) => AV_PIX_FMT_YUV420P,
+        (_, true) => AV_PIX_FMT_YUV420P10LE,
+    }
+}
+
+/// An output file opened for writing, its streams added by the caller.
+fn open_output(path: &Path, container: Container) -> anyhow::Result<(Output, bool)> {
+    let cpath = av::cstr(&path.to_string_lossy());
+    let muxer = av::cstr(container.muxer());
     let mut out = Output { ctx: ptr::null_mut(), opened: false };
     av::check(
-        unsafe { ff::avformat_alloc_output_context2(&mut out.ctx, ptr::null(), muxer.as_ptr(), path.as_ptr()) },
+        unsafe { ff::avformat_alloc_output_context2(&mut out.ctx, ptr::null(), muxer.as_ptr(), cpath.as_ptr()) },
         "output",
     )?;
-    anyhow::ensure!(!out.ctx.is_null(), "no output format for {}", spec.out.display());
+    anyhow::ensure!(!out.ctx.is_null(), "no output format for {}", path.display());
     let global = unsafe { (*(*out.ctx).oformat).flags & ff::AVFMT_GLOBALHEADER as c_int != 0 };
-    let fps = ff::AVRational { num: spec.fps.0.max(1), den: spec.fps.1.max(1) };
-    let name = spec.encoder;
-    let software = name.starts_with("lib");
-    let pix_fmt = match (spec.codec, spec.ten_bit) {
-        (VideoCodec::ProRes, _) => ff::AVPixelFormat::AV_PIX_FMT_YUV422P10LE,
-        (_, ten) if !software => gpu_pix_fmt(ten && spec.codec.ten_bit_choice()),
-        (VideoCodec::H264, _) | (_, false) => ff::AVPixelFormat::AV_PIX_FMT_YUV420P,
-        (_, true) => ff::AVPixelFormat::AV_PIX_FMT_YUV420P10LE,
-    };
-    let video = open_video_encoder(out.ctx, spec, (w, h), fps, pix_fmt, global)?;
-    let audio = open_audio_encoder(out.ctx, spec.audio_codec, global)?;
+    Ok((out, global))
+}
+
+fn write_header(out: &mut Output, path: &Path, container: Container) -> anyhow::Result<()> {
+    let cpath = av::cstr(&path.to_string_lossy());
     unsafe {
         if (*(*out.ctx).oformat).flags & ff::AVFMT_NOFILE as c_int == 0 {
-            av::check(ff::avio_open(&mut (*out.ctx).pb, path.as_ptr(), ff::AVIO_FLAG_WRITE as c_int), "open output")?;
+            av::check(ff::avio_open(&mut (*out.ctx).pb, cpath.as_ptr(), ff::AVIO_FLAG_WRITE as c_int), "open output")?;
             out.opened = true;
         }
         let mut opts = Dict::new();
-        if spec.container != Container::Mkv {
+        if container != Container::Mkv {
             opts.set("movflags", "+faststart");
         }
         av::check(ff::avformat_write_header(out.ctx, &mut opts.0), "write header")?;
     }
+    Ok(())
+}
+
+/// Turns the pictures (with alpha) into what an encoder takes: the
+/// picture laid over black, or its alpha alone.
+struct Convert {
+    chain: String,
+    graph: Option<Graph>,
+}
+
+impl Convert {
+    fn new(chain: String) -> Self {
+        Self { chain, graph: None }
+    }
+
+    fn apply(&mut self, frame: &Frame) -> anyhow::Result<Frame> {
+        if self.graph.is_none() {
+            let raw = frame.raw();
+            let args = format!(
+                "video_size={}x{}:pix_fmt={}:time_base=1/1000:pixel_aspect=1/1:colorspace={}:range={}",
+                raw.width, raw.height, raw.format, raw.colorspace as c_int, raw.color_range as c_int
+            );
+            self.graph = Some(Graph::new("buffer", &args, "buffersink", &self.chain, 1)?);
+        }
+        let graph = self.graph.as_mut().expect("graph");
+        let mut input = frame.clone_ref().ok_or_else(|| anyhow::anyhow!("frame copy"))?;
+        graph.push(&mut input)?;
+        let mut out = Frame::new();
+        anyhow::ensure!(graph.pull(&mut out), "conversion gave no picture");
+        Ok(out)
+    }
+}
+
+/// Lays YUVA 4:4:4 10-bit pictures (BT.709, video range) over a backdrop.
+struct Underlay {
+    /// The two colors (a checkerboard's squares; one color twice) as Y, Cb, Cr.
+    colors: [[u16; 3]; 2],
+    /// A checkerboard square's side in pixels (one color: so large there is one).
+    square: usize,
+}
+
+impl Underlay {
+    fn new(backdrop: super::Backdrop, height: u32) -> Self {
+        let (a, b) = super::alpha::backdrop_colors(backdrop);
+        let yuv = |c: [u8; 3]| {
+            let [r, g, b] = c.map(|v| f64::from(v) / 255.0);
+            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let (cb, cr) = ((b - y) / 1.8556, (r - y) / 1.5748);
+            [64.0 + 876.0 * y, 512.0 + 896.0 * cb, 512.0 + 896.0 * cr].map(|v| v.round().clamp(0.0, 1023.0) as u16)
+        };
+        let checker = backdrop == super::Backdrop::Checkerboard;
+        // As the player's 16 px squares at 1080 lines.
+        let square = if checker { (height as usize * 16 / 1080).max(4) } else { usize::MAX };
+        Self { colors: [yuv(a), yuv(b)], square }
+    }
+
+    /// `frame` (YUVA444P10) over the backdrop, as YUV444P10.
+    fn under(&self, frame: &Frame) -> anyhow::Result<Frame> {
+        let src = frame.raw();
+        anyhow::ensure!(
+            src.format == ff::AVPixelFormat::AV_PIX_FMT_YUVA444P10LE as c_int,
+            "pictures with alpha expected"
+        );
+        let (w, h) = (src.width as usize, src.height as usize);
+        let out = Frame::new();
+        unsafe {
+            (*out.0).format = ff::AVPixelFormat::AV_PIX_FMT_YUV444P10LE as c_int;
+            (*out.0).width = src.width;
+            (*out.0).height = src.height;
+            av::check(ff::av_frame_get_buffer(out.0, 0), "frame")?;
+            ff::av_frame_copy_props(out.0, frame.0);
+        }
+        let dst = out.raw();
+        let plane = |data: *mut u8, stride: c_int| (data as usize, stride as usize / 2);
+        let alpha = plane(src.data[3], src.linesize[3]);
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        let rows = h.div_ceil(threads);
+        std::thread::scope(|scope| {
+            for p in 0..3 {
+                let from = plane(src.data[p], src.linesize[p]);
+                let to = plane(dst.data[p], dst.linesize[p]);
+                for start in (0..h).step_by(rows.max(1)) {
+                    let end = (start + rows).min(h);
+                    scope.spawn(move || {
+                        for y in start..end {
+                            // SAFETY: rows of planes `w` samples wide; each
+                            // thread writes its own rows.
+                            let (s, a, d) = unsafe {
+                                (
+                                    std::slice::from_raw_parts((from.0 as *const u16).add(y * from.1), w),
+                                    std::slice::from_raw_parts((alpha.0 as *const u16).add(y * alpha.1), w),
+                                    std::slice::from_raw_parts_mut((to.0 as *mut u16).add(y * to.1), w),
+                                )
+                            };
+                            for x in 0..w {
+                                let square = (x / self.square + y / self.square) & 1;
+                                let bg = u32::from(self.colors[square][p]);
+                                let al = u32::from(a[x].min(1023));
+                                d[x] = ((u32::from(s[x]) * al + bg * (1023 - al) + 511) / 1023) as u16;
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        Ok(out)
+    }
+}
+
+fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &dyn Fn(f64)) -> anyhow::Result<()> {
+    anyhow::ensure!(spec.duration > 0.0, "nothing to export");
+    let (w, h) = (spec.size.0 & !1, spec.size.1 & !1);
+    anyhow::ensure!(w >= 16 && h >= 16, "output size too small");
+    let fps = ff::AVRational { num: spec.fps.0.max(1), den: spec.fps.1.max(1) };
+    let keep_alpha = spec.alpha && spec.codec.alpha();
+    // Pictures with alpha are made when anything keeps it, or they go over
+    // a backdrop other than black (borders and gaps too); each output then
+    // converts them. Over black, the reader lays them over at once.
+    let work_alpha = keep_alpha || spec.matte || spec.backdrop != super::Backdrop::Black;
+    let pix_fmt = encoder_pix_fmt(spec, keep_alpha);
+    let (mut out, global) = open_output(&spec.out, spec.container)?;
+    let video = open_video_encoder(out.ctx, spec, (w, h), fps, pix_fmt, global)?;
+    // Nothing to hear (pictures alone): no sound track at all.
+    let audio = if spec.audio.is_empty() { None } else { Some(open_audio_encoder(out.ctx, spec.audio_codec, global)?) };
+    write_header(&mut out, &spec.out, spec.container)?;
+    let matte_file = matte_path(&spec.out);
+    let mut matte = None;
+    if spec.matte {
+        let (mut m, global) = open_output(&matte_file, spec.container)?;
+        let fmt = encoder_pix_fmt(spec, false);
+        let enc = open_video_encoder(m.ctx, spec, (w, h), fps, fmt, global)?;
+        write_header(&mut m, &matte_file, spec.container)?;
+        let convert = Convert::new(format!("alphaextract,format={}", av::pix_fmt_name(fmt as c_int)));
+        matte = Some((m, enc, convert));
+    }
+    // The output itself: as made, or laid over the backdrop.
+    let mut fill = (work_alpha && !keep_alpha).then(|| {
+        (Convert::new(format!("format={}", av::pix_fmt_name(pix_fmt as c_int))), Underlay::new(spec.backdrop, h))
+    });
+    let work_fmt = if work_alpha { ff::AVPixelFormat::AV_PIX_FMT_YUVA444P10LE } else { pix_fmt };
     let total_frames = (spec.duration * f64::from(fps.num) / f64::from(fps.den)).round().max(1.0) as i64;
     // The encoder's own frame size (Opus 960, AAC 1024, FLAC 4608); PCM has none.
-    let frame_size = match unsafe { (*audio.ctx.0).frame_size } {
-        n if n > 0 => n,
+    let frame_size = match audio.as_ref().map(|a| unsafe { (*a.ctx.0).frame_size }) {
+        Some(n) if n > 0 => n,
         _ => 1024,
     };
-    let total_samples = (spec.duration * f64::from(RATE)).round() as i64;
-    let mut pictures = Pictures::new(&spec.video, cfg, (w, h), pix_fmt, spec.encoder);
+    let total_samples = if audio.is_some() { (spec.duration * f64::from(RATE)).round() as i64 } else { 0 };
+    let mut pictures = Pictures::new(&spec.video, cfg, (w, h), work_fmt, spec.encoder, work_alpha);
     let mut sound = Sound::new(&spec.audio, cfg);
     let (mut n, mut s) = (0i64, 0i64);
     let mut packet = Packet::new();
@@ -417,27 +612,43 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
         let video_t = n as f64 * f64::from(fps.den) / f64::from(fps.num);
         let audio_t = s as f64 / f64::from(RATE);
         if n < total_frames && (video_t <= audio_t || s >= total_samples) {
-            let mut frame = pictures.frame_at(video_t)?;
+            let made = pictures.frame_at(video_t)?;
+            if let Some((m, enc, convert)) = matte.as_mut() {
+                let mut frame = convert.apply(&made)?;
+                unsafe { (*frame.0).pts = n };
+                encode(enc, Some(&mut frame), m.ctx, &mut packet)?;
+            }
+            let mut frame = match fill.as_mut() {
+                Some((convert, backdrop)) => convert.apply(&backdrop.under(&made)?)?,
+                None => made,
+            };
             unsafe { (*frame.0).pts = n };
             encode(&video, Some(&mut frame), out.ctx, &mut packet)?;
             n += 1;
-        } else {
+        } else if let Some(audio) = &audio {
             let count = (total_samples - s).min(i64::from(frame_size)) as i32;
             let data = sound.samples(audio_t, count)?;
             let mut frame = to_frame(&data, count, unsafe { (*audio.ctx.0).sample_fmt })?;
             unsafe { (*frame.0).pts = s };
-            encode(&audio, Some(&mut frame), out.ctx, &mut packet)?;
+            encode(audio, Some(&mut frame), out.ctx, &mut packet)?;
             s += i64::from(count);
         }
-        let done = (n as f64 / total_frames as f64).min(s as f64 / total_samples.max(1) as f64);
+        let sound_done = if total_samples > 0 { s as f64 / total_samples as f64 } else { 1.0 };
+        let done = (n as f64 / total_frames as f64).min(sound_done);
         if done - last_progress >= 0.002 {
             last_progress = done;
             progress(done);
         }
     }
     encode(&video, None, out.ctx, &mut packet)?;
-    encode(&audio, None, out.ctx, &mut packet)?;
+    if let Some(audio) = &audio {
+        encode(audio, None, out.ctx, &mut packet)?;
+    }
     av::check(unsafe { ff::av_write_trailer(out.ctx) }, "write trailer")?;
+    if let Some((m, enc, _)) = matte.as_mut() {
+        encode(enc, None, m.ctx, &mut packet)?;
+        av::check(unsafe { ff::av_write_trailer(m.ctx) }, "write trailer")?;
+    }
     progress(1.0);
     Ok(())
 }
@@ -474,10 +685,10 @@ fn open_video_encoder(
             c.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as c_int;
         }
         let mut opts = Dict::new();
-        for (key, value) in encoder_options(name, spec.quality) {
+        for (key, value) in encoder_options(name, spec.codec, spec.quality) {
             opts.set(key, &value);
         }
-        if !name.starts_with("lib") && !name.contains("nvenc") && name != "prores_ks" {
+        if !name.starts_with("lib") && !name.contains("nvenc") && name != "prores_ks" && name != "ffv1" {
             // GPU encoders without a quality scale of their own: bits a
             // pixel, as many as NVENC's HEVC spends at the same level
             // (H.264 needs 40% more).
@@ -504,7 +715,7 @@ fn open_video_encoder(
 }
 
 /// The encoder's options for a quality level (see [`Quality`]).
-fn encoder_options(name: &str, quality: Quality) -> Vec<(&'static str, String)> {
+fn encoder_options(name: &str, codec: VideoCodec, quality: Quality) -> Vec<(&'static str, String)> {
     use Quality::*;
     let level = |high: u32, very: u32, near: u32| {
         match quality {
@@ -536,8 +747,13 @@ fn encoder_options(name: &str, quality: Quality) -> Vec<(&'static str, String)> 
         }
         "libx264" => vec![("preset", "medium".into()), ("crf", level(20, 17, 13))],
         "libsvtav1" => vec![("preset", "6".into()), ("crf", level(32, 21, 12))],
+        // 4444 (XQ near lossless), its alpha at 16 bits.
+        "prores_ks" if codec == VideoCodec::ProRes4444 => vec![("profile", level(4, 4, 5))],
         // 422 / 422 HQ.
         "prores_ks" => vec![("profile", level(2, 3, 3))],
+        // Lossless, every picture on its own (as archives and editors want),
+        // checksummed slices decoded on threads.
+        "ffv1" => vec![("level", "3".into()), ("slices", "16".into()), ("slicecrc", "1".into()), ("g", "1".into())],
         _ => Vec::new(),
     }
 }
@@ -617,6 +833,10 @@ struct Reader {
     from: f64,
     /// Reopened in software after the GPU turned the stream down.
     in_software: bool,
+    /// EXR to display (AgX, as the player shows it) and transparent
+    /// pictures laid over black unless their alpha is kept (`keep_alpha`).
+    compositor: super::alpha::Compositor,
+    keep_alpha: bool,
 }
 
 impl Reader {
@@ -676,6 +896,8 @@ impl Reader {
             eof: false,
             from,
             in_software: false,
+            compositor: Default::default(),
+            keep_alpha: false,
         })
     }
 
@@ -719,6 +941,10 @@ impl Reader {
                         self.reopen_in_software()?;
                         continue;
                     }
+                }
+                if super::alpha::needs_compositing(&frame) {
+                    let over = (!self.keep_alpha).then_some(super::Backdrop::Black);
+                    self.compositor.apply(&mut frame, over, super::alpha::default_view());
                 }
                 let ts = unsafe { (*frame.0).best_effort_timestamp };
                 if ts == ff::AV_NOPTS_VALUE {
@@ -787,6 +1013,8 @@ struct Pictures<'a> {
     unreadable: Option<usize>,
     /// The GPU to decode on (`None`: the playback choice).
     decode_on: Option<super::decoder::HwChoice>,
+    /// Pictures keep their alpha (transparent borders and gaps).
+    alpha: bool,
 }
 
 impl<'a> Pictures<'a> {
@@ -796,6 +1024,7 @@ impl<'a> Pictures<'a> {
         size: (u32, u32),
         pix_fmt: ff::AVPixelFormat,
         encoder: &str,
+        alpha: bool,
     ) -> Self {
         Self {
             pieces,
@@ -807,6 +1036,7 @@ impl<'a> Pictures<'a> {
             black: None,
             unreadable: None,
             decode_on: decode_on(encoder),
+            alpha,
         }
     }
 
@@ -838,6 +1068,7 @@ impl<'a> Pictures<'a> {
                 }
             };
             reader.piece = index;
+            reader.keep_alpha = self.alpha;
             self.reader = Some(reader);
             self.shown = None;
         } else if let Some(r) = self.reader.as_mut() {
@@ -846,6 +1077,7 @@ impl<'a> Pictures<'a> {
         let (w, h) = self.size;
         let pix = self.pix_fmt as c_int;
         let lut = piece.lut.clone();
+        let alpha = self.alpha;
         let chain = move |f: &Frame| -> anyhow::Result<Graph> {
             let raw = f.raw();
             let sar = if raw.sample_aspect_ratio.num > 0 {
@@ -861,10 +1093,18 @@ impl<'a> Pictures<'a> {
             if let Some(lut) = &lut {
                 chain.push(format!("lut3d=file={}:interp=tetrahedral", super::color::filter_path(lut)));
             }
+            // Tagged BT.709 on output: RGB pictures (PNG, EXR) and SD
+            // footage are converted to it, not left to swscale's BT.601.
             chain.push(format!(
-                "scale=w={w}:h={h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+                "scale=w={w}:h={h}:force_original_aspect_ratio=decrease:flags=lanczos:out_color_matrix=bt709:out_range=tv"
             ));
-            chain.push(format!("format={}", av::pix_fmt_name(pix)));
+            if alpha {
+                // Borders transparent too.
+                chain.push(format!("format={},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0", av::pix_fmt_name(pix)));
+            } else {
+                chain.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"));
+            }
+            chain.push(format!("setsar=1,format={}", av::pix_fmt_name(pix)));
             let threads = std::thread::available_parallelism().map(|n| n.get().min(8) as i32).unwrap_or(4);
             Graph::new("buffer", &args, "buffersink", &chain.join(","), threads)
         };
@@ -928,6 +1168,11 @@ impl<'a> Pictures<'a> {
                     ),
                     "black",
                 )?;
+                // With alpha: transparent.
+                if self.alpha && !(*f.0).data[3].is_null() {
+                    let bytes = (*f.0).linesize[3] as usize * self.size.1 as usize;
+                    std::ptr::write_bytes((*f.0).data[3], 0, bytes);
+                }
             }
             self.black = Some(f);
         }
@@ -1137,6 +1382,12 @@ mod tests {
             Some("mkv") => (VideoCodec::Av1, Container::Mkv),
             _ => (VideoCodec::Hevc, Container::Mp4),
         };
+        let codec = match std::env::var("NAVP_EXPORT_CODEC").as_deref() {
+            Ok("prores4444") => VideoCodec::ProRes4444,
+            Ok("ffv1") => VideoCodec::Ffv1,
+            _ => codec,
+        };
+        let container = if codec.containers().contains(&container) { container } else { codec.containers()[0] };
         let encoder = codec.usable().first().map(|e| e.name).ok_or_else(|| anyhow::anyhow!("no encoder"))?;
         eprintln!("encoder {encoder}");
         let spec = ExportSpec {
@@ -1154,6 +1405,13 @@ mod tests {
             container,
             ten_bit: true,
             quality: Quality::VeryHigh,
+            alpha: std::env::var("NAVP_EXPORT_KEEP_ALPHA").is_ok(),
+            matte: std::env::var("NAVP_EXPORT_MATTE").is_ok(),
+            backdrop: match std::env::var("NAVP_EXPORT_BACKDROP").as_deref() {
+                Ok("white") => crate::engine::Backdrop::White,
+                Ok("checker") => crate::engine::Backdrop::Checkerboard,
+                _ => crate::engine::Backdrop::Black,
+            },
             audio_codec: match std::env::var("NAVP_EXPORT_AUDIO").as_deref() {
                 Ok("flac") => AudioCodec::Flac,
                 Ok("pcm") => AudioCodec::Pcm,
