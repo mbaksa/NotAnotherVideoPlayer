@@ -6216,11 +6216,34 @@ impl PlayerView {
                                         .text_size(px(if small { 9. } else { 11. }))
                                         .text_color(gpui::rgba(0xffffffd8))
                                         .children(
-                                            [video, audio, live]
+                                            [video, audio, live.as_ref().map(|l| l.line.clone())]
                                                 .into_iter()
                                                 .flatten()
                                                 .map(|line| div().truncate().child(line)),
-                                        ),
+                                        )
+                                        // Pictures a second and bitrate over
+                                        // the last 30 s, two lines high.
+                                        .when_some(live.filter(|l| l.history.len() > 1), |d, live| {
+                                            let (w, h) = if small { (64., 18.) } else { (120., 26.) };
+                                            let fps = live.history.iter().map(|p| p.0).collect();
+                                            let bits = live.history.iter().map(|p| p.1).collect();
+                                            d.child(
+                                                div()
+                                                    .flex()
+                                                    .gap(px(if small { 4. } else { 8. }))
+                                                    .pt(px(2.))
+                                                    .pb(px(1.))
+                                                    .child(super::live_info::graph("fps", fps, t.accent, w, h, small))
+                                                    .child(super::live_info::graph(
+                                                        "bitrate",
+                                                        bits,
+                                                        t.accent_end,
+                                                        w,
+                                                        h,
+                                                        small,
+                                                    )),
+                                            )
+                                        }),
                                 )
                             }),
                     )

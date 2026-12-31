@@ -3041,7 +3041,7 @@ impl PlayerView {
             .and_then(|path| crate::engine::probe::cached_details(&path))
             .map(|(video, audio)| {
                 let meter = self.sequence.as_ref().and_then(|seq| seq.live.get(&camera));
-                (video, audio, super::live_info::line(player, meter))
+                (video, audio, super::live_info::live(player, meter))
             })
             .filter(|(video, audio, live)| video.is_some() || audio.is_some() || live.is_some());
         (lut, stream, info)
@@ -6624,7 +6624,7 @@ fn paint_lanes(
 /// A camera label's LUT, stream shown (HQ/LQ) and extended info (a line on
 /// the video, one on the sound).
 pub(super) type CellBadges =
-    (Option<String>, Option<&'static str>, Option<(Option<String>, Option<String>, Option<String>)>);
+    (Option<String>, Option<&'static str>, Option<(Option<String>, Option<String>, Option<super::live_info::Live>)>);
 
 pub(super) type GridCell = (usize, String, bool, bool, CellBadges, SizeSetter);
 
