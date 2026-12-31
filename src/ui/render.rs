@@ -557,15 +557,12 @@ impl PlayerView {
     fn titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let controls = window.window_controls();
+        let custom =
+            self.playlist.current.and_then(|i| self.playlist.items.get(i)).and_then(|it| it.custom_title.clone());
         let title: SharedString = self
-            .playlist
-            .current
-            .and_then(|i| self.playlist.items.get(i))
-            .and_then(|item| item.custom_title.clone())
-            .or_else(|| {
-                self.player
-                    .with_state(|s| s.media.as_ref().map(|m| m.title.clone().unwrap_or_else(|| m.source_name.clone())))
-            })
+            .player
+            .with_state(|s| s.media.as_ref().map(|m| super::playing_title(custom.clone(), m)))
+            .or(custom)
             .map(super::media_window_title)
             .unwrap_or_else(|| APP_DISPLAY_NAME.into())
             .into();
@@ -2169,12 +2166,13 @@ impl PlayerView {
             RepeatMode::One => Icon::RepeatOne,
         };
         let fullscreen = window.is_fullscreen();
-        let title = self
-            .playlist
-            .current
-            .and_then(|i| self.playlist.items.get(i))
-            .and_then(|item| item.custom_title.clone())
-            .or_else(|| st.media.as_ref().map(|m| m.title.clone().unwrap_or_else(|| m.source_name.clone())))
+        let custom =
+            self.playlist.current.and_then(|i| self.playlist.items.get(i)).and_then(|it| it.custom_title.clone());
+        let title = st
+            .media
+            .as_ref()
+            .map(|m| super::playing_title(custom.clone(), m))
+            .or(custom)
             .or_else(|| st.source.as_ref().map(|s| s.display_name()))
             .unwrap_or_default();
         let title = self.sequence_title().unwrap_or(title);

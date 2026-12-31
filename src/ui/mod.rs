@@ -66,6 +66,17 @@ fn about_title() -> String {
     format!("About {APP_DISPLAY_NAME}")
 }
 
+/// What plays, named as the playlist names it: the user's title, else
+/// "Artist – Title" from its tags, else its title, else its name.
+fn playing_title(custom: Option<String>, media: &crate::engine::MediaInfo) -> String {
+    let tag = |v: &Option<String>| v.clone().filter(|v| !v.trim().is_empty());
+    custom.unwrap_or_else(|| match (tag(&media.title), tag(&media.artist)) {
+        (Some(title), Some(artist)) => format!("{artist} – {title}"),
+        (Some(title), None) => title,
+        _ => media.source_name.clone(),
+    })
+}
+
 fn media_window_title(title: impl Display) -> String {
     format!("{title} - {APP_DISPLAY_NAME}")
 }

@@ -1747,13 +1747,9 @@ impl PlayerView {
         if let Some(MediaSource::File(path)) = &st.source {
             self.playlist_previews.invalidate(path);
         }
-        let title = self
-            .playlist
-            .current
-            .and_then(|i| self.playlist.items.get(i))
-            .and_then(|item| item.custom_title.clone())
-            .or_else(|| media.title.clone().filter(|t| !t.trim().is_empty()))
-            .unwrap_or_else(|| media.source_name.clone());
+        let custom =
+            self.playlist.current.and_then(|i| self.playlist.items.get(i)).and_then(|it| it.custom_title.clone());
+        let title = super::playing_title(custom, &media);
         self.set_player_title(&super::media_window_title(title), window, cx);
         if let Some(i) = self.playlist.current
             && let Some(it) = self.playlist.items.get_mut(i)
