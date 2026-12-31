@@ -1884,7 +1884,12 @@ fn on_timeline(_: usize, source: &Source) -> Option<i64> {
 fn place(sources: &mut [Source], anchor: usize, index: usize, found: &Pairing) {
     let start = sources[anchor].clip.start + found.offset;
     let anchor_drift = sources[anchor].clip.drift_ppm;
-    let by_clock = sources[anchor].clip.timestamp_aligned;
+    // The time-of-day camera's clock (the body of the clip marked, on the
+    // same run of its clock) is what the user chose to lay the day out by,
+    // no guess: clips found from its clips are synchronized (BFS Sync 31:
+    // all but C0221 and three more were purple).
+    let day_clock = sources.iter().any(|s| s.clock && same_clock(s, &sources[anchor]));
+    let by_clock = sources[anchor].clip.timestamp_aligned && !day_clock;
     let via_clock = by_clock || sources[anchor].clip.via_clock;
     if by_clock {
         sources[anchor].clip.clock_anchor = true;

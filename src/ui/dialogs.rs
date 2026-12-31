@@ -6773,7 +6773,28 @@ impl PlayerView {
                     let options = std::iter::once(("Default".to_owned(), None))
                         .chain(ClipColor::ALL.into_iter().map(|color| (color.name().to_owned(), Some(color))))
                         .collect();
-                    self.choice(id, options, current, move |t, v, _| set(&mut t.settings, v), cx)
+                    // The color itself before its name; Default is the
+                    // lanes' own: blue for video, green for sound.
+                    let swatch = |rgb: u32| div().flex_1().h_full().bg(gpui::rgb(rgb));
+                    let square = div()
+                        .size(px(16.))
+                        .flex_none()
+                        .flex()
+                        .rounded(px(3.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(self.theme.border);
+                    let square = match current.and_then(|c| super::sequence_view::clip_color(c.name())) {
+                        Some(rgb) => square.child(swatch(rgb)),
+                        None => square.child(swatch(0x4a6fa5)).child(swatch(0x4f8a5b)),
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(square)
+                        .child(self.choice(id, options, current, move |t, v, _| set(&mut t.settings, v), cx))
+                        .into_any_element()
                 };
                 let menu = crate::engine::audio_alignment::scripts_menu_dir().map_or_else(
                     || "Resolve's scripts folder could not be found".to_owned(),
