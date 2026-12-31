@@ -3796,7 +3796,11 @@ impl PlayerView {
                 }),
             )
             .relative()
-            .w(px(width))
+            // In its own window it fills what the collection panel leaves,
+            // whatever the width worked out at render said (a stale one
+            // left an empty strip at the right).
+            .when(fill.is_none(), |d| d.w(px(width)))
+            .when(fill.is_some(), |d| d.w_full())
             .flex_1()
             .min_h_0()
             .flex()

@@ -587,6 +587,11 @@ impl PlayerView {
         let viewport = window.viewport_size();
         let max_width = (f32::from(viewport.width) - 240.).max(120.);
         let width = self.settings.playlist_width.clamp(120., max_width);
+        // In the playlist's own window it takes what the collection panel
+        // leaves, as the playlist does there, and its edge sizes that panel.
+        let detached = self.playlist_detached();
+        let collection =
+            super::collection_panel::detached_width(f32::from(viewport.width), self.settings.collection_panel_width);
         let inline = self.settings.playlist_thumbnails.inline();
         let row_height = self.playlist_row_height();
         self.playlist_row_bounds.borrow_mut().clear();
@@ -760,8 +765,8 @@ impl PlayerView {
         div()
             .id("browsed-playlist")
             .relative()
-            .flex_none()
-            .w(px(width))
+            .when(!detached, |d| d.flex_none().w(px(width)))
+            .when(detached, |d| d.flex_1().min_w_0())
             .min_h_0()
             .flex()
             .flex_col()
@@ -836,8 +841,15 @@ impl PlayerView {
                                 vertical: false,
                                 last: 0.,
                                 on_change: Rc::new(move |this, fraction, _, _| {
-                                    this.settings.playlist_width =
-                                        (width + start_x - fraction * f32::from(viewport.width)).clamp(120., max_width);
+                                    let x = fraction * f32::from(viewport.width);
+                                    if detached {
+                                        this.settings.collection_panel_width = super::collection_panel::detached_width(
+                                            f32::from(viewport.width),
+                                            collection + x - start_x,
+                                        );
+                                    } else {
+                                        this.settings.playlist_width = (width + start_x - x).clamp(120., max_width);
+                                    }
                                 }),
                                 on_release: Some(Rc::new(|this, _, _, _| this.settings.save())),
                             });
