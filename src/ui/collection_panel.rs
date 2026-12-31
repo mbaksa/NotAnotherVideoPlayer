@@ -993,8 +993,11 @@ impl PlayerView {
         }
         if !active {
             let collection = self.playlist_library.collection_id();
-            let has_files = self.playlist_library.playlist_browse_snapshot(id).is_some_and(|snapshot| {
-                snapshot.sources.iter().any(|source| matches!(source, crate::engine::MediaSource::File(_)))
+            // Its own files, or those of the playlists in it it takes in.
+            let has_files = self.generation_scope(id).into_iter().any(|id| {
+                self.playlist_library.playlist_browse_snapshot(id).is_some_and(|snapshot| {
+                    snapshot.sources.iter().any(|source| matches!(source, crate::engine::MediaSource::File(_)))
+                })
             });
             items.push(MenuItem::Header("GENERATE".into()));
             for force in [false, true] {
@@ -1049,6 +1052,8 @@ impl PlayerView {
                     .enabled(has_files),
                 );
             }
+            // Last, as in the Playlist menu.
+            items.extend(self.sub_playlists_toggle(id));
         }
         self.open_playlist_management(id, items, window.mouse_position(), active, cx);
     }

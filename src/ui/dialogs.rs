@@ -3557,7 +3557,14 @@ impl PlayerView {
                     format!("{} playlist items", ids.len())
                 }
             }
-            Some(VisualizationTarget::InactivePlaylist { .. }) => "Selected playlist".into(),
+            Some(VisualizationTarget::InactivePlaylist { playlist, .. }) => {
+                let name = self.playlist_library.playlist_browse_name(*playlist).unwrap_or("Selected playlist");
+                match self.generation_scope(*playlist).len() - 1 {
+                    0 => name.to_owned(),
+                    1 => format!("{name} and the playlist in it"),
+                    n => format!("{name} and the {n} playlists in it"),
+                }
+            }
             None => String::new(),
         };
         let mut body = div().p_4().flex().flex_col().gap_2().child(div().truncate().child(target)).child(

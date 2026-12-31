@@ -2830,7 +2830,22 @@ impl PlayerView {
     }
 
     /// Queue source-cache generation without activating the target workspace.
+    /// For `id` and, when generating takes them in (`Settings::generate_in_sub_playlists`), the playlists in it.
     pub(super) fn generate_inactive_playlist_assets(
+        &mut self,
+        collection: Option<playlist::collections::CollectionId>,
+        id: playlist::collections::PlaylistId,
+        waveform: bool,
+        single: bool,
+        missing_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for id in self.generation_scope(id) {
+            self.generate_inactive_playlist_assets_one(collection, id, waveform, single, missing_only, cx);
+        }
+    }
+
+    pub(super) fn generate_inactive_playlist_assets_one(
         &mut self,
         collection: Option<playlist::collections::CollectionId>,
         id: playlist::collections::PlaylistId,
@@ -3267,7 +3282,21 @@ impl PlayerView {
         }
     }
 
+    /// For `id` and, when generating takes them in (`Settings::generate_in_sub_playlists`), the playlists in it.
     pub(super) fn generate_inactive_visualizations(
+        &mut self,
+        collection: Option<playlist::collections::CollectionId>,
+        id: playlist::collections::PlaylistId,
+        selection: VisualizationSelection,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for id in self.generation_scope(id) {
+            self.generate_inactive_visualizations_one(collection, id, selection, force, cx);
+        }
+    }
+
+    fn generate_inactive_visualizations_one(
         &mut self,
         collection: Option<playlist::collections::CollectionId>,
         id: playlist::collections::PlaylistId,
@@ -3297,13 +3326,13 @@ impl PlayerView {
             self.enqueue_manual_bitrate_jobs(jobs, selection, force, cx);
         }
         if selection.barcodes.enabled_modes().next().is_some() {
-            self.generate_inactive_source_barcode_rules(collection, id, selection.barcodes, force, cx);
+            self.generate_inactive_source_barcode_rules_one(collection, id, selection.barcodes, force, cx);
         }
         if selection.filmstrip {
-            self.generate_inactive_playlist_assets(collection, id, false, false, !force, cx);
+            self.generate_inactive_playlist_assets_one(collection, id, false, false, !force, cx);
         }
         if selection.waveform {
-            self.generate_inactive_playlist_assets(collection, id, true, false, !force, cx);
+            self.generate_inactive_playlist_assets_one(collection, id, true, false, !force, cx);
         }
     }
 
@@ -7882,6 +7911,70 @@ impl PlayerView {
         self.show_dialog(Dialog::SelectVisualizations(force), window, cx);
     }
 
+    /// "Include sub-playlists": for a playlist with playlists in it, whether
+    /// generating for it does them too.
+    pub(super) fn sub_playlists_toggle(&self, id: playlist::collections::PlaylistId) -> Option<super::menu::MenuItem> {
+        let n = self.playlist_library.playlist_descendants(id).len();
+        (n > 0).then(|| {
+            super::menu::MenuItem::action(format!("Include sub-playlists ({n})"), |this, _, cx| {
+                this.settings.generate_in_sub_playlists = !this.settings.generate_in_sub_playlists;
+                this.settings.save();
+                cx.notify();
+            })
+            .checked(self.settings.generate_in_sub_playlists)
+        })
+    }
+
+    /// The playing playlist's generate commands: its items, and the
+    /// playlists in it when generating takes them in.
+    pub(super) fn generate_whole_playlist(
+        &mut self,
+        waveform: bool,
+        single: bool,
+        missing_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match self.playlist_library.active_playlist_id() {
+            Some(id) => {
+                let collection = self.playlist_library.collection_id();
+                self.generate_inactive_playlist_assets(collection, id, waveform, single, missing_only, cx);
+            }
+            None if waveform => self.generate_playlist_waveforms(None, missing_only, cx),
+            None if single => self.generate_playlist_representatives(None, cx),
+            None => self.generate_playlist_items(None, missing_only, cx),
+        }
+    }
+
+    /// Source barcodes of the items `ids`, or of the whole playing playlist
+    /// (and the playlists in it when generating takes them in).
+    pub(super) fn generate_whole_or_items_barcodes(
+        &mut self,
+        ids: Option<&[u64]>,
+        mode: Option<crate::settings::TimelineVisualization>,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match (ids, self.playlist_library.active_playlist_id()) {
+            (None, Some(id)) => {
+                let collection = self.playlist_library.collection_id();
+                self.generate_inactive_source_barcodes(collection, id, mode, force, cx);
+            }
+            _ => self.generate_playlist_source_barcodes(ids, mode, force, cx),
+        }
+    }
+
+    /// `id` and, when generating takes them in (`Settings::generate_in_sub_playlists`), the playlists in it.
+    pub(super) fn generation_scope(
+        &self,
+        id: playlist::collections::PlaylistId,
+    ) -> Vec<playlist::collections::PlaylistId> {
+        let mut scope = vec![id];
+        if self.settings.generate_in_sub_playlists {
+            scope.extend(self.playlist_library.playlist_descendants(id));
+        }
+        scope
+    }
+
     pub(super) fn open_inactive_visualization_selection(
         &mut self,
         collection: Option<playlist::collections::CollectionId>,
@@ -7893,11 +7986,13 @@ impl PlayerView {
         if self.playlist_library.collection_id() != collection {
             return;
         }
-        if self.playlist_library.active_playlist_id() == Some(id) {
+        if self.playlist_library.active_playlist_id() == Some(id) && self.generation_scope(id).len() == 1 {
             self.open_visualization_selection(None, force, window, cx);
             return;
         }
-        if self.playlist_library.playlist_browse_snapshot(id).is_none() {
+        if self.playlist_library.active_playlist_id() != Some(id)
+            && self.playlist_library.playlist_browse_snapshot(id).is_none()
+        {
             return;
         }
         self.visualization_selection = Default::default();
@@ -8002,7 +8097,21 @@ impl PlayerView {
         self.generate_inactive_source_barcode_rules(collection, id, rules, force, cx);
     }
 
+    /// For `id` and, when generating takes them in (`Settings::generate_in_sub_playlists`), the playlists in it.
     pub(super) fn generate_inactive_source_barcode_rules(
+        &mut self,
+        collection: Option<playlist::collections::CollectionId>,
+        id: playlist::collections::PlaylistId,
+        rules: crate::settings::BarcodeImportRules,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for id in self.generation_scope(id) {
+            self.generate_inactive_source_barcode_rules_one(collection, id, rules, force, cx);
+        }
+    }
+
+    fn generate_inactive_source_barcode_rules_one(
         &mut self,
         collection: Option<playlist::collections::CollectionId>,
         id: playlist::collections::PlaylistId,

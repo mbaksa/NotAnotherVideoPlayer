@@ -182,6 +182,8 @@ impl PlayerView {
                 });
                 if let Err(err) = result {
                     v.osd(format!("Could not fill the linked folder - {err}"), cx);
+                } else {
+                    v.generate_folder_thumbnails(id, cx);
                 }
                 if subfolders {
                     v.add_subfolder_playlists(id, folder, read.below, cx);
@@ -285,6 +287,8 @@ impl PlayerView {
         let items: Vec<MediaSource> = self.playlist.items.iter().map(|item| item.source.clone()).collect();
         if let Some(out) = live::reconcile(&items, live, &read.top) {
             self.set_playlist_sources(&out, cx);
+            // New files' pictures (those there already are kept).
+            self.generate_folder_thumbnails(id, cx);
         }
         let subfolders = live.subfolders;
         let folder = live.path.clone();
@@ -331,6 +335,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let mut playlist_of: HashMap<PathBuf, PlaylistId> = HashMap::from([(folder, top)]);
+        let mut made = Vec::new();
         for (dir, scan) in below {
             let Some(parent) = dir.parent().and_then(|p| playlist_of.get(p)).copied() else { continue };
             let existing = self.playlist_library.playlist_children(Some(parent)).into_iter().find(|child| {
@@ -358,7 +363,10 @@ impl PlayerView {
                         sync_groups: Default::default(),
                     };
                     match self.playlist_library.create_inactive(&name, place, sources) {
-                        Ok(id) => id,
+                        Ok(id) => {
+                            made.push(id);
+                            id
+                        }
                         Err(err) => {
                             self.osd(format!("Could not make a playlist for '{}' - {err}", dir.display()), cx);
                             return;
@@ -368,7 +376,19 @@ impl PlayerView {
             };
             playlist_of.insert(dir, id);
         }
+        // Their pictures, so the collection panel shows them without each
+        // being entered.
+        for id in made {
+            self.generate_folder_thumbnails(id, cx);
+        }
         self.collection_panel.invalidate_media_previews();
+    }
+
+    /// Queues the playlist thumbnails of a linked folder's new playlist (it
+    /// alone: those in it get theirs as they are made).
+    fn generate_folder_thumbnails(&mut self, id: PlaylistId, cx: &mut Context<Self>) {
+        let collection = self.playlist_library.collection_id();
+        self.generate_inactive_playlist_assets_one(collection, id, false, true, true, cx);
     }
 
     /// The folder's files the user took out of the playing playlist.

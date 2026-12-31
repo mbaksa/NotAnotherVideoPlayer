@@ -49,12 +49,12 @@ fn source_barcode_menu(ids: Option<Vec<u64>>, force: bool, enabled: bool) -> M {
     let mut entries = Vec::new();
     let all_ids = ids.clone();
     entries.push(M::action("All barcode types", move |this, _, cx| {
-        this.generate_playlist_source_barcodes(all_ids.as_deref(), None, force, cx);
+        this.generate_whole_or_items_barcodes(all_ids.as_deref(), None, force, cx);
     }));
     for mode in crate::settings::BarcodeImportRules::MODES {
         let ids = ids.clone();
         entries.push(M::action(mode.label(), move |this, _, cx| {
-            this.generate_playlist_source_barcodes(ids.as_deref(), Some(mode), force, cx);
+            this.generate_whole_or_items_barcodes(ids.as_deref(), Some(mode), force, cx);
         }));
     }
     M::submenu(if force { "Regenerate source barcodes" } else { "Generate missing source barcodes" }, entries)
@@ -64,7 +64,14 @@ fn source_barcode_menu(ids: Option<Vec<u64>>, force: bool, enabled: bool) -> M {
 fn visualization_generation_action(ids: Option<Vec<u64>>, force: bool, enabled: bool) -> M {
     M::action(
         if force { "Regenerate visualizations…" } else { "Generate missing visualizations…" },
-        move |this, window, cx| this.open_visualization_selection(ids.as_deref(), force, window, cx),
+        move |this, window, cx| match (&ids, this.playlist_library.active_playlist_id()) {
+            // The whole playlist: with the playlists in it, as asked.
+            (None, Some(id)) => {
+                let collection = this.playlist_library.collection_id();
+                this.open_inactive_visualization_selection(collection, id, force, window, cx)
+            }
+            _ => this.open_visualization_selection(ids.as_deref(), force, window, cx),
+        },
     )
     .enabled(enabled)
 }
@@ -4468,14 +4475,14 @@ impl PlayerView {
         append_menu_section(&mut items, "Contents", contents, compact);
         let generate = vec![
             M::action("Generate missing playlist thumbnails", |this, _, cx| {
-                this.generate_playlist_representatives(None, cx)
+                this.generate_whole_playlist(false, true, true, cx)
             })
             .enabled(self.playlist.items.iter().any(|it| {
                 matches!(it.source, MediaSource::File(_))
                     && (it.video_stream.is_some() || !it.probed || it.duration.is_none())
             })),
             M::action("Generate missing filmstrip thumbnails", |this, _, cx| {
-                this.generate_playlist_items(None, true, cx)
+                this.generate_whole_playlist(false, false, true, cx)
             })
             .enabled(
                 self.settings.timeline_thumbnails
@@ -4484,9 +4491,9 @@ impl PlayerView {
                             && (it.video_stream.is_some() || !it.probed || it.duration.is_none())
                     }),
             ),
-            M::action("Generate missing waveforms", |this, _, cx| this.generate_playlist_waveforms(None, true, cx))
+            M::action("Generate missing waveforms", |this, _, cx| this.generate_whole_playlist(true, false, true, cx))
                 .enabled(can_waveform),
-            M::action("Regenerate audio waveforms", |this, _, cx| this.generate_playlist_waveforms(None, false, cx))
+            M::action("Regenerate audio waveforms", |this, _, cx| this.generate_whole_playlist(true, false, false, cx))
                 .enabled(can_waveform),
         ];
         let mut generate = generate;
@@ -4499,6 +4506,9 @@ impl PlayerView {
         });
         generate.push(source_barcode_menu(None, false, can_barcode));
         generate.push(source_barcode_menu(None, true, can_barcode));
+        if let Some(id) = self.playlist_library.active_playlist_id() {
+            generate.extend(self.sub_playlists_toggle(id));
+        }
         append_menu_section(&mut items, "Generate", generate, compact);
         if !compact {
             items.splice(
