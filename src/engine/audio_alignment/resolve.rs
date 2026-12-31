@@ -19,6 +19,12 @@ const INPUT_COLOR_SCRIPT: &str = include_str!("navp_input_color.py");
 /// making a project color managed.
 const RESOLVE_COLOR: &str = include_str!("resolve_color.py");
 
+/// `script` with the shared part in place of its marker line (whatever
+/// the line endings: a Windows checkout may have made them CRLF).
+fn with_resolve_color(script: &str) -> String {
+    script.replace("# __NAVP_RESOLVE_COLOR__\r\n", RESOLVE_COLOR).replace("# __NAVP_RESOLVE_COLOR__\n", RESOLVE_COLOR)
+}
+
 /// The second script's name when saved on its own, and in NAVP's menu.
 pub(crate) const INPUT_COLOR_SCRIPT_NAME: &str = "NAVP - Set Input Color Space from camera metadata.py";
 const INPUT_COLOR_MENU_NAME: &str = "Set Input Color Space from camera metadata.py";
@@ -51,12 +57,12 @@ pub(crate) fn scripts_menu_dir() -> Option<PathBuf> {
 pub(crate) fn script(last_export_note: Option<&Path>) -> String {
     let note = last_export_note.and_then(Path::to_str).unwrap_or("");
     let literal = py(note);
-    SCRIPT.replace("\"__NAVP_LAST_EXPORT_NOTE__\"", &literal).replace("# __NAVP_RESOLVE_COLOR__\n", RESOLVE_COLOR)
+    with_resolve_color(&SCRIPT.replace("\"__NAVP_LAST_EXPORT_NOTE__\"", &literal))
 }
 
 /// The Input Color Space script.
 pub(crate) fn input_color_script() -> String {
-    INPUT_COLOR_SCRIPT.replace("# __NAVP_RESOLVE_COLOR__\n", RESOLVE_COLOR)
+    with_resolve_color(INPUT_COLOR_SCRIPT)
 }
 
 /// Write the script to `path`, unless a file there is someone else's.
@@ -179,6 +185,13 @@ fn py(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::engine::waveform::SYNC_RATE;
+
+    #[test]
+    fn alignment_resolve_color_goes_in_with_crlf_endings() {
+        let script = with_resolve_color("a\r\n# __NAVP_RESOLVE_COLOR__\r\nb\r\n");
+        assert!(!script.contains("__NAVP_"));
+        assert!(script.contains("def set_input_color_space"));
+    }
 
     #[test]
     fn alignment_resolve_script_offers_the_last_export() {
