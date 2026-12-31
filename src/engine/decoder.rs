@@ -844,7 +844,7 @@ fn cuda_algo(q: ScaleQuality) -> &'static str {
 /// decoded at. The GPU's conversion (and swscale, once the picture is
 /// window-sized) would otherwise take BT.601 for HD as well, or judge it by
 /// the smaller size.
-fn tag_matrix(frame: &mut Frame) {
+pub(super) fn tag_matrix(frame: &mut Frame) {
     use ff::AVColorSpace::*;
     // HDR (PQ, HLG) is BT.2020 whatever its size.
     super::video::tag_hdr(frame);

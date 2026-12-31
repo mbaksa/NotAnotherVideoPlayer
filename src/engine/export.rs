@@ -101,6 +101,7 @@ impl VideoCodec {
         }
         const HEVC: &[EncoderInfo] = &[
             e("hevc_nvenc", "NVIDIA (NVENC)", true),
+            e("hevc_vaapi", "VAAPI", true),
             e("hevc_videotoolbox", "Apple (VideoToolbox)", true),
             e("hevc_amf", "AMD (AMF)", true),
             e("hevc_mf", "Windows (Media Foundation)", true),
@@ -108,12 +109,14 @@ impl VideoCodec {
         ];
         const AV1: &[EncoderInfo] = &[
             e("av1_nvenc", "NVIDIA (NVENC)", true),
+            e("av1_vaapi", "VAAPI", true),
             e("av1_amf", "AMD (AMF)", true),
             e("av1_mf", "Windows (Media Foundation)", true),
             e("libsvtav1", "Software (SVT-AV1)", false),
         ];
         const H264: &[EncoderInfo] = &[
             e("h264_nvenc", "NVIDIA (NVENC)", true),
+            e("h264_vaapi", "VAAPI", true),
             e("h264_videotoolbox", "Apple (VideoToolbox)", true),
             e("h264_amf", "AMD (AMF)", true),
             e("h264_mf", "Windows (Media Foundation)", true),
@@ -153,7 +156,13 @@ impl VideoCodec {
                 };
                 (!info.hardware || probe(info.name, false) || ten_bit).then_some(Usable {
                     name: info.name,
-                    label: info.label,
+                    // VAAPI by the GPU it encodes on.
+                    label: match vaapi_gpu(info.name).map(|g| g.vendor) {
+                        Some(super::gpu::Vendor::Intel) => "Intel (VAAPI)",
+                        Some(super::gpu::Vendor::Amd) => "AMD (VAAPI)",
+                        Some(_) => "GPU (VAAPI)",
+                        None => info.label,
+                    },
                     hardware: info.hardware,
                     ten_bit,
                 })
@@ -185,7 +194,20 @@ fn probe(name: &'static str, ten_bit: bool) -> bool {
     if let Some(&ok) = TRIED.lock().get_or_insert_with(HashMap::new).get(&(name, ten_bit)) {
         return ok;
     }
-    let ok = unsafe {
+    let ok =
+        if is_vaapi(name) { vaapi_gpu_probed(name, ten_bit).is_some() } else { unsafe { opens(name, ten_bit, None) } };
+    log::debug!("export: {name} {} {}", if ten_bit { "10-bit" } else { "8-bit" }, if ok { "works" } else { "refused" });
+    TRIED.lock().get_or_insert_with(HashMap::new).insert((name, ten_bit), ok);
+    ok
+}
+
+fn is_vaapi(name: &str) -> bool {
+    name.ends_with("_vaapi")
+}
+
+/// Whether encoder `name` opens at 1280×720 (`gpu`: a VAAPI device).
+unsafe fn opens(name: &str, ten_bit: bool, gpu: Option<&str>) -> bool {
+    unsafe {
         let cname = av::cstr(name);
         let codec = ff::avcodec_find_encoder_by_name(cname.as_ptr());
         !codec.is_null() && {
@@ -197,13 +219,105 @@ fn probe(name: &'static str, ten_bit: bool) -> bool {
                 c.pix_fmt = gpu_pix_fmt(ten_bit);
                 c.time_base = ff::AVRational { num: 1, den: 25 };
                 c.framerate = ff::AVRational { num: 25, den: 1 };
-                ff::avcodec_open2(ctx.0, codec, ptr::null_mut()) >= 0
+                let upload = match gpu {
+                    Some(device) => match HwUpload::new(device, (1280, 720), gpu_pix_fmt(ten_bit)) {
+                        Ok(up) => {
+                            c.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_VAAPI;
+                            c.hw_frames_ctx = ff::av_buffer_ref(up.frames);
+                            Some(up)
+                        }
+                        Err(_) => return false,
+                    },
+                    None => None,
+                };
+                let ok = ff::avcodec_open2(ctx.0, codec, ptr::null_mut()) >= 0;
+                drop(ctx);
+                drop(upload);
+                ok
             }
         }
-    };
-    log::debug!("export: {name} {} {}", if ten_bit { "10-bit" } else { "8-bit" }, if ok { "works" } else { "refused" });
-    TRIED.lock().get_or_insert_with(HashMap::new).insert((name, ten_bit), ok);
-    ok
+    }
+}
+
+/// The GPU VAAPI encoder `name` works on (8- or 10-bit), found once: the
+/// first one (not NVIDIA's, whose VAAPI driver only decodes) it opens on.
+fn vaapi_gpu_probed(name: &'static str, ten_bit: bool) -> Option<&'static super::gpu::Gpu> {
+    use std::collections::HashMap;
+    /// (encoder, 10-bit) → the GPU's place in `gpu::list`.
+    type Found = HashMap<(&'static str, bool), Option<usize>>;
+    static FOUND: parking_lot::Mutex<Option<Found>> = parking_lot::Mutex::new(None);
+    if let Some(&found) = FOUND.lock().get_or_insert_with(HashMap::new).get(&(name, ten_bit)) {
+        return found.map(|i| &super::gpu::list()[i]);
+    }
+    let found = super::gpu::list().iter().position(|g| {
+        g.vendor != super::gpu::Vendor::Nvidia
+            && g.device(super::gpu::HwApi::Vaapi).is_some_and(|device| unsafe { opens(name, ten_bit, Some(device)) })
+    });
+    FOUND.lock().get_or_insert_with(HashMap::new).insert((name, ten_bit), found);
+    found.map(|i| &super::gpu::list()[i])
+}
+
+/// The GPU a VAAPI encoder works on (its 10-bit one first), if it is one.
+fn vaapi_gpu(name: &'static str) -> Option<&'static super::gpu::Gpu> {
+    if !is_vaapi(name) {
+        return None;
+    }
+    vaapi_gpu_probed(name, true).or_else(|| vaapi_gpu_probed(name, false))
+}
+
+/// Surfaces on a VAAPI device that pictures are uploaded into for its encoder.
+struct HwUpload {
+    device: *mut ff::AVBufferRef,
+    frames: *mut ff::AVBufferRef,
+}
+
+impl HwUpload {
+    fn new(device: &str, (w, h): (u32, u32), sw: ff::AVPixelFormat) -> anyhow::Result<Self> {
+        unsafe {
+            let mut up = HwUpload { device: ptr::null_mut(), frames: ptr::null_mut() };
+            let name = av::cstr(device);
+            av::check(
+                ff::av_hwdevice_ctx_create(
+                    &mut up.device,
+                    ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
+                    name.as_ptr(),
+                    ptr::null_mut(),
+                    0,
+                ),
+                "VAAPI device",
+            )?;
+            up.frames = ff::av_hwframe_ctx_alloc(up.device);
+            anyhow::ensure!(!up.frames.is_null(), "VAAPI frames");
+            let fc = &mut *((*up.frames).data as *mut ff::AVHWFramesContext);
+            fc.format = ff::AVPixelFormat::AV_PIX_FMT_VAAPI;
+            fc.sw_format = sw;
+            fc.width = w as c_int;
+            fc.height = h as c_int;
+            fc.initial_pool_size = 20;
+            av::check(ff::av_hwframe_ctx_init(up.frames), "VAAPI frames")?;
+            Ok(up)
+        }
+    }
+
+    /// `frame` copied onto a surface, for the encoder.
+    fn upload(&self, frame: &Frame) -> anyhow::Result<Frame> {
+        let hw = Frame::new();
+        unsafe {
+            av::check(ff::av_hwframe_get_buffer(self.frames, hw.0, 0), "VAAPI surface")?;
+            av::check(ff::av_hwframe_transfer_data(hw.0, frame.0, 0), "upload")?;
+            av::check(ff::av_frame_copy_props(hw.0, frame.0), "frame")?;
+        }
+        Ok(hw)
+    }
+}
+
+impl Drop for HwUpload {
+    fn drop(&mut self) {
+        unsafe {
+            ff::av_buffer_unref(&mut self.frames);
+            ff::av_buffer_unref(&mut self.device);
+        }
+    }
 }
 
 fn gpu_pix_fmt(ten_bit: bool) -> ff::AVPixelFormat {
@@ -408,13 +522,17 @@ impl Drop for Output {
 struct Encoder {
     ctx: av::CodecCtx,
     stream: *mut ff::AVStream,
+    /// VAAPI: pictures go onto its surfaces first.
+    upload: Option<HwUpload>,
 }
 
 /// The output format's encoder pixel format for `spec` (`alpha`: the
 /// picture keeps its alpha).
 fn encoder_pix_fmt(spec: &ExportSpec, alpha: bool) -> ff::AVPixelFormat {
     use ff::AVPixelFormat::*;
-    let software = spec.encoder.starts_with("lib") || !spec.codec.ten_bit_choice() || spec.codec == VideoCodec::Ffv1;
+    // GPU encoders take NV12/P010 (VAAPI surfaces nothing else).
+    let software = spec.encoder.starts_with("lib")
+        || matches!(spec.codec, VideoCodec::ProRes | VideoCodec::ProRes4444 | VideoCodec::Ffv1);
     match (spec.codec, spec.ten_bit) {
         (VideoCodec::ProRes, _) => AV_PIX_FMT_YUV422P10LE,
         (VideoCodec::ProRes4444, _) if alpha => AV_PIX_FMT_YUVA444P10LE,
@@ -688,7 +806,21 @@ fn open_video_encoder(
         for (key, value) in encoder_options(name, spec.codec, spec.quality) {
             opts.set(key, &value);
         }
-        if !name.starts_with("lib") && !name.contains("nvenc") && name != "prores_ks" && name != "ffv1" {
+        let upload = match vaapi_gpu(name).and_then(|g| g.device(super::gpu::HwApi::Vaapi)) {
+            Some(device) => {
+                let up = HwUpload::new(device, (w, h), pix_fmt)?;
+                c.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_VAAPI;
+                c.hw_frames_ctx = ff::av_buffer_ref(up.frames);
+                Some(up)
+            }
+            None => None,
+        };
+        if !name.starts_with("lib")
+            && !name.contains("nvenc")
+            && !is_vaapi(name)
+            && name != "prores_ks"
+            && name != "ffv1"
+        {
             // GPU encoders without a quality scale of their own: bits a
             // pixel, as many as NVENC's HEVC spends at the same level
             // (H.264 needs 40% more).
@@ -710,7 +842,7 @@ fn open_video_encoder(
         if spec.codec == VideoCodec::Hevc && spec.container != Container::Mkv {
             (*(*stream).codecpar).codec_tag = u32::from_le_bytes(*b"hvc1");
         }
-        Ok(Encoder { ctx, stream })
+        Ok(Encoder { ctx, stream, upload })
     }
 }
 
@@ -742,6 +874,11 @@ fn encoder_options(name: &str, codec: VideoCodec, quality: Quality) -> Vec<(&'st
         "hevc_nvenc" => nvenc(22, 18, 12),
         "av1_nvenc" => nvenc(26, 21, 20),
         "h264_nvenc" => nvenc(19, 14, 10),
+        // Constant QP (every driver has it), fitted to the same SSIM as NVENC's.
+        "hevc_vaapi" => vec![("rc_mode", "CQP".into()), ("global_quality", level(20, 17, 13))],
+        "h264_vaapi" => vec![("rc_mode", "CQP".into()), ("global_quality", level(19, 15, 13))],
+        // AV1's scale is 0–255.
+        "av1_vaapi" => vec![("rc_mode", "CQP".into()), ("global_quality", level(48, 33, 21))],
         "libx265" => {
             vec![("preset", "medium".into()), ("crf", level(22, 18, 13)), ("x265-params", "log-level=error".into())]
         }
@@ -786,7 +923,7 @@ fn open_audio_encoder(out: *mut ff::AVFormatContext, codec: AudioCodec, global: 
         anyhow::ensure!(!stream.is_null(), "audio stream");
         av::check(ff::avcodec_parameters_from_context((*stream).codecpar, ctx.0), "audio parameters")?;
         (*stream).time_base = c.time_base;
-        Ok(Encoder { ctx, stream })
+        Ok(Encoder { ctx, stream, upload: None })
     }
 }
 
@@ -797,8 +934,16 @@ fn encode(
     out: *mut ff::AVFormatContext,
     packet: &mut Packet,
 ) -> anyhow::Result<()> {
+    let uploaded = match (&frame, &enc.upload) {
+        (Some(f), Some(up)) => Some(up.upload(f)?),
+        _ => None,
+    };
     unsafe {
-        let f = frame.map_or(ptr::null_mut(), |f| f.0);
+        let f = match (&uploaded, frame) {
+            (Some(hw), _) => hw.0,
+            (None, Some(f)) => f.0,
+            (None, None) => ptr::null_mut(),
+        };
         let r = ff::avcodec_send_frame(enc.ctx.0, f);
         if !(f.is_null() && r == ff::AVERROR_EOF) {
             av::check(r, "encode")?;
@@ -946,6 +1091,8 @@ impl Reader {
                     let over = (!self.keep_alpha).then_some(super::Backdrop::Black);
                     self.compositor.apply(&mut frame, over, super::alpha::default_view());
                 }
+                // Untagged color as the player takes it (HD BT.709, SD BT.601).
+                super::decoder::tag_matrix(&mut frame);
                 let ts = unsafe { (*frame.0).best_effort_timestamp };
                 if ts == ff::AV_NOPTS_VALUE {
                     frame.unref();
@@ -989,7 +1136,11 @@ impl Reader {
 /// Where pictures are decoded for `encoder`: with NVENC on the NVIDIA card
 /// (NVDEC), so one card does both and nothing waits on another GPU;
 /// else as playback decodes (`None`).
-fn decode_on(encoder: &str) -> Option<super::decoder::HwChoice> {
+fn decode_on(encoder: &'static str) -> Option<super::decoder::HwChoice> {
+    // VAAPI: on the GPU that encodes.
+    if let Some(gpu) = vaapi_gpu(encoder) {
+        return Some((Some(super::gpu::HwApi::Vaapi), Some(gpu.id.clone())));
+    }
     if !encoder.contains("nvenc") {
         return None;
     }
@@ -1023,7 +1174,7 @@ impl<'a> Pictures<'a> {
         cfg: &'a EngineConfig,
         size: (u32, u32),
         pix_fmt: ff::AVPixelFormat,
-        encoder: &str,
+        encoder: &'static str,
         alpha: bool,
     ) -> Self {
         Self {
@@ -1093,11 +1244,28 @@ impl<'a> Pictures<'a> {
             if let Some(lut) = &lut {
                 chain.push(format!("lut3d=file={}:interp=tetrahedral", super::color::filter_path(lut)));
             }
-            // Tagged BT.709 on output: RGB pictures (PNG, EXR) and SD
-            // footage are converted to it, not left to swscale's BT.601.
+            // The output is BT.709. RGB pictures (PNG, EXR, a LUT's) are
+            // turned into it by swscale; YUV of another matrix (SD's BT.601)
+            // by `colorspace`, as swscale converts matrices at 8 bits only.
+            use ff::AVColorSpace::*;
+            let other = match raw.colorspace {
+                _ if lut.is_some() || alpha => None,
+                AVCOL_SPC_SMPTE170M => Some(("smpte170m", "smpte170m")),
+                AVCOL_SPC_BT470BG => Some(("bt470bg", "bt470bg")),
+                AVCOL_SPC_BT2020_NCL => Some(("bt2020", "bt2020ncl")),
+                _ => None,
+            };
+            let matrix = other.map_or("bt709", |(scale, _)| scale);
             chain.push(format!(
-                "scale=w={w}:h={h}:force_original_aspect_ratio=decrease:flags=lanczos:out_color_matrix=bt709:out_range=tv"
+                "scale=w={w}:h={h}:force_original_aspect_ratio=decrease:flags=lanczos:\
+                 out_color_matrix={matrix}:out_range=tv"
             ));
+            if let Some((_, space)) = other {
+                chain.push(format!(
+                    "format=yuv444p10le,colorspace=space=bt709:trc=bt709:primaries=bt709:range=tv:\
+                     ispace={space}:itrc=bt709:iprimaries=bt709:irange=tv"
+                ));
+            }
             if alpha {
                 // Borders transparent too.
                 chain.push(format!("format={},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0", av::pix_fmt_name(pix)));
@@ -1384,11 +1552,19 @@ mod tests {
         };
         let codec = match std::env::var("NAVP_EXPORT_CODEC").as_deref() {
             Ok("prores4444") => VideoCodec::ProRes4444,
+            Ok("av1") => VideoCodec::Av1,
+            Ok("h264") => VideoCodec::H264,
             Ok("ffv1") => VideoCodec::Ffv1,
             _ => codec,
         };
         let container = if codec.containers().contains(&container) { container } else { codec.containers()[0] };
-        let encoder = codec.usable().first().map(|e| e.name).ok_or_else(|| anyhow::anyhow!("no encoder"))?;
+        let usable = codec.usable();
+        let wanted = std::env::var("NAVP_EXPORT_ENCODER").ok();
+        let encoder = usable
+            .iter()
+            .find(|e| wanted.as_deref().is_none_or(|w| e.name == w))
+            .map(|e| e.name)
+            .ok_or_else(|| anyhow::anyhow!("no encoder"))?;
         eprintln!("encoder {encoder}");
         let spec = ExportSpec {
             video: vec![
