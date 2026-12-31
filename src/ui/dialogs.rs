@@ -5851,7 +5851,7 @@ impl PlayerView {
                     .child(self.thumbnail_display_rows(false, false, cx))
                     .child(self.toggle_row(
                         "playlist-stream-info",
-                        "Stream info on hover",
+                        "Video/audio info on hover",
                         Some("The video's and sound's formats under the picture on hover (codec, size, frame rate, bits, channels)"),
                         s.playlist_hover_stream_info,
                         |t, _| t.settings.playlist_hover_stream_info = !t.settings.playlist_hover_stream_info,

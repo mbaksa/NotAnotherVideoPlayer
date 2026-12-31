@@ -721,6 +721,8 @@ pub struct PlayerView {
     /// Sound files' cover art the user gave them.
     pub(super) cover_arts: super::cover_art::CoverArts,
     pub(super) hover_waves: super::hover_waves::HoverWaves,
+    /// The item panel's content height as last drawn (where it opens).
+    pub(super) item_panel_body_h: std::rc::Rc<std::cell::Cell<f32>>,
     /// The playlists active before, latest last (Backspace goes back).
     pub(super) playlist_back: Vec<playlist::collections::PlaylistId>,
     going_back: bool,
@@ -1416,6 +1418,7 @@ impl PlayerView {
             retired: VecDeque::new(),
             cover_arts: Default::default(),
             hover_waves: Default::default(),
+            item_panel_body_h: Default::default(),
             playlist_back: Vec::new(),
             going_back: false,
             sub_images: HashMap::new(),

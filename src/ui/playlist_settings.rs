@@ -891,11 +891,30 @@ impl PlayerView {
                 rows += 3;
                 headings += 1;
             }
-            max_h = px(170. + rows as f32 * 46. + headings as f32 * 28.).min(available).min(px(680.));
-            pos.y = pos.y.clamp(top, (bottom - max_h).max(top));
+            // As tall as there is room for: its content decides. Where it
+            // starts goes by the content measured last time it showed (an
+            // estimate from the rows the first time), so it stays near the
+            // click without leaving the screen. (The estimate alone missed
+            // the picture and the sections that aren't rows, and a panel
+            // held to it scrolled at about 400 px.)
+            max_h = available;
+            let measured = self.item_panel_body_h.get();
+            let guess =
+                if measured > 0. { px(measured + 44.) } else { px(170. + rows as f32 * 46. + headings as f32 * 28.) };
+            pos.y = pos.y.clamp(top, (bottom - guess.min(available)).max(top));
         }
         let scroll = menu.scroll(0);
-        let mut body = div().flex().flex_col().gap_1().p_2();
+        let item_panel = menu.playlist_item.is_some() && !menu.playlist_settings && !menu.collection_settings;
+        let body_h = self.item_panel_body_h.clone();
+        let mut body = div().relative().flex().flex_col().gap_1().p_2().when(item_panel, |d| {
+            d.child(
+                canvas(move |bounds, _, _| body_h.set(f32::from(bounds.size.height)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+        });
         if menu.playlist_settings && !menu.playlist_properties {
             body = body.child(heading("THUMBNAIL DISPLAY", t)).child(self.playlist_mode_cards(P::ALL.len(), cx)).child(
                 self.timeline_panel_toggle(
@@ -916,7 +935,7 @@ impl PlayerView {
             body = body
                 .child(self.timeline_panel_toggle(
                     "playlist-panel-stream-info",
-                    "Stream info on hover",
+                    "Video/audio info on hover",
                     self.settings.playlist_hover_stream_info,
                     true,
                     "The video's and sound's formats under the picture on hover (codec, size, frame rate, bits, channels).",
