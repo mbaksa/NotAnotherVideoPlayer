@@ -5,7 +5,7 @@
 use super::background_tasks::{TaskId, TaskInfo, TaskKind, TaskState};
 use super::dialogs::Dialog;
 use super::player::PlayerView;
-use crate::engine::export::{ExportSpec, VideoCodec};
+use crate::engine::export::{Container, ExportSpec, Quality, Usable, VideoCodec};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -16,12 +16,45 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 #[derive(Clone, Debug)]
 pub(super) struct ExportDraft {
     pub codec: VideoCodec,
+    /// The encoder's FFmpeg name.
+    pub encoder: &'static str,
+    pub container: Container,
+    pub ten_bit: bool,
+    pub quality: Quality,
     /// Picture height (16:9).
     pub height: u32,
     /// In–Out only (else everything recorded).
     pub in_out: bool,
     /// The rough cut's program (else as played: the chosen camera).
     pub program: bool,
+    /// The codecs with encoders that work here, and those encoders.
+    pub choices: Arc<Vec<(VideoCodec, Vec<Usable>)>>,
+}
+
+impl ExportDraft {
+    fn encoders(&self) -> &[Usable] {
+        self.choices.iter().find(|(c, _)| *c == self.codec).map_or(&[], |(_, e)| e)
+    }
+
+    fn usable(&self) -> Option<Usable> {
+        self.encoders().iter().copied().find(|e| e.name == self.encoder)
+    }
+
+    /// Switched to `codec`: its first encoder (the GPU's) unless the one
+    /// chosen before is its, and a container it goes in.
+    fn set_codec(&mut self, codec: VideoCodec, remembered: Option<&str>) {
+        self.codec = codec;
+        let encoders = self.encoders();
+        self.encoder = encoders.iter().find(|e| Some(e.name) == remembered).or(encoders.first()).map_or("", |e| e.name);
+        if !codec.containers().contains(&self.container) {
+            self.container = codec.containers()[0];
+        }
+    }
+
+    /// 10-bit, when chosen and the codec and encoder can.
+    fn ten_bit_on(&self) -> bool {
+        self.ten_bit && self.codec.ten_bit_choice() && self.usable().is_some_and(|e| e.ten_bit)
+    }
 }
 
 pub(super) const HEIGHTS: [u32; 3] = [2160, 1080, 720];
@@ -62,20 +95,48 @@ fn rate_fraction(fps: f64) -> (i32, i32) {
 
 impl PlayerView {
     pub(super) fn open_export_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(seq) = self.sequence.as_ref() else {
+        if self.sequence.is_none() {
             self.osd("Export Video works on a sequence", cx);
             return;
-        };
-        let available = VideoCodec::available();
-        let Some(first) = available.first().copied() else {
+        }
+        // Which encoders work is found out once (opening each GPU's),
+        // off the UI thread.
+        let task = cx.background_executor().spawn(async {
+            VideoCodec::ALL.into_iter().map(|c| (c, c.usable())).filter(|(_, e)| !e.is_empty()).collect::<Vec<_>>()
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let choices = task.await;
+            let _ = this.update_in(cx, |v, window, cx| v.show_export_dialog(choices, window, cx));
+        })
+        .detach();
+    }
+
+    fn show_export_dialog(
+        &mut self,
+        choices: Vec<(VideoCodec, Vec<Usable>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let Some(&(first, _)) = choices.first() else {
             self.osd("This FFmpeg has no video encoder to export with", cx);
             return;
         };
-        let codec = self.settings.export_codec.filter(|c| available.contains(c)).unwrap_or(first);
-        let height = if HEIGHTS.contains(&self.settings.export_height) { self.settings.export_height } else { 1080 };
-        let in_out = matches!(self.in_out, (Some(i), Some(o)) if o > i);
-        let program = !seq.program.cuts.is_empty();
-        self.export_draft = Some(ExportDraft { codec, height, in_out, program });
+        let settings = &self.settings;
+        let codec = settings.export_codec.filter(|c| choices.iter().any(|(k, _)| k == c)).unwrap_or(first);
+        let mut draft = ExportDraft {
+            codec,
+            encoder: "",
+            container: settings.export_container.unwrap_or(Container::Mp4),
+            ten_bit: settings.export_ten_bit,
+            quality: settings.export_quality,
+            height: if HEIGHTS.contains(&settings.export_height) { settings.export_height } else { 1080 },
+            in_out: matches!(self.in_out, (Some(i), Some(o)) if o > i),
+            program: !seq.program.cuts.is_empty(),
+            choices: Arc::new(choices),
+        };
+        draft.set_codec(codec, settings.export_encoder.as_deref());
+        self.export_draft = Some(draft);
         self.show_dialog(Dialog::ExportVideo, window, cx);
     }
 
@@ -87,15 +148,76 @@ impl PlayerView {
         let label = |text: &str| div().w(px(110.)).text_size(px(13.)).text_color(t.text_dim).child(text.to_owned());
         let note = |text: String| div().text_size(px(12.)).text_color(t.text_dim).child(text);
         let row = || div().flex().items_center().gap_2();
-        let mut formats = row().child(label("Format"));
-        for (i, codec) in VideoCodec::available().into_iter().enumerate() {
-            formats = formats.child(self.text_button(
+        let mut codecs = row().child(label("Codec"));
+        for (i, (codec, _)) in draft.choices.iter().enumerate() {
+            let codec = *codec;
+            codecs = codecs.child(self.text_button(
                 ("export-codec", i),
                 codec.label(),
                 draft.codec == codec,
                 move |this, _, _, cx| {
+                    let remembered = this.settings.export_encoder.clone();
                     if let Some(d) = this.export_draft.as_mut() {
-                        d.codec = codec;
+                        d.set_codec(codec, remembered.as_deref());
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        let mut encoders = row().child(label("Encoder"));
+        for (i, encoder) in draft.encoders().iter().enumerate() {
+            let name = encoder.name;
+            encoders = encoders.child(self.text_button(
+                ("export-encoder", i),
+                encoder.label,
+                draft.encoder == name,
+                move |this, _, _, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.encoder = name;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        let mut containers = row().child(label("Container"));
+        for (i, container) in draft.codec.containers().iter().copied().enumerate() {
+            containers = containers.child(self.text_button(
+                ("export-container", i),
+                container.label(),
+                draft.container == container,
+                move |this, _, _, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.container = container;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        let mut quality = row().child(label("Quality"));
+        for (i, level) in Quality::ALL.into_iter().enumerate() {
+            quality = quality.child(self.text_button(
+                ("export-quality", i),
+                level.label(),
+                draft.quality == level,
+                move |this, _, _, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.quality = level;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        if draft.codec.ten_bit_choice() && draft.usable().is_some_and(|e| e.ten_bit) {
+            quality = quality.child(div().w(px(16.))).child(label("10-bit")).child(self.toggle(
+                "export-ten-bit",
+                draft.ten_bit,
+                |this, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.ten_bit = !d.ten_bit;
                     }
                     cx.notify();
                 },
@@ -181,14 +303,23 @@ impl PlayerView {
                 cx,
             ));
         }
-        let mut body =
-            div().p_4().flex().flex_col().gap_3().child(formats).child(sizes).child(range).child(pictures).child(note(
-                format!(
-                    "{} long. The sound is the camera heard, or each picture's own when it follows the picture. \
+        let mut body = div()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(codecs)
+            .child(encoders)
+            .child(containers)
+            .child(quality)
+            .child(sizes)
+            .child(range)
+            .child(pictures)
+            .child(note(format!(
+                "{} long. The sound is the camera heard, or each picture's own when it follows the picture. \
                  Log footage goes through its color transform.",
-                    super::widgets::format_time(length)
-                ),
-            ));
+                super::widgets::format_time(length)
+            )));
         if let Some(location) = location {
             body = body.child(note(format!("Only the cameras at {location}.")));
         }
@@ -198,7 +329,7 @@ impl PlayerView {
         let footer = self
             .text_button("export-go", "Export…", true, |this, _, w, cx| this.export_video_choose_file(w, cx), cx)
             .into_any_element();
-        self.modal("Export video", 620., body.into_any_element(), Some(footer), cx)
+        self.modal("Export video", 700., body.into_any_element(), Some(footer), cx)
     }
 
     /// The timeline stretch the draft exports.
@@ -229,7 +360,7 @@ impl PlayerView {
             .or_else(dirs::video_dir)
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
-        let filename = format!("{name}.{}", draft.codec.extension());
+        let filename = format!("{name}.{}", draft.container.extension());
         let picker = cx.prompt_for_new_path(&directory, Some(&filename));
         self.close_dialog(window, cx);
         cx.spawn(async move |this, cx| {
@@ -245,8 +376,12 @@ impl PlayerView {
             return;
         };
         let Some(seq) = self.sequence.as_ref() else { return };
-        if out.extension().is_none() {
-            out.set_extension(draft.codec.extension());
+        // The container chosen decides: its extension, whatever was typed.
+        if out.extension().is_none_or(|e| !e.eq_ignore_ascii_case(draft.container.extension())) {
+            let mut name = out.into_os_string();
+            name.push(".");
+            name.push(draft.container.extension());
+            out = PathBuf::from(name);
         }
         let (video, audio) = seq.export_pieces(range, draft.program && !seq.program.cuts.is_empty());
         let fps = rate_fraction(seq.model.fps);
@@ -260,8 +395,16 @@ impl PlayerView {
             fps,
             duration: range.1 - range.0,
             codec: draft.codec,
+            encoder: draft.encoder,
+            container: draft.container,
+            ten_bit: draft.ten_bit_on(),
+            quality: draft.quality,
         };
         self.settings.export_codec = Some(draft.codec);
+        self.settings.export_encoder = Some(draft.encoder.to_owned());
+        self.settings.export_container = Some(draft.container);
+        self.settings.export_ten_bit = draft.ten_bit;
+        self.settings.export_quality = draft.quality;
         self.settings.export_height = draft.height;
         self.settings.export_dir = out.parent().map(PathBuf::from);
         self.settings.save();

@@ -454,6 +454,13 @@ pub fn open_thumbnail_codec(
     }
 }
 
+/// Opens a video decoder for exporting: on the GPU `choice` names (`None`:
+/// the playback choice) whatever the video, else in software on threads.
+/// Frames that come out on the GPU need [`download_frame`].
+pub fn open_export_codec(stream: *mut ff::AVStream, choice: Option<&HwChoice>) -> anyhow::Result<OpenedCodec> {
+    unsafe { open_par((*stream).codecpar, (*stream).time_base, 0, Some(HwDecode::Always), choice, None) }
+}
+
 /// Downloads a hardware frame into `out` (format, size, timestamps and
 /// color tags included). False if it fails.
 pub fn download_frame(frame: &Frame, out: &mut Frame) -> bool {

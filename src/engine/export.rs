@@ -41,49 +41,202 @@ pub struct AudioPiece {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VideoCodec {
-    H264,
     Hevc,
+    Av1,
+    H264,
     ProRes,
 }
 
 impl VideoCodec {
-    pub const ALL: [VideoCodec; 3] = [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::ProRes];
+    /// HEVC first: the usual choice.
+    pub const ALL: [VideoCodec; 4] = [VideoCodec::Hevc, VideoCodec::Av1, VideoCodec::H264, VideoCodec::ProRes];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::H264 => "H.264 (MP4)",
-            Self::Hevc => "HEVC (MP4)",
-            Self::ProRes => "ProRes 422 (MOV)",
+            Self::Hevc => "HEVC",
+            Self::Av1 => "AV1",
+            Self::H264 => "H.264",
+            Self::ProRes => "ProRes 422",
+        }
+    }
+
+    /// The containers it goes in, the usual one first.
+    pub fn containers(self) -> &'static [Container] {
+        match self {
+            Self::Hevc | Self::H264 => &[Container::Mp4, Container::Mov, Container::Mkv],
+            Self::Av1 => &[Container::Mp4, Container::Mkv],
+            Self::ProRes => &[Container::Mov, Container::Mkv],
+        }
+    }
+
+    /// Its encoders, the GPUs' first (the usual choice; today's are good),
+    /// software last.
+    fn encoders(self) -> &'static [EncoderInfo] {
+        const fn e(name: &'static str, label: &'static str, hardware: bool) -> EncoderInfo {
+            EncoderInfo { name, label, hardware }
+        }
+        const HEVC: &[EncoderInfo] = &[
+            e("hevc_nvenc", "NVIDIA (NVENC)", true),
+            e("hevc_videotoolbox", "Apple (VideoToolbox)", true),
+            e("hevc_amf", "AMD (AMF)", true),
+            e("hevc_mf", "Windows (Media Foundation)", true),
+            e("libx265", "Software (x265)", false),
+        ];
+        const AV1: &[EncoderInfo] = &[
+            e("av1_nvenc", "NVIDIA (NVENC)", true),
+            e("av1_amf", "AMD (AMF)", true),
+            e("av1_mf", "Windows (Media Foundation)", true),
+            e("libsvtav1", "Software (SVT-AV1)", false),
+        ];
+        const H264: &[EncoderInfo] = &[
+            e("h264_nvenc", "NVIDIA (NVENC)", true),
+            e("h264_videotoolbox", "Apple (VideoToolbox)", true),
+            e("h264_amf", "AMD (AMF)", true),
+            e("h264_mf", "Windows (Media Foundation)", true),
+            e("libx264", "Software (x264)", false),
+        ];
+        const PRORES: &[EncoderInfo] = &[e("prores_ks", "Software", false)];
+        match self {
+            Self::Hevc => HEVC,
+            Self::Av1 => AV1,
+            Self::H264 => H264,
+            Self::ProRes => PRORES,
+        }
+    }
+
+    /// Whether it can be 10-bit (ProRes always is).
+    pub fn ten_bit_choice(self) -> bool {
+        matches!(self, Self::Hevc | Self::Av1)
+    }
+
+    /// The encoders that work here (a GPU one is tried once: FFmpeg has
+    /// NVENC also where there is no NVIDIA card), the GPUs' first.
+    /// Slow the first time (opening each GPU encoder): not on the UI thread.
+    pub fn usable(self) -> Vec<Usable> {
+        self.encoders()
+            .iter()
+            .filter_map(|info| {
+                let name = av::cstr(info.name);
+                if unsafe { ff::avcodec_find_encoder_by_name(name.as_ptr()) }.is_null() {
+                    return None;
+                }
+                let ten_bit = match self {
+                    Self::ProRes => true,
+                    Self::H264 => false,
+                    _ => !info.hardware || probe(info.name, true),
+                };
+                (!info.hardware || probe(info.name, false) || ten_bit).then_some(Usable {
+                    name: info.name,
+                    label: info.label,
+                    hardware: info.hardware,
+                    ten_bit,
+                })
+            })
+            .collect()
+    }
+}
+
+struct EncoderInfo {
+    name: &'static str,
+    label: &'static str,
+    hardware: bool,
+}
+
+/// An encoder that works here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usable {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub hardware: bool,
+    /// It takes 10-bit pictures.
+    pub ten_bit: bool,
+}
+
+/// Whether GPU encoder `name` opens (8- or 10-bit), tried once each.
+fn probe(name: &'static str, ten_bit: bool) -> bool {
+    use std::collections::HashMap;
+    static TRIED: parking_lot::Mutex<Option<HashMap<(&'static str, bool), bool>>> = parking_lot::Mutex::new(None);
+    if let Some(&ok) = TRIED.lock().get_or_insert_with(HashMap::new).get(&(name, ten_bit)) {
+        return ok;
+    }
+    let ok = unsafe {
+        let cname = av::cstr(name);
+        let codec = ff::avcodec_find_encoder_by_name(cname.as_ptr());
+        !codec.is_null() && {
+            let ctx = av::CodecCtx(ff::avcodec_alloc_context3(codec));
+            !ctx.0.is_null() && {
+                let c = &mut *ctx.0;
+                c.width = 1280;
+                c.height = 720;
+                c.pix_fmt = gpu_pix_fmt(ten_bit);
+                c.time_base = ff::AVRational { num: 1, den: 25 };
+                c.framerate = ff::AVRational { num: 25, den: 1 };
+                ff::avcodec_open2(ctx.0, codec, ptr::null_mut()) >= 0
+            }
+        }
+    };
+    log::debug!("export: {name} {} {}", if ten_bit { "10-bit" } else { "8-bit" }, if ok { "works" } else { "refused" });
+    TRIED.lock().get_or_insert_with(HashMap::new).insert((name, ten_bit), ok);
+    ok
+}
+
+fn gpu_pix_fmt(ten_bit: bool) -> ff::AVPixelFormat {
+    if ten_bit { ff::AVPixelFormat::AV_PIX_FMT_P010LE } else { ff::AVPixelFormat::AV_PIX_FMT_NV12 }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Container {
+    Mp4,
+    Mov,
+    Mkv,
+}
+
+impl Container {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mp4 => "MP4",
+            Self::Mov => "MOV",
+            Self::Mkv => "MKV",
         }
     }
 
     pub fn extension(self) -> &'static str {
         match self {
-            Self::H264 | Self::Hevc => "mp4",
-            Self::ProRes => "mov",
+            Self::Mp4 => "mp4",
+            Self::Mov => "mov",
+            Self::Mkv => "mkv",
         }
     }
 
-    /// The encoders tried, best first: software ones take any picture;
-    /// the GPU ones listed take pictures from memory too.
-    fn encoders(self) -> &'static [&'static str] {
+    fn muxer(self) -> &'static str {
         match self {
-            Self::H264 => &["libx264", "h264_nvenc", "h264_videotoolbox", "h264_mf", "h264_amf"],
-            Self::Hevc => &["libx265", "hevc_nvenc", "hevc_videotoolbox", "hevc_mf", "hevc_amf"],
-            Self::ProRes => &["prores_ks", "prores"],
+            Self::Mp4 => "mp4",
+            Self::Mov => "mov",
+            Self::Mkv => "matroska",
         }
     }
+}
 
-    /// The encoder this FFmpeg has for it, if any.
-    pub fn encoder(self) -> Option<&'static str> {
-        self.encoders().iter().copied().find(|name| {
-            let name = av::cstr(name);
-            !unsafe { ff::avcodec_find_encoder_by_name(name.as_ptr()) }.is_null()
-        })
-    }
+/// How good the pictures are: each level about the same (SSIM against the
+/// source) whatever the encoder; levels fitted on 1080p surveillance
+/// footage (High ≈ 22 dB, Very high ≈ 24.6 dB, Near lossless ≈ 27 dB and up).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Quality {
+    High,
+    #[default]
+    VeryHigh,
+    NearLossless,
+}
 
-    pub fn available() -> Vec<VideoCodec> {
-        Self::ALL.into_iter().filter(|c| c.encoder().is_some()).collect()
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::High, Quality::VeryHigh, Quality::NearLossless];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::VeryHigh => "Very high",
+            Self::NearLossless => "Near lossless",
+        }
     }
 }
 
@@ -97,6 +250,11 @@ pub struct ExportSpec {
     pub fps: (i32, i32),
     pub duration: f64,
     pub codec: VideoCodec,
+    /// The encoder's FFmpeg name (one of `VideoCodec::usable`).
+    pub encoder: &'static str,
+    pub container: Container,
+    pub ten_bit: bool,
+    pub quality: Quality,
 }
 
 const RATE: i32 = 48_000;
@@ -136,32 +294,33 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
     anyhow::ensure!(spec.duration > 0.0, "nothing to export");
     let (w, h) = (spec.size.0 & !1, spec.size.1 & !1);
     anyhow::ensure!(w >= 16 && h >= 16, "output size too small");
-    let encoder_name = spec.codec.encoder().ok_or_else(|| anyhow::anyhow!("no {} encoder", spec.codec.label()))?;
     let path = av::cstr(&spec.out.to_string_lossy());
+    let muxer = av::cstr(spec.container.muxer());
     let mut out = Output { ctx: ptr::null_mut(), opened: false };
     av::check(
-        unsafe { ff::avformat_alloc_output_context2(&mut out.ctx, ptr::null(), ptr::null(), path.as_ptr()) },
+        unsafe { ff::avformat_alloc_output_context2(&mut out.ctx, ptr::null(), muxer.as_ptr(), path.as_ptr()) },
         "output",
     )?;
     anyhow::ensure!(!out.ctx.is_null(), "no output format for {}", spec.out.display());
     let global = unsafe { (*(*out.ctx).oformat).flags & ff::AVFMT_GLOBALHEADER as c_int != 0 };
     let fps = ff::AVRational { num: spec.fps.0.max(1), den: spec.fps.1.max(1) };
-    let pix_fmt = if spec.codec == VideoCodec::ProRes {
-        ff::AVPixelFormat::AV_PIX_FMT_YUV422P10LE
-    } else if encoder_name.contains("nvenc") || encoder_name.contains("videotoolbox") {
-        ff::AVPixelFormat::AV_PIX_FMT_NV12
-    } else {
-        ff::AVPixelFormat::AV_PIX_FMT_YUV420P
+    let name = spec.encoder;
+    let software = name.starts_with("lib");
+    let pix_fmt = match (spec.codec, spec.ten_bit) {
+        (VideoCodec::ProRes, _) => ff::AVPixelFormat::AV_PIX_FMT_YUV422P10LE,
+        (_, ten) if !software => gpu_pix_fmt(ten && spec.codec.ten_bit_choice()),
+        (VideoCodec::H264, _) | (_, false) => ff::AVPixelFormat::AV_PIX_FMT_YUV420P,
+        (_, true) => ff::AVPixelFormat::AV_PIX_FMT_YUV420P10LE,
     };
-    let video = open_video_encoder(out.ctx, encoder_name, (w, h), fps, pix_fmt, global)?;
-    let audio = open_audio_encoder(out.ctx, spec.codec, global)?;
+    let video = open_video_encoder(out.ctx, spec, (w, h), fps, pix_fmt, global)?;
+    let audio = open_audio_encoder(out.ctx, spec.container, global)?;
     unsafe {
         if (*(*out.ctx).oformat).flags & ff::AVFMT_NOFILE as c_int == 0 {
             av::check(ff::avio_open(&mut (*out.ctx).pb, path.as_ptr(), ff::AVIO_FLAG_WRITE as c_int), "open output")?;
             out.opened = true;
         }
         let mut opts = Dict::new();
-        if spec.codec != VideoCodec::ProRes {
+        if spec.container != Container::Mkv {
             opts.set("movflags", "+faststart");
         }
         av::check(ff::avformat_write_header(out.ctx, &mut opts.0), "write header")?;
@@ -169,7 +328,7 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
     let total_frames = (spec.duration * f64::from(fps.num) / f64::from(fps.den)).round().max(1.0) as i64;
     let frame_size = unsafe { (*audio.ctx.0).frame_size }.max(1024);
     let total_samples = (spec.duration * f64::from(RATE)).round() as i64;
-    let mut pictures = Pictures::new(&spec.video, cfg, (w, h), pix_fmt);
+    let mut pictures = Pictures::new(&spec.video, cfg, (w, h), pix_fmt, spec.encoder);
     let mut sound = Sound::new(&spec.audio, cfg);
     let (mut n, mut s) = (0i64, 0i64);
     let mut packet = Packet::new();
@@ -206,12 +365,13 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
 
 fn open_video_encoder(
     out: *mut ff::AVFormatContext,
-    name: &str,
+    spec: &ExportSpec,
     (w, h): (u32, u32),
     fps: ff::AVRational,
     pix_fmt: ff::AVPixelFormat,
     global: bool,
 ) -> anyhow::Result<Encoder> {
+    let name = spec.encoder;
     unsafe {
         let cname = av::cstr(name);
         let codec = ff::avcodec_find_encoder_by_name(cname.as_ptr());
@@ -235,27 +395,20 @@ fn open_video_encoder(
             c.flags |= ff::AV_CODEC_FLAG_GLOBAL_HEADER as c_int;
         }
         let mut opts = Dict::new();
-        match name {
-            "libx264" => {
-                opts.set("crf", "18");
-                opts.set("preset", "medium");
-            }
-            "libx265" => {
-                opts.set("crf", "20");
-                opts.set("preset", "medium");
-                opts.set("tag", "hvc1");
-            }
-            n if n.contains("nvenc") => {
-                opts.set("preset", "p5");
-                opts.set("rc", "vbr");
-                opts.set("cq", "19");
-            }
-            "prores_ks" => {
-                opts.set("profile", "2");
-            }
-            _ => {
-                c.bit_rate = i64::from(w) * i64::from(h) * 6;
-            }
+        for (key, value) in encoder_options(name, spec.quality) {
+            opts.set(key, &value);
+        }
+        if !name.starts_with("lib") && !name.contains("nvenc") && name != "prores_ks" {
+            // GPU encoders without a quality scale of their own: bits a
+            // pixel, as many as NVENC's HEVC spends at the same level
+            // (H.264 needs 40% more).
+            let per_pixel = match spec.quality {
+                Quality::High => 0.10,
+                Quality::VeryHigh => 0.14,
+                Quality::NearLossless => 0.24,
+            } * if spec.codec == VideoCodec::H264 { 1.4 } else { 1.0 };
+            let rate = f64::from(fps.num) / f64::from(fps.den.max(1));
+            c.bit_rate = (f64::from(w) * f64::from(h) * rate * per_pixel) as i64;
         }
         av::check(ff::avcodec_open2(ctx.0, codec, &mut opts.0), "open video encoder")?;
         let stream = ff::avformat_new_stream(out, ptr::null());
@@ -263,17 +416,57 @@ fn open_video_encoder(
         av::check(ff::avcodec_parameters_from_context((*stream).codecpar, ctx.0), "video parameters")?;
         (*stream).time_base = c.time_base;
         (*stream).avg_frame_rate = fps;
-        if name == "libx265" || name.starts_with("hevc_") {
+        // `hvc1`: what Apple's players and Resolve want in MP4/MOV.
+        if spec.codec == VideoCodec::Hevc && spec.container != Container::Mkv {
             (*(*stream).codecpar).codec_tag = u32::from_le_bytes(*b"hvc1");
         }
         Ok(Encoder { ctx, stream })
     }
 }
 
-fn open_audio_encoder(out: *mut ff::AVFormatContext, codec: VideoCodec, global: bool) -> anyhow::Result<Encoder> {
+/// The encoder's options for a quality level (see [`Quality`]).
+fn encoder_options(name: &str, quality: Quality) -> Vec<(&'static str, String)> {
+    use Quality::*;
+    let level = |high: u32, very: u32, near: u32| {
+        match quality {
+            High => high,
+            VeryHigh => very,
+            NearLossless => near,
+        }
+        .to_string()
+    };
+    let nvenc = |cq_high: u32, cq_very: u32, qp_near: u32| {
+        let mut o = vec![("preset", "p5".to_owned()), ("tune", "hq".to_owned())];
+        match quality {
+            // At the top NVENC's VBR stops gaining: a constant QP does.
+            NearLossless => o.extend([("rc", "constqp".to_owned()), ("qp", qp_near.to_string())]),
+            _ => o.extend([
+                ("rc", "vbr".to_owned()),
+                ("b", "0".to_owned()),
+                ("cq", if quality == High { cq_high } else { cq_very }.to_string()),
+            ]),
+        }
+        o
+    };
+    match name {
+        "hevc_nvenc" => nvenc(22, 18, 12),
+        "av1_nvenc" => nvenc(26, 21, 20),
+        "h264_nvenc" => nvenc(19, 14, 10),
+        "libx265" => {
+            vec![("preset", "medium".into()), ("crf", level(22, 18, 13)), ("x265-params", "log-level=error".into())]
+        }
+        "libx264" => vec![("preset", "medium".into()), ("crf", level(20, 17, 13))],
+        "libsvtav1" => vec![("preset", "6".into()), ("crf", level(32, 21, 12))],
+        // 422 / 422 HQ.
+        "prores_ks" => vec![("profile", level(2, 3, 3))],
+        _ => Vec::new(),
+    }
+}
+
+fn open_audio_encoder(out: *mut ff::AVFormatContext, container: Container, global: bool) -> anyhow::Result<Encoder> {
     unsafe {
-        // ProRes goes with uncompressed sound, as cameras and editors keep it.
-        let (id, fmt) = if codec == VideoCodec::ProRes {
+        // MOV and MKV: uncompressed sound, as cameras and editors keep it.
+        let (id, fmt) = if container != Container::Mp4 {
             (ff::AVCodecID::AV_CODEC_ID_PCM_S24LE, ff::AVSampleFormat::AV_SAMPLE_FMT_S32)
         } else {
             (ff::AVCodecID::AV_CODEC_ID_AAC, ff::AVSampleFormat::AV_SAMPLE_FMT_FLTP)
@@ -341,10 +534,22 @@ struct Reader {
     /// The filtered frames waiting, with their file times.
     ready: std::collections::VecDeque<(f64, Frame)>,
     eof: bool,
+    /// Where it was opened (file time), to start again in software.
+    from: f64,
+    /// Reopened in software after the GPU turned the stream down.
+    in_software: bool,
 }
 
 impl Reader {
-    fn open(path: &Path, cfg: &EngineConfig, video: bool, stream: Option<usize>, from: f64) -> anyhow::Result<Self> {
+    fn open(
+        path: &Path,
+        cfg: &EngineConfig,
+        video: Option<Option<&super::decoder::HwChoice>>,
+        stream: Option<usize>,
+        from: f64,
+    ) -> anyhow::Result<Self> {
+        let decode_on = video;
+        let video = video.is_some();
         let source = MediaSource::File(path.to_owned());
         let ic = super::demux::open_input(&source, cfg, None)?;
         let kind = if video { ff::AVMediaType::AVMEDIA_TYPE_VIDEO } else { ff::AVMediaType::AVMEDIA_TYPE_AUDIO };
@@ -364,8 +569,17 @@ impl Reader {
                 }
             }
         }
-        let threads = if video { 0 } else { 1 };
-        let codec = super::decoder::open_codec(st, threads, None, None)?;
+        // Pictures on the GPU, as the player decodes them (one thread:
+        // the GPU does the work); sound on one thread.
+        let codec = if let Some(choice) = decode_on {
+            super::decoder::open_export_codec(st, choice)?
+        } else {
+            super::decoder::open_codec(st, 1, None, None)?
+        };
+        if video {
+            let on = codec.hw.as_ref().map_or("software", |h| h.name.as_str());
+            log::info!("export: {} from {:.2} s, {} on {on}", path.display(), from, codec.decoder_name);
+        }
         let tb = unsafe { (*st).time_base };
         let start = unsafe { (*ic.0).start_time };
         let start = if start == ff::AV_NOPTS_VALUE { 0.0 } else { start as f64 / f64::from(ff::AV_TIME_BASE) };
@@ -381,7 +595,22 @@ impl Reader {
             graph: None,
             ready: Default::default(),
             eof: false,
+            from,
+            in_software: false,
         })
+    }
+
+    /// The GPU turned the stream down (a profile it can't decode): opened
+    /// again in software, on threads, from where it began.
+    fn reopen_in_software(&mut self) -> anyhow::Result<()> {
+        log::info!("export: {} decodes in software", self.codec.decoder_name);
+        self.codec = super::decoder::open_codec(self.ic.stream(self.stream), 0, None, None)?;
+        self.in_software = true;
+        self.graph = None;
+        self.ready.clear();
+        let ts = ((self.start + self.from) * f64::from(ff::AV_TIME_BASE)) as i64;
+        unsafe { ff::avformat_seek_file(self.ic.0, -1, i64::MIN, ts, ts, 0) };
+        Ok(())
     }
 
     /// Decodes on until a filtered frame waits (false: the file ended).
@@ -397,6 +626,21 @@ impl Reader {
             }
             let r = unsafe { ff::avcodec_receive_frame(self.codec.ctx.0, frame.0) };
             if r >= 0 {
+                if let Some(hw) = &self.codec.hw {
+                    if frame.format() == hw.pix_fmt {
+                        let mut picture = Frame::new();
+                        let ok = super::decoder::download_frame(&frame, &mut picture);
+                        frame.unref();
+                        if !ok {
+                            continue;
+                        }
+                        frame = picture;
+                    } else if !self.in_software {
+                        frame.unref();
+                        self.reopen_in_software()?;
+                        continue;
+                    }
+                }
                 let ts = unsafe { (*frame.0).best_effort_timestamp };
                 if ts == ff::AV_NOPTS_VALUE {
                     frame.unref();
@@ -437,6 +681,19 @@ impl Reader {
     }
 }
 
+/// Where pictures are decoded for `encoder`: with NVENC on the NVIDIA card
+/// (NVDEC), so one card does both and nothing waits on another GPU;
+/// else as playback decodes (`None`).
+fn decode_on(encoder: &str) -> Option<super::decoder::HwChoice> {
+    if !encoder.contains("nvenc") {
+        return None;
+    }
+    let gpu = super::gpu::list().iter().find(|g| {
+        g.vendor == super::gpu::Vendor::Nvidia && g.devices.iter().any(|(api, _)| *api == super::gpu::HwApi::Cuda)
+    })?;
+    Some((Some(super::gpu::HwApi::Cuda), Some(gpu.id.clone())))
+}
+
 /// The output's pictures, piece by piece.
 struct Pictures<'a> {
     pieces: &'a [VideoPiece],
@@ -449,11 +706,29 @@ struct Pictures<'a> {
     black: Option<Frame>,
     /// A piece whose file couldn't be read: black.
     unreadable: Option<usize>,
+    /// The GPU to decode on (`None`: the playback choice).
+    decode_on: Option<super::decoder::HwChoice>,
 }
 
 impl<'a> Pictures<'a> {
-    fn new(pieces: &'a [VideoPiece], cfg: &'a EngineConfig, size: (u32, u32), pix_fmt: ff::AVPixelFormat) -> Self {
-        Self { pieces, cfg, size, pix_fmt, reader: None, shown: None, black: None, unreadable: None }
+    fn new(
+        pieces: &'a [VideoPiece],
+        cfg: &'a EngineConfig,
+        size: (u32, u32),
+        pix_fmt: ff::AVPixelFormat,
+        encoder: &str,
+    ) -> Self {
+        Self {
+            pieces,
+            cfg,
+            size,
+            pix_fmt,
+            reader: None,
+            shown: None,
+            black: None,
+            unreadable: None,
+            decode_on: decode_on(encoder),
+        }
     }
 
     fn frame_at(&mut self, t: f64) -> anyhow::Result<Frame> {
@@ -472,7 +747,8 @@ impl<'a> Pictures<'a> {
             Some(r) => r.piece != index && !(self.pieces[r.piece].path == piece.path && self.continues(file_t)),
         };
         if reopen {
-            let mut reader = match Reader::open(&piece.path, self.cfg, true, None, piece.from) {
+            let mut reader = match Reader::open(&piece.path, self.cfg, Some(self.decode_on.as_ref()), None, piece.from)
+            {
                 Ok(reader) => reader,
                 Err(e) => {
                     log::warn!("export: no pictures from {}: {e:#}", piece.path.display());
@@ -630,7 +906,7 @@ impl<'a> Sound<'a> {
                 }
             };
             if fresh {
-                match Reader::open(&piece.path, self.cfg, false, piece.stream, piece.from) {
+                match Reader::open(&piece.path, self.cfg, None, piece.stream, piece.from) {
                     Ok(mut r) => {
                         r.piece = index;
                         self.reader = Some(r);
@@ -751,7 +1027,7 @@ mod tests {
     use super::*;
 
     /// NAVP_EXPORT_A / NAVP_EXPORT_B: two video files; NAVP_EXPORT_OUT: the
-    /// output (its extension picks the codec: .mp4 H.264, .mov ProRes).
+    /// output (its extension picks the codec: .mp4 HEVC, .mkv AV1, .mov ProRes).
     /// 4 s of A, a 1 s gap, 4 s of B from its 10th second; A's sound all along.
     #[test]
     #[ignore]
@@ -759,7 +1035,15 @@ mod tests {
         let a = PathBuf::from(std::env::var("NAVP_EXPORT_A")?);
         let b = PathBuf::from(std::env::var("NAVP_EXPORT_B")?);
         let out = PathBuf::from(std::env::var("NAVP_EXPORT_OUT")?);
-        let codec = if out.extension().is_some_and(|e| e == "mov") { VideoCodec::ProRes } else { VideoCodec::H264 };
+        // .mp4 HEVC, .mkv AV1, .mov ProRes; the first encoder that works
+        // (the GPU's), 10-bit.
+        let (codec, container) = match out.extension().and_then(|e| e.to_str()) {
+            Some("mov") => (VideoCodec::ProRes, Container::Mov),
+            Some("mkv") => (VideoCodec::Av1, Container::Mkv),
+            _ => (VideoCodec::Hevc, Container::Mp4),
+        };
+        let encoder = codec.usable().first().map(|e| e.name).ok_or_else(|| anyhow::anyhow!("no encoder"))?;
+        eprintln!("encoder {encoder}");
         let spec = ExportSpec {
             video: vec![
                 VideoPiece { path: a.clone(), at: 0.0, from: 0.0, length: 4.0, lut: None },
@@ -771,6 +1055,23 @@ mod tests {
             fps: (25, 1),
             duration: 9.0,
             codec,
+            encoder,
+            container,
+            ten_bit: true,
+            quality: Quality::VeryHigh,
+        };
+        let big = std::env::var("NAVP_EXPORT_4K").is_ok();
+        let spec = if big {
+            // 60 s of A at 2160p.
+            let mut spec = spec;
+            spec.video =
+                vec![VideoPiece { path: spec.audio[0].path.clone(), at: 0.0, from: 0.0, length: 60.0, lut: None }];
+            spec.audio[0].length = 60.0;
+            spec.duration = 60.0;
+            spec.size = (3840, 2160);
+            spec
+        } else {
+            spec
         };
         let started = std::time::Instant::now();
         run(&spec, &EngineConfig::default(), &AtomicBool::new(false), &|_| {})?;

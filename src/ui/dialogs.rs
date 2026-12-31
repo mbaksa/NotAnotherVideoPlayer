@@ -1050,7 +1050,7 @@ impl PlayerView {
             .into_any_element()
     }
 
-    fn toggle(
+    pub(super) fn toggle(
         &self,
         id: impl Into<SharedString>,
         on: bool,

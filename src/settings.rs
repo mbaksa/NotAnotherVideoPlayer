@@ -1110,6 +1110,10 @@ pub struct Settings {
     pub sequence_follow: TimelineFollow,
     /// Export Video's last choices: format, picture height, folder.
     pub export_codec: Option<crate::engine::export::VideoCodec>,
+    pub export_encoder: Option<String>,
+    pub export_container: Option<crate::engine::export::Container>,
+    pub export_ten_bit: bool,
+    pub export_quality: crate::engine::export::Quality,
     pub export_height: u32,
     pub export_dir: Option<PathBuf>,
     /// Sequences play the sound of the reference recording whatever camera
@@ -1477,6 +1481,10 @@ impl Default for Settings {
             sequence_hover_picture: HoverPicture::default(),
             sequence_follow: TimelineFollow::default(),
             export_codec: None,
+            export_encoder: None,
+            export_container: None,
+            export_ten_bit: true,
+            export_quality: Default::default(),
             export_height: 1080,
             export_dir: None,
             sequence_audio_from_reference: true,
