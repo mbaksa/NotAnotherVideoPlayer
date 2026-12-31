@@ -765,6 +765,13 @@ pub struct PlayerView {
     pub time_readout: Entity<super::time_readout::TimeReadout>,
     /// The stereo level meter beside the time.
     pub level_meter: Entity<super::vu_meter::VuMeter>,
+    /// The same in the control bar's own window (each window paints its own).
+    pub level_meter_detached: Entity<super::vu_meter::VuMeter>,
+    /// The control bar's own window: what keys go to there, and the bar
+    /// itself as a view (cached, as the chrome is: the meter's frames
+    /// don't lay it out again).
+    pub(super) controls_focus: gpui::FocusHandle,
+    pub(super) controls_chrome: Option<Entity<super::controls_window::ControlsChrome>>,
     /// Everything else, made on the first render.
     pub chrome: Option<Entity<super::picture::Chrome>>,
     /// The subtitles last shown, to redraw the chrome when they change.
@@ -1264,7 +1271,9 @@ impl PlayerView {
             }
             let Some(me) = me.upgrade() else { return };
             let here = window.window_handle().window_id();
-            if here != wid {
+            // The control bar's own window: keys there as in this one.
+            let controls = me.read(cx).windows.controls.is_some_and(|w| w.window_id() == here);
+            if here != wid && !controls {
                 // The playlist's own window: its collection panel and a
                 // browsed playlist move by keys there as in this one.
                 if me.read(cx).windows.playlist.is_some_and(|w| w.window_id() == here) {
@@ -1396,11 +1405,13 @@ impl PlayerView {
             theme: crate::ui::theme::Theme::dark(),
         });
         let picture = cx.new(|_| super::picture::Picture::new(video_bounds.clone()));
-        let level_meter = {
+        let new_meter = |cx: &mut Context<Self>| {
             let source = player.level_source();
             let t = crate::ui::theme::Theme::dark();
             cx.new(|_| super::vu_meter::VuMeter::new(source, super::vu_meter::meter_colors(&t)))
         };
+        let level_meter = new_meter(cx);
+        let level_meter_detached = new_meter(cx);
         let mut v = Self {
             playlist: Playlist::new(settings.repeat, settings.shuffle),
             parked_playlist_history: VecDeque::new(),
@@ -1458,6 +1469,9 @@ impl PlayerView {
             picture,
             time_readout,
             level_meter,
+            level_meter_detached,
+            controls_focus: cx.focus_handle(),
+            controls_chrome: None,
             chrome: None,
             subs_signature: 0,
             click_pause: None,

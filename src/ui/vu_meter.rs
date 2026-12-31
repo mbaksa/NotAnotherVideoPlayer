@@ -73,13 +73,15 @@ impl super::player::PlayerView {
     pub(super) fn level_meter_tick(&mut self, cx: &mut Context<Self>) {
         let active = self.level_meter_shown() && self.player.with_state(|s| s.status == crate::engine::Status::Playing);
         let colors = meter_colors(&self.theme);
-        self.level_meter.update(cx, |m, cx| {
-            m.colors = colors;
-            if m.active != active {
-                m.active = active;
-                cx.notify();
-            }
-        });
+        for meter in [self.level_meter.clone(), self.level_meter_detached.clone()] {
+            meter.update(cx, |m, cx| {
+                m.colors = colors;
+                if m.active != active {
+                    m.active = active;
+                    cx.notify();
+                }
+            });
+        }
         if active || !self.music.is_some() {
             self.player.listen(active || self.music.is_some());
         }

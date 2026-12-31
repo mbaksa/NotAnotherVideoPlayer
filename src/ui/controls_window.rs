@@ -29,6 +29,22 @@ pub struct ControlsWindow {
 impl Render for ControlsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match self.player.upgrade() {
+            Some(p) => p.update(cx, |p, cx| p.render_controls_root(window, cx)),
+            None => div().into_any_element(),
+        }
+    }
+}
+
+/// The bar in its window, a view of its own drawn cached (as the player
+/// window's chrome): it is laid out again only when the player view
+/// notifies, not with each of the level meter's frames.
+pub struct ControlsChrome {
+    player: WeakEntity<PlayerView>,
+}
+
+impl Render for ControlsChrome {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.player.upgrade() {
             Some(p) => p.update(cx, |p, cx| p.render_controls_window(window, cx)),
             None => div().into_any_element(),
         }
@@ -115,6 +131,9 @@ impl PlayerView {
                         true
                     });
                     window.set_window_title(&format!("Controls – {APP_DISPLAY_NAME}"));
+                    if let Some(p) = player.upgrade() {
+                        window.focus(&p.read(cx).controls_focus);
+                    }
                     ControlsWindow { player: player.clone(), _subscriptions: subs }
                 })
             });
@@ -164,7 +183,37 @@ impl PlayerView {
         });
     }
 
-    /// The control bar's window.
+    /// The control bar's window: the bar (cached), its level meter over it,
+    /// and what tracks the pointer there.
+    pub(super) fn render_controls_root(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use gpui::{AnyView, StyleRefinement};
+        // Keys there go through the bar (its key context and actions).
+        if window.focused(cx).is_none() {
+            window.focus(&self.controls_focus);
+        }
+        let chrome = match &self.controls_chrome {
+            Some(c) => c.clone(),
+            None => {
+                let me = cx.entity();
+                let c = cx.new(|cx| {
+                    cx.observe(&me, |_, _, cx| cx.notify()).detach();
+                    ControlsChrome { player: me.downgrade() }
+                });
+                self.controls_chrome = Some(c.clone());
+                c
+            }
+        };
+        div()
+            .size_full()
+            .relative()
+            .bg(self.theme.chrome)
+            .child(AnyView::from(chrome).cached(StyleRefinement::default().size_full()))
+            .child(self.level_meter_detached.clone())
+            .child(self.input_tracker(cx))
+            .into_any_element()
+    }
+
+    /// The bar in its window.
     pub(super) fn render_controls_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = self.theme;
         let here = window.window_handle();
@@ -197,9 +246,12 @@ impl PlayerView {
         let panel = self.sequence.is_some().then(|| self.sequence_panel(false, cx));
         let bar = self.control_bar(t, false, panel, window, cx);
         let context = if menu_here || dialog_here { "Overlay" } else { "Player" };
+        // Its meter's place comes from this layout.
+        self.level_meter_detached.read(cx).place.set(None);
         let mut root = div()
             .id("controls-window")
             .key_context(context)
+            .track_focus(&self.controls_focus)
             .size_full()
             .relative()
             .flex()
@@ -221,8 +273,7 @@ impl PlayerView {
                         this.end_drag(window, cx);
                     }
                 }),
-            )
-            .child(self.input_tracker(cx));
+            );
         root = self.register_actions_in(root, Some(self.windows.main), cx);
         root = root.child(bar);
         if menu_here && let Some(m) = self.render_menu(window, cx) {

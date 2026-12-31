@@ -2374,7 +2374,10 @@ impl PlayerView {
                     .child(self.time_control(cx))
                     .child({
                         // Room for the meter, which paints over the chrome.
-                        let place = self.level_meter.read(cx).place.clone();
+                        // Each window paints its own meter.
+                        let meter =
+                            if self.controls_detached() { &self.level_meter_detached } else { &self.level_meter };
+                        let place = meter.read(cx).place.clone();
                         div()
                             .id("level-meter")
                             .flex_none()
