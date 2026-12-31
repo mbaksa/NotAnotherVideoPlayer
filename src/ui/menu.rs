@@ -25,6 +25,8 @@ pub enum MenuItem {
         icon: Option<Icon>,
         run: MenuFn,
         chapter_thumbnail: Option<(crate::engine::MediaSource, crate::engine::TrackId, f64, f64)>,
+        /// A color square before the label: (upper half, lower half).
+        swatch: Option<(u32, u32)>,
     },
     Submenu {
         label: SharedString,
@@ -50,7 +52,15 @@ impl MenuItem {
             icon: None,
             run: Rc::new(run),
             chapter_thumbnail: None,
+            swatch: None,
         }
+    }
+    /// A color square before the label (`top` and `bottom` halves).
+    pub fn swatch(mut self, top: u32, bottom: u32) -> Self {
+        if let MenuItem::Action { swatch, .. } = &mut self {
+            *swatch = Some((top, bottom));
+        }
+        self
     }
     pub(super) fn chapter_thumbnail(mut self, st: &crate::engine::PlaybackState, start: f64, end: f64) -> Self {
         if let MenuItem::Action { chapter_thumbnail, .. } = &mut self
@@ -1230,7 +1240,17 @@ impl PlayerView {
                     .text_color(theme.text_dim)
                     .child(t.clone())
                     .into_any_element(),
-                MenuItem::Action { label, shortcut, checked, radio, enabled, icon: ic, run, chapter_thumbnail } => {
+                MenuItem::Action {
+                    label,
+                    shortcut,
+                    checked,
+                    radio,
+                    enabled,
+                    icon: ic,
+                    run,
+                    chapter_thumbnail,
+                    swatch,
+                } => {
                     let chapter = chapter_thumbnail.as_ref().and_then(|(source, stream, start, end)| {
                         let st = chapter_state.as_ref()?;
                         (st.source.as_ref() == Some(source) && st.selected.video == Some(*stream))
@@ -1279,6 +1299,21 @@ impl PlayerView {
                                 || div().w(px(88.)).h(px(50.)).flex_none().into_any_element(),
                                 |preview| preview.element(88., 50.),
                             ))
+                        })
+                        .when_some(*swatch, |d, (top, bottom)| {
+                            d.child(
+                                div()
+                                    .size(px(14.))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .rounded(px(3.))
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(div().flex_1().w_full().bg(gpui::rgb(top)))
+                                    .child(div().flex_1().w_full().bg(gpui::rgb(bottom))),
+                            )
                         })
                         .child(div().flex_1().truncate().child(label.clone()))
                         .when_some(shortcut.clone(), |d, sc| d.child(div().text_size(px(11.)).opacity(0.65).child(sc)))

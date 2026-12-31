@@ -3641,7 +3641,7 @@ mod tests {
             let parked = &tracks[0]["children"][2];
             assert_eq!(parked["name"], "x other.wav");
             assert_eq!(parked["metadata"]["navp"]["timing"], "unmatched");
-            assert_eq!(parked["metadata"]["navp"]["color"], "Violet");
+            assert_eq!(parked["metadata"]["navp"]["color"], "Pink");
             let summary = std::fs::read_to_string(report.summary.as_ref().unwrap())?;
             assert!(summary.contains("Not synchronized (x):   1"), "{summary}");
             Ok(())

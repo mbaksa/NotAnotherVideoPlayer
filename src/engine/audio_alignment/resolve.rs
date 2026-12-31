@@ -131,7 +131,7 @@ impl Default for Colors {
         Self {
             synced: None,
             approximate: Some(ClipColor::Orange),
-            unmatched: Some(ClipColor::Violet),
+            unmatched: Some(ClipColor::Pink),
             clock_anchor: Some(ClipColor::Teal),
             via_clock: Some(ClipColor::Purple),
         }
@@ -219,6 +219,6 @@ mod tests {
         assert_eq!(colors.of(&clip), Some(ClipColor::Orange));
         clip.confidence = None;
         clip.edited = false;
-        assert_eq!(colors.of(&clip), Some(ClipColor::Violet));
+        assert_eq!(colors.of(&clip), Some(ClipColor::Pink));
     }
 }

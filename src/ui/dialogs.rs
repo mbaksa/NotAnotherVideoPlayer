@@ -1678,6 +1678,40 @@ impl PlayerView {
         )
     }
 
+    /// `choice` with a color square before each option (and before the
+    /// chosen one's name): (upper half, lower half).
+    fn swatch_choice<T: Clone + PartialEq + 'static>(
+        &self,
+        id: &str,
+        options: Vec<(String, T, (u32, u32))>,
+        current: T,
+        f: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = options.iter().find(|(_, v, _)| *v == current).map(|(l, ..)| l.clone()).unwrap_or_default();
+        let f = std::rc::Rc::new(f);
+        self.menu_choice(
+            id,
+            label,
+            None,
+            move |_| {
+                options
+                    .iter()
+                    .map(|(label, value, (top, bottom))| {
+                        let (choice, apply) = (value.clone(), f.clone());
+                        M::action(label.clone(), move |this, _, cx| {
+                            apply(this, choice.clone(), cx);
+                            this.apply_settings(cx);
+                        })
+                        .selected(*value == current)
+                        .swatch(*top, *bottom)
+                    })
+                    .collect()
+            },
+            cx,
+        )
+    }
+
     pub(super) fn menu_choice(
         &self,
         id: &str,
@@ -6784,8 +6818,12 @@ impl PlayerView {
                               current: Option<ClipColor>,
                               set: fn(&mut crate::settings::Settings, Option<ClipColor>),
                               cx: &mut Context<Self>| {
-                    let options = std::iter::once(("Default".to_owned(), None))
-                        .chain(ClipColor::ALL.into_iter().map(|color| (color.name().to_owned(), Some(color))))
+                    let rgb_of = |color: ClipColor| super::sequence_view::clip_color(color.name()).unwrap_or(0x808080);
+                    let options = std::iter::once(("Default".to_owned(), None, (0x4a6fa5, 0x4f8a5b)))
+                        .chain(ClipColor::ALL.into_iter().map(|color| {
+                            let rgb = rgb_of(color);
+                            (color.name().to_owned(), Some(color), (rgb, rgb))
+                        }))
                         .collect();
                     // The color itself before its name; Default is the
                     // lanes' own: blue for video above, green for sound
@@ -6809,7 +6847,7 @@ impl PlayerView {
                         .items_center()
                         .gap_2()
                         .child(square)
-                        .child(self.choice(id, options, current, move |t, v, _| set(&mut t.settings, v), cx))
+                        .child(self.swatch_choice(id, options, current, move |t, v, _| set(&mut t.settings, v), cx))
                         .into_any_element()
                 };
                 let menu = crate::engine::audio_alignment::scripts_menu_dir().map_or_else(

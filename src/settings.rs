@@ -1511,7 +1511,7 @@ impl Default for Settings {
             sync_mark_names: true,
             sync_color_synced: None,
             sync_color_approximate: Some(ClipColor::Orange),
-            sync_color_unmatched: Some(ClipColor::Violet),
+            sync_color_unmatched: Some(ClipColor::Pink),
             sync_color_clock_anchor: Some(ClipColor::Teal),
             sync_color_via_clock: Some(ClipColor::Purple),
             waveform_playback_audio: None,
