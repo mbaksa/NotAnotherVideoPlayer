@@ -343,6 +343,11 @@ pub(crate) fn cached_details(path: &Path) -> Option<(Option<String>, Option<Stri
     Some(details)
 }
 
+/// The picture a file carries as its cover, encoded (JPEG or PNG).
+pub fn embedded_cover(path: &Path) -> Option<Vec<u8>> {
+    demux::embedded_cover(path)
+}
+
 /// A pixel format's chroma subsampling (`yuv422p10le` → 4:2:2).
 fn chroma_of(pixel_format: &str) -> Option<&'static str> {
     let f = pixel_format;

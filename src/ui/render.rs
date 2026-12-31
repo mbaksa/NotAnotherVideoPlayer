@@ -3233,9 +3233,10 @@ impl PlayerView {
                                 dur = format_time(duration * f64::from(fraction));
                                 Some(audio_zoom_preview(peaks, duration, fraction, t.accent, 72.0, 44.0))
                             } else {
-                                // The user's cover art, else the waveform.
+                                // The user's cover art, else the file's own, else
+                                // the waveform (still scrubbed on hover).
                                 let cover = match &it.source {
-                                    MediaSource::File(path) => this.cover_art(path, cx),
+                                    MediaSource::File(path) => this.row_cover_art(path, cx),
                                     _ => None,
                                 };
                                 cover.map(|p| p.element(72., 44.)).or_else(|| {

@@ -102,6 +102,22 @@ fn remove(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The largest side of a file's own cover as shown in rows and panels
+/// (a playlist of albums keeps one per track; playing shows it whole).
+const EMBEDDED_SIDE: u32 = 256;
+
+/// The cover the file carries, made small (BGRA).
+fn load_embedded(path: &Path) -> Option<Preview> {
+    let bytes = crate::engine::probe::embedded_cover(path)?;
+    let image = image::load_from_memory(&bytes).ok()?;
+    let image = if image.width().max(image.height()) > EMBEDDED_SIDE {
+        image.thumbnail(EMBEDDED_SIDE, EMBEDDED_SIDE)
+    } else {
+        image
+    };
+    Some(preview(&image))
+}
+
 /// The picture as shown (BGRA).
 fn load(path: &Path) -> Option<Preview> {
     let file = stored(path)?;
@@ -123,6 +139,9 @@ pub(super) struct CoverArts {
     known: HashMap<PathBuf, Option<Preview>>,
     /// Asked for while drawing (`&self`), so behind a cell.
     reading: std::cell::RefCell<HashSet<PathBuf>>,
+    /// The covers files carry (`None`: none), small, for rows and panels.
+    embedded: HashMap<PathBuf, Option<Preview>>,
+    reading_embedded: std::cell::RefCell<HashSet<PathBuf>>,
 }
 
 /// The band under a cover for its title, one line or two.
@@ -157,6 +176,43 @@ impl PlayerView {
                     v.cover_arts.reading.borrow_mut().remove(&path);
                     let found = read.is_some();
                     v.cover_arts.known.insert(path, read);
+                    if found {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        None
+    }
+
+    /// The cover a sound file's row and panel show: the user's, else the
+    /// one the file carries (read in the background the first time).
+    pub(super) fn row_cover_art(&self, path: &Path, cx: &mut Context<Self>) -> Option<Preview> {
+        // The user's first; while it isn't known yet, nothing (not the
+        // file's own for a moment, then the user's).
+        match self.cover_arts.known.get(path) {
+            Some(Some(user)) => return Some(user.clone()),
+            Some(None) => {}
+            None => return self.cover_art(path, cx),
+        }
+        if let Some(known) = self.cover_arts.embedded.get(path) {
+            return known.clone();
+        }
+        if self.cover_arts.reading_embedded.borrow_mut().insert(path.to_owned()) {
+            let path = path.to_owned();
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let read = executor
+                    .spawn({
+                        let path = path.clone();
+                        async move { load_embedded(&path) }
+                    })
+                    .await;
+                let _ = this.update(cx, |v, cx| {
+                    v.cover_arts.reading_embedded.borrow_mut().remove(&path);
+                    let found = read.is_some();
+                    v.cover_arts.embedded.insert(path, read);
                     if found {
                         cx.notify();
                     }

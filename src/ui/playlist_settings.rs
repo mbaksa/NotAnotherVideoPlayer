@@ -1140,7 +1140,7 @@ impl PlayerView {
                 crate::engine::MediaSource::File(path) if item.video_stream.is_none() => Some(path.clone()),
                 _ => None,
             };
-            let cover = cover_path.as_ref().and_then(|path| self.cover_art(path, cx));
+            let cover = cover_path.as_ref().and_then(|path| self.row_cover_art(path, cx));
             let audio_preview = if item.video_stream.is_none() {
                 super::cache_badges::Entry::new(item, &self.settings).and_then(|entry| {
                     if let Some(hover) = self.cache_badges.audio_hover.as_ref().filter(|h| {

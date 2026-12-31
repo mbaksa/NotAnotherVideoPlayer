@@ -1144,6 +1144,19 @@ thread_local! {
 
 /// Queues the cover art picture for decoding: once per serial (after each
 /// seek), or again with `again` (the picture shows at once even if paused).
+/// The picture a file carries as its cover (an MP3's APIC, a FLAC's or
+/// M4A's cover): its encoded bytes (JPEG or PNG), without decoding any of
+/// the file. `None` when it carries none.
+pub(super) fn embedded_cover(path: &std::path::Path) -> Option<Vec<u8>> {
+    let ic = open_packet_input(path).ok()?;
+    (0..ic.nb_streams()).find_map(|i| unsafe {
+        let st = ic.stream(i);
+        let pic = &(*st).attached_pic;
+        ((*st).disposition & ff::AV_DISPOSITION_ATTACHED_PIC as c_int != 0 && !pic.data.is_null() && pic.size > 0)
+            .then(|| std::slice::from_raw_parts(pic.data, pic.size as usize).to_vec())
+    })
+}
+
 fn queue_attached_pic(ctx: &SessionCtx, ic: &FormatCtx, video_c: &Option<Component>, again: bool) {
     let Some(c) = video_c else { return };
     let st = ic.stream(c.stream);
