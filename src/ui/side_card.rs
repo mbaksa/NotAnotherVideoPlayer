@@ -153,16 +153,14 @@ impl PlayerView {
             self.playlist_bitrate.preview(&request).map(|preview| (preview, fraction, row_top))
         });
         let mode = super::playlist_thumbnails::PlaylistPreviews::mode(&self.settings);
-        let static_side_row = if mode == PlaylistThumbnails::InlineSide
-            && window.is_window_hovered()
-            && self.playlist_pan.is_none()
-            && self.drag.is_none()
-        {
-            self.playlist_item_at(window.mouse_position())
-        } else {
-            None
-        };
-        let side_thumbnails = mode.side();
+        let shows = self.hover_picture_allowed(false);
+        let static_side_row =
+            if mode == PlaylistThumbnails::InlineSide && window.is_window_hovered() && shows && self.drag.is_none() {
+                self.playlist_item_at(window.mouse_position())
+            } else {
+                None
+            };
+        let side_thumbnails = mode.side() && shows;
         if !self.playlist_shown()
             || self.dialog.is_some()
             || self.menu.as_ref().is_some_and(|m| m.playlist_context)

@@ -245,7 +245,15 @@ pub(super) struct BrowsePanel {
     order: VecDeque<PlaylistItemId>,
     visible: HashSet<PlaylistItemId>,
     retired: Vec<ImageId>,
+    /// The playlist browsed before and its rows, drawn until the new one's
+    /// first rows are read (drawing the new one bare first blinked).
+    held: Option<(PlaylistId, HashMap<PlaylistItemId, CachedRow>)>,
+    /// When the browsed playlist last changed.
+    switched: Option<std::time::Instant>,
 }
+
+/// How long the previous view is held at most while the new one is read.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl BrowsePanel {
     pub fn new(focus: FocusHandle) -> Self {
@@ -263,7 +271,16 @@ impl BrowsePanel {
             order: VecDeque::new(),
             visible: HashSet::new(),
             retired: Vec::new(),
+            held: None,
+            switched: None,
         }
+    }
+
+    fn drop_held(&mut self) {
+        if let Some((_, rows)) = self.held.take() {
+            self.retired.extend(rows.into_values().filter_map(|row| row.preview.map(|p| p.image.id)));
+        }
+        self.switched = None;
     }
 
     pub fn clear_cache(&mut self) {
@@ -299,6 +316,7 @@ impl BrowsePanel {
     }
 
     pub fn hide(&mut self) {
+        self.drop_held();
         if self.playlist.is_some() {
             self.clear_cache();
             self.playlist = None;
@@ -310,6 +328,14 @@ impl BrowsePanel {
     fn show(&mut self, playlist: PlaylistId, directory: PathBuf, color: Hsla, inline: bool, policy: ThumbnailPolicy) {
         let scope = (directory, color, inline, policy);
         if self.playlist != Some(playlist) || self.scope.as_ref() != Some(&scope) {
+            if self.playlist != Some(playlist) {
+                // What was shown stays until the new one is ready.
+                self.drop_held();
+                if let Some(old) = self.playlist {
+                    self.held = Some((old, std::mem::take(&mut self.cache)));
+                }
+                self.switched = Some(std::time::Instant::now());
+            }
             self.clear_cache();
             if self.playlist != Some(playlist) {
                 self.selected = None;
@@ -577,12 +603,15 @@ impl PlayerView {
         .detach();
     }
 
+    /// The browsed playlist, or while its first rows are read (at most
+    /// `HOLD`) the one browsed before; `None`: the playing playlist is
+    /// still to be shown (browsing just began).
     pub(super) fn render_browsed_playlist(
         &mut self,
-        playlist: PlaylistId,
+        selected: PlaylistId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let t = self.theme;
         let viewport = window.viewport_size();
         let max_width = (f32::from(viewport.width) - 240.).max(120.);
@@ -601,14 +630,42 @@ impl PlayerView {
         self.playlist_previews.pointer = None;
         self.playlist_hovered = None;
         self.cache_badges.audio_hover = None;
-        if self.collection_panel.browse.playlist != Some(playlist) {
+        if self.collection_panel.browse.playlist != Some(selected) {
             self.stop_playlist_pan();
         }
-        let Some(snapshot) = self.playlist_library.playlist_browse_snapshot(playlist) else {
-            return div().into_any_element();
+        let Some(snapshot) = self.playlist_library.playlist_browse_snapshot(selected) else {
+            return Some(div().into_any_element());
         };
         let policy = snapshot.thumbnail_quality.resolve(self.settings.collection_thumbnail_policy());
-        self.collection_panel.browse.show(playlist, self.settings.thumbnail_cache_dir(), t.accent, inline, policy);
+        self.collection_panel.browse.show(selected, self.settings.thumbnail_cache_dir(), t.accent, inline, policy);
+        // Ready when the rows that fit are read (or after `HOLD`).
+        let fits = (f32::from(viewport.height) / row_height).ceil() as usize + 1;
+        let first: Vec<RowKey> = (0..snapshot.sources.len().min(fits))
+            .map(|index| RowKey {
+                id: snapshot.ids[index],
+                source: snapshot.sources[index].clone(),
+                choice: snapshot.thumbnail_selections.get(&index).copied(),
+            })
+            .collect();
+        let browse = &self.collection_panel.browse;
+        let ready = browse.switched.is_none_or(|at| at.elapsed() >= HOLD)
+            || first.iter().all(|key| browse.cache.get(&key.id).is_some_and(|row| row.key == *key));
+        let playlist = if ready {
+            self.collection_panel.browse.drop_held();
+            selected
+        } else {
+            self.request_browse_rows(selected, &first, window, cx);
+            // Shown after `HOLD` whatever has come by then.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HOLD).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+            self.collection_panel.browse.held.as_ref().map(|(old, _)| *old)?
+        };
+        let Some(snapshot) = self.playlist_library.playlist_browse_snapshot(playlist) else {
+            return Some(div().into_any_element());
+        };
         let count = snapshot.sources.len();
         let name = self.playlist_library.playlist_browse_name(playlist).unwrap_or_default().to_owned();
         let summary = self.collection_panel.browse_summary(playlist);
@@ -621,7 +678,7 @@ impl PlayerView {
             "browsed-playlist-items",
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                if this.browsed_playlist_id() != Some(playlist) {
+                if this.browsed_playlist_id() != Some(selected) {
                     return Vec::new();
                 }
                 let Some(snapshot) = this.playlist_library.playlist_browse_snapshot(playlist) else {
@@ -651,7 +708,12 @@ impl PlayerView {
                 rows.into_iter()
                     .map(|(key, title)| {
                         let id = key.id;
-                        let cached = this.collection_panel.browse.cache.get(&id).filter(|row| row.key == key);
+                        let browse = &this.collection_panel.browse;
+                        let rows = match &browse.held {
+                            Some((held, rows)) if *held == playlist => rows,
+                            _ => &browse.cache,
+                        };
+                        let cached = rows.get(&id).filter(|row| row.key == key);
                         let item = key.item(title, cached.and_then(|row| row.metadata.as_ref()));
                         let (title, secondary) = item.labels(labels);
                         let duration = item.duration.map(format_time).unwrap_or_default();
@@ -884,6 +946,7 @@ impl PlayerView {
             }))
             .drag_over::<ExternalPaths>(|d, _, _, _| d)
             .into_any_element()
+            .into()
     }
 }
 

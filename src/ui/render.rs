@@ -3045,10 +3045,17 @@ impl PlayerView {
                                 dur = format_time(duration * f64::from(fraction));
                                 Some(audio_zoom_preview(peaks, duration, fraction, t.accent, 72.0, 44.0))
                             } else {
-                                entry
-                                    .as_ref()
-                                    .and_then(|entry| this.cache_badges.waveform(entry, t.accent))
-                                    .map(|p| p.element(72., 44.))
+                                // The user's cover art, else the waveform.
+                                let cover = match &it.source {
+                                    MediaSource::File(path) => this.cover_art(path, cx),
+                                    _ => None,
+                                };
+                                cover.map(|p| p.element(72., 44.)).or_else(|| {
+                                    entry
+                                        .as_ref()
+                                        .and_then(|entry| this.cache_badges.waveform(entry, t.accent))
+                                        .map(|p| p.element(72., 44.))
+                                })
                             }
                         } else {
                             None
@@ -5305,8 +5312,9 @@ impl Render for PlayerView {
         self.retire_textures(window);
         self.sequence_mark_painted();
         self.track_fullscreen(window);
-        let (frame, size, shape, pad, aspect, zoom) =
-            (self.frame.clone(), self.frame_size, self.frame_shape, self.frame_pad, self.aspect, self.zoom);
+        self.ask_playing_cover_art(cx);
+        let (frame, size, shape, pad) = self.shown_picture();
+        let (aspect, zoom) = (self.aspect, self.zoom);
         let backdrop = self.frame.as_ref().and(self.frame_backdrop);
         // Frosted glass while the fullscreen controls float over the picture.
         let glass = self.glass_now(window);
@@ -5539,10 +5547,14 @@ impl PlayerView {
                                 .size_full(),
                         )
                         .child(self.render_collection_panel(window, cx));
-                    if let Some(id) = self.browsed_playlist_id() {
-                        panels = panels.child(self.render_browsed_playlist(id, window, cx));
+                    let browsed =
+                        self.browsed_playlist_id().and_then(|id| self.render_browsed_playlist(id, window, cx));
+                    if let Some(browsed) = browsed {
+                        panels = panels.child(browsed);
                     } else if self.playlist_shown() {
-                        self.collection_panel.browse.hide();
+                        if self.browsed_playlist_id().is_none() {
+                            self.collection_panel.browse.hide();
+                        }
                         panels = panels.child(
                             div().flex_none().flex().flex_col().min_h_0().child(self.playlist_panel(window, cx)),
                         );

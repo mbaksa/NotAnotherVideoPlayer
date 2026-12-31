@@ -1239,6 +1239,34 @@ impl PlayerView {
             self.activate_collection_playlist(id, window, cx);
             return;
         }
+        // Right opens a playlist's sub-playlists, left closes them, and
+        // from one already closed (or without any) goes to its parent.
+        if key == "left" || key == "right" {
+            let Some(pos) = current else { return };
+            let id = self.collection_panel.headers[visible[pos]].id;
+            let children = !self.playlist_library.playlist_children(Some(id)).is_empty();
+            let collapsed = self.settings.collection_collapsed.contains(&id.to_string());
+            let filtering = !self.collection_filter_text(cx).trim().is_empty();
+            if key == "right" {
+                if children && collapsed && !filtering {
+                    self.toggle_collection_fold(id, cx);
+                }
+                return;
+            }
+            if children && !collapsed && !filtering {
+                self.toggle_collection_fold(id, cx);
+                return;
+            }
+            let Some(parent) = self.playlist_library.playlist_parents().get(&id).copied() else { return };
+            let Some(row) = visible.iter().position(|&i| self.collection_panel.headers[i].id == parent) else {
+                return;
+            };
+            self.collection_panel.clear_scrub();
+            self.collection_panel.selected = Some(parent);
+            self.collection_panel.scroll.scroll_to_item(row, gpui::ScrollStrategy::Top);
+            cx.notify();
+            return;
+        }
         let page = (f32::from(self.collection_panel.scroll.0.borrow().base_handle.bounds().size.height)
             / self.collection_row_height())
         .floor()
@@ -1277,8 +1305,8 @@ impl PlayerView {
             && self.menu.is_none()
             && self.dialog.is_none()
             && self.drag.is_none()
-            && self.playlist_pan.is_none()
-            && !self.collection_pan_inertial
+            && (self.settings.collection_hover_picture == crate::settings::HoverPicture::Show
+                || self.playlist_pan.is_none() && !self.collection_pan_inertial)
             && !cx.has_active_drag()
     }
 
@@ -1450,7 +1478,10 @@ impl PlayerView {
     }
 
     pub(super) fn collection_scrub_popup(&self, window: &Window, cx: &App) -> Option<AnyElement> {
-        if !self.collection_scrub_allowed(window, cx) || !self.settings.collection_panel_thumbnails.side() {
+        if !self.collection_scrub_allowed(window, cx)
+            || !self.settings.collection_panel_thumbnails.side()
+            || !self.hover_picture_allowed(true)
+        {
             return None;
         }
         let scrub = &self.collection_panel.scrub;
@@ -1949,12 +1980,16 @@ impl PlayerView {
                                         },
                                     ))
                                 })
-                                .child(div().w(px(row.depth as f32 * 14.)).flex_none())
+                                // Indent and fold arrow in one column (a gap
+                                // after each pushed every row right twice).
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("collection-fold-{id}")))
-                                        .w(px(14.))
+                                        .w(px(12. + row.depth as f32 * 14.))
+                                        .pl(px(row.depth as f32 * 14.))
                                         .flex_none()
+                                        .flex()
+                                        .items_center()
                                         .when(row.children, |d| {
                                             d.child(icon(
                                                 if collapsed { Icon::ChevronRight } else { Icon::DropDown },

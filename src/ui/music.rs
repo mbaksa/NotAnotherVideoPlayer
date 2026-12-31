@@ -60,6 +60,7 @@ impl PlayerView {
             return None;
         }
         self.player.listen(true);
+        let (frame, frame_size, _, frame_pad) = self.shown_picture();
         let music = self.music.get_or_insert_with(|| Music {
             analyser: Analyser::new(BANDS),
             ring: RingWorker::start(),
@@ -117,16 +118,14 @@ impl PlayerView {
             self.retired.push_back((old.id, super::player::RETIRE_AFTER));
         }
         // The cover, blurred as the glass is, behind everything.
-        let backdrop = match self.frame.clone() {
+        let backdrop = match frame {
             Some(cover) if music.backdrop.as_ref().is_some_and(|(_, from)| *from == cover.id) => {
                 music.backdrop.as_ref().map(|(b, _)| b.clone())
             }
             Some(cover) => {
                 let made = cover
                     .as_bytes(0)
-                    .and_then(|bytes| {
-                        super::glass::blurred(bytes, self.frame_size.0, self.frame_size.1, self.frame_pad, None)
-                    })
+                    .and_then(|bytes| super::glass::blurred(bytes, frame_size.0, frame_size.1, frame_pad, None))
                     .and_then(|(pixels, w, h)| image::RgbaImage::from_raw(w, h, pixels))
                     .map(|img| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)])));
                 if let Some((old, _)) = music.backdrop.take() {

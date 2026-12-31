@@ -382,10 +382,13 @@ impl PlayerView {
             rest -= self.collection_panel_width_in(width);
             row = row.child(self.render_collection_panel(window, cx));
         }
-        if let Some(id) = self.browsed_playlist_id() {
-            row = row.child(self.render_browsed_playlist(id, window, cx));
+        let browsed = self.browsed_playlist_id().and_then(|id| self.render_browsed_playlist(id, window, cx));
+        if let Some(browsed) = browsed {
+            row = row.child(browsed);
         } else if self.playlist_shown() {
-            self.collection_panel.browse.hide();
+            if self.browsed_playlist_id().is_none() {
+                self.collection_panel.browse.hide();
+            }
             self.playlist_fill = Some(rest.max(120.));
             let panel = self.playlist_panel(window, cx);
             self.playlist_fill = None;

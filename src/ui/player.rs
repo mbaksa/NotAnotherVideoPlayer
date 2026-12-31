@@ -718,6 +718,11 @@ pub struct PlayerView {
     /// ID is kept: holding the image would keep its pixels (8 MB for a 1080p
     /// frame) alive after GPUI has uploaded and let go of them.
     pub(super) retired: VecDeque<(ImageId, u8)>,
+    /// Sound files' cover art the user gave them.
+    pub(super) cover_arts: super::cover_art::CoverArts,
+    /// The playlists active before, latest last (Backspace goes back).
+    pub(super) playlist_back: Vec<playlist::collections::PlaylistId>,
+    going_back: bool,
     pub sub_images: HashMap<u64, (Arc<RenderImage>, u32)>,
     /// Experimental Cosmic Text subtitle textures, width, height and age.
     pub outlined_sub_images: HashMap<u64, (Arc<RenderImage>, u32, u32, u32)>,
@@ -950,6 +955,8 @@ pub struct PlayerView {
     // The existing kinetic scroll controller can target either list.
     playlist_pan_collection: bool,
     pub(super) collection_pan_inertial: bool,
+    /// The playlist glides on after a drag (kinetic scrolling).
+    pub(super) playlist_pan_inertial: bool,
     pub(super) playlist_inertia: u64,
     pub(super) playlist_dragging: bool,
     pub pl_scroll: gpui::UniformListScrollHandle,
@@ -1390,6 +1397,9 @@ impl PlayerView {
             frame_size: (0, 0),
             frame_shape: 0.0,
             retired: VecDeque::new(),
+            cover_arts: Default::default(),
+            playlist_back: Vec::new(),
+            going_back: false,
             sub_images: HashMap::new(),
             outlined_sub_images: HashMap::new(),
             subs: Vec::new(),
@@ -1532,6 +1542,7 @@ impl PlayerView {
             playlist_pan_suppress_click: false,
             playlist_pan_collection: false,
             collection_pan_inertial: false,
+            playlist_pan_inertial: false,
             playlist_inertia: 0,
             playlist_dragging: false,
             pl_scroll: gpui::UniformListScrollHandle::new(),
@@ -3565,6 +3576,7 @@ impl PlayerView {
         let generation = self.playlist_inertia;
         let collection = self.playlist_pan_collection;
         self.collection_pan_inertial = collection;
+        self.playlist_pan_inertial = !collection;
         cx.spawn_in(window, async move |this, cx| {
             let mut last = Instant::now();
             loop {
@@ -3599,15 +3611,17 @@ impl PlayerView {
                     _ => break,
                 }
             }
-            if collection {
-                let _ = this.update_in(cx, |v, _, cx| {
-                    if v.playlist_inertia == generation {
+            let _ = this.update_in(cx, |v, _, cx| {
+                if v.playlist_inertia == generation {
+                    if collection {
                         v.collection_pan_inertial = false;
                         v.playlist_pan_collection = false;
-                        cx.notify();
+                    } else {
+                        v.playlist_pan_inertial = false;
                     }
-                });
-            }
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
@@ -3656,12 +3670,24 @@ impl PlayerView {
             || m.platform
             || !matches!(
                 key.as_str(),
-                "up" | "down" | "pageup" | "pagedown" | "home" | "end" | "enter" | "escape" | "tab"
+                "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "home" | "end" | "enter" | "escape" | "tab"
             )
         {
             return false;
         }
-        if self.browse_keyboard_focused(window, cx) {
+        // Typing in the playlists' filter: up and down (and pages) move
+        // through the playlists found, so Enter takes the one chosen.
+        if matches!(key.as_str(), "up" | "down" | "pageup" | "pagedown")
+            && !m.shift
+            && self.inputs.get("collection_filter").is_some_and(|i| i.focus_handle(cx).is_focused(window))
+        {
+            cx.stop_propagation();
+            self.collection_key(&key, window, cx);
+            return true;
+        }
+        // Left and right fold the collection panel's tree only.
+        let fold = matches!(key.as_str(), "left" | "right");
+        if !fold && self.browse_keyboard_focused(window, cx) {
             cx.stop_propagation();
             self.browse_key(&key, window, cx);
             return true;
@@ -6806,6 +6832,15 @@ impl PlayerView {
         if index == self.playlist_library.active || index >= self.playlist_library.slots.len() {
             return;
         }
+        if !self.going_back
+            && let Some(before) = self.playlist_library.active_playlist_id()
+        {
+            self.playlist_back.retain(|id| *id != before);
+            self.playlist_back.push(before);
+            if self.playlist_back.len() > 50 {
+                self.playlist_back.remove(0);
+            }
+        }
         self.stop(window, cx);
         self.park_active_playlist_history();
         self.playlist_library.switch(index);
@@ -7961,6 +7996,22 @@ impl PlayerView {
             ids,
         });
         self.show_dialog(Dialog::SelectVisualizations(force), window, cx);
+    }
+
+    /// Whether the picture beside the collection panel's (or the playlist's)
+    /// row under the pointer shows now, as its setting says.
+    pub(super) fn hover_picture_allowed(&self, collection: bool) -> bool {
+        use crate::settings::HoverPicture;
+        let (choice, gliding) = if collection {
+            (self.settings.collection_hover_picture, self.collection_pan_inertial)
+        } else {
+            (self.settings.playlist_hover_picture, self.playlist_pan_inertial)
+        };
+        match choice {
+            HoverPicture::Show => true,
+            HoverPicture::NotWhileScrolling => self.playlist_pan.is_none() && !gliding,
+            HoverPicture::Hide => false,
+        }
     }
 
     /// "Include sub-playlists": for a playlist with playlists in it, whether
@@ -11128,6 +11179,31 @@ impl PlayerView {
             PlaylistExtendHome => |this, _w, cx| this.playlist_key_move(isize::MIN, true, cx),
             PlaylistExtendEnd => |this, _w, cx| this.playlist_key_move(isize::MAX, true, cx),
             PlaylistExtendGroupHome => |this, _w, cx| this.playlist_extend_group(false, cx),
+            // Backspace: back to the playlist active before.
+            PlaylistBack => |this, w, cx| {
+                let current = this.playlist_library.active_playlist_id();
+                while let Some(id) = this.playlist_back.pop() {
+                    if Some(id) == current || this.playlist_library.playlist_index(id).is_none() {
+                        continue;
+                    }
+                    this.going_back = true;
+                    this.activate_collection_playlist(id, w, cx);
+                    this.going_back = false;
+                    this.playlist_focus_list(w, cx);
+                    break;
+                }
+            },
+            // Alt+Up: into the playlist this one is in.
+            PlaylistToParent => |this, w, cx| {
+                let parent = this
+                    .playlist_library
+                    .active_playlist_id()
+                    .and_then(|id| this.playlist_library.playlist_parents().get(&id).copied());
+                if let Some(parent) = parent {
+                    this.activate_collection_playlist(parent, w, cx);
+                    this.playlist_focus_list(w, cx);
+                }
+            },
             PlaylistExtendGroupEnd => |this, _w, cx| this.playlist_extend_group(true, cx),
             ComboUp => |this, _w, cx| this.combo_move(-1, cx),
             ComboDown => |this, _w, cx| this.combo_move(1, cx),

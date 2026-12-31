@@ -320,6 +320,8 @@ pub fn apply(cx: &mut App, overrides: &BTreeMap<String, Vec<String>>) {
         KeyBinding::new("ctrl-home", PlaylistExtendHome, playlist),
         KeyBinding::new("ctrl-end", PlaylistExtendEnd, playlist),
         KeyBinding::new("shift-home", PlaylistExtendGroupHome, playlist),
+        KeyBinding::new("backspace", PlaylistBack, playlist),
+        KeyBinding::new("alt-up", PlaylistToParent, playlist),
         KeyBinding::new("shift-end", PlaylistExtendGroupEnd, playlist),
         KeyBinding::new("up", ComboUp, Some("SearchCombo")),
         KeyBinding::new("down", ComboDown, Some("SearchCombo")),

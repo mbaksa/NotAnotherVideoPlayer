@@ -139,6 +139,8 @@ actions!(
         PlaylistExtendHome,
         PlaylistExtendEnd,
         PlaylistExtendGroupHome,
+        PlaylistToParent,
+        PlaylistBack,
         PlaylistExtendGroupEnd,
         ComboUp,
         ComboDown,

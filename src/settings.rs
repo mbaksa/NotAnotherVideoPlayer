@@ -979,6 +979,10 @@ pub struct Settings {
     /// The collection panel's playlists one line of text high (name, then
     /// the count and length dimmed at the right), no thumbnails.
     pub collection_compact_rows: bool,
+    /// The picture beside a playlist (collection panel) or an item (the
+    /// playlist) under the pointer, by the side thumbnail modes.
+    pub collection_hover_picture: HoverPicture,
+    pub playlist_hover_picture: HoverPicture,
     pub collection_order_locked: bool,
     /// Playlists whose sub-playlists are folded away in the collection panel.
     pub collection_collapsed: Vec<String>,
@@ -1328,6 +1332,8 @@ impl Default for Settings {
             trash_retention_days: 0,
             collection_panel_thumbnails: PlaylistThumbnails::StaticInline,
             collection_compact_rows: false,
+            collection_hover_picture: HoverPicture::default(),
+            playlist_hover_picture: HoverPicture::default(),
             collection_order_locked: false,
             collection_collapsed: Vec::new(),
             collection_playlist_sort: CollectionPlaylistSort::Manual,

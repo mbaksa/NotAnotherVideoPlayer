@@ -259,6 +259,44 @@ impl PlayerView {
         cards
     }
 
+    /// Show / Show, except during kinetic scrolling / Hide, as the
+    /// sequence timeline's hover picture.
+    fn hover_picture_controls(&self, collection: bool, cx: &mut Context<Self>) -> Div {
+        use crate::settings::HoverPicture as H;
+        let t = self.theme;
+        let current =
+            if collection { self.settings.collection_hover_picture } else { self.settings.playlist_hover_picture };
+        let mut column = div().flex().flex_col().gap_1();
+        for (choice, label) in
+            [(H::Show, "Show"), (H::NotWhileScrolling, "Show, except during kinetic scrolling"), (H::Hide, "Hide")]
+        {
+            let selected = current == choice;
+            column = column.child(
+                div()
+                    .id(SharedString::from(format!("hover-picture-{collection}-{choice:?}")))
+                    .p_1()
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(if selected { t.accent } else { t.border })
+                    .bg(if selected { t.accent_soft } else { t.surface_alt })
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if collection {
+                            this.settings.collection_hover_picture = choice;
+                        } else {
+                            this.settings.playlist_hover_picture = choice;
+                        }
+                        this.settings.save();
+                        cx.notify();
+                    })),
+            );
+        }
+        column
+    }
+
     fn collection_order_controls(&self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let mut controls = div().flex().flex_col().gap_1();
@@ -880,6 +918,8 @@ impl PlayerView {
                     },
                     cx,
                 ))
+                .child(heading("PICTURE ON HOVER", t))
+                .child(self.hover_picture_controls(false, cx))
                 .child(heading("ITEM ORDER", t))
                 .child(self.playlist_order_controls(cx))
                 .child(heading("GROUP ITEMS", t))
@@ -1004,6 +1044,8 @@ impl PlayerView {
             body = body
                 .child(heading("THUMBNAIL DISPLAY", t))
                 .child(self.collection_mode_cards(P::ALL.len(), cx))
+                .child(heading("PICTURE ON HOVER", t))
+                .child(self.hover_picture_controls(true, cx))
                 .child(heading("PLAYLIST ORDER", t))
                 .child(self.collection_order_controls(cx))
                 .child(heading("LAYOUT", t))
@@ -1072,6 +1114,13 @@ impl PlayerView {
                     )
                 })
             });
+            // A sound file: the user's cover art, which an image dropped on
+            // the picture or chosen with the buttons below sets.
+            let cover_path = match &item.source {
+                crate::engine::MediaSource::File(path) if item.video_stream.is_none() => Some(path.clone()),
+                _ => None,
+            };
+            let cover = cover_path.as_ref().and_then(|path| self.cover_art(path, cx));
             let audio_preview = if item.video_stream.is_none() {
                 super::cache_badges::Entry::new(item, &self.settings).and_then(|entry| {
                     if let Some(hover) = self.cache_badges.audio_hover.as_ref().filter(|h| {
@@ -1092,6 +1141,14 @@ impl PlayerView {
                 })
             } else {
                 None
+            };
+            // Its picture: the cover art, else the waveform.
+            let (cover_slot, audio_preview) = match &cover_path {
+                Some(path) => {
+                    let shown = cover.as_ref().map(|p| p.element(104., 58.)).or(audio_preview);
+                    (Some((path.clone(), shown)), None)
+                }
+                None => (None, audio_preview),
             };
             let artwork_source = scrub.as_ref().or(preview).cloned().or_else(|| {
                 if item.video_stream.is_some() {
@@ -1138,6 +1195,33 @@ impl PlayerView {
                         .gap_2()
                         .p_1()
                         .when_some(scrub.as_ref().or(preview), |d, p| d.child(p.element(104., 58.)))
+                        .when_some(cover_slot, |d, (path, shown)| {
+                            d.child(
+                                div()
+                                    .id("item-cover-drop")
+                                    .w(px(104.))
+                                    .h(px(58.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(3.))
+                                    .bg(t.surface_alt)
+                                    .when_some(shown, |d, p| d.child(p))
+                                    .tooltip(tooltip("Drop a JPEG, PNG or WebP image here to set the cover art.", t))
+                                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                                        this.dropping = false;
+                                        this.pl_drop = None;
+                                        match paths.paths() {
+                                            [image] => this.set_cover_art_file(path.clone(), image.clone(), cx),
+                                            _ => this.osd("Choose one image for the cover art.", cx),
+                                        }
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }))
+                                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.hover)),
+                            )
+                        })
                         .when_some(audio_preview, |d, p| d.child(p))
                         .child(
                             div()
@@ -1159,7 +1243,20 @@ impl PlayerView {
                                 }),
                         ),
                 )
-                .child(self.playlist_action_button(10002, &set_artwork, cx));
+                .child(self.playlist_action_button(10002, &set_artwork, cx))
+                .when_some(cover_path, |d, path| {
+                    let choose = MenuItem::action("Cover art from file…", {
+                        let path = path.clone();
+                        move |this, w, cx| this.prompt_cover_art_file(path.clone(), w, cx)
+                    })
+                    .icon(Icon::OpenFile);
+                    let clear =
+                        MenuItem::action("Clear cover art", move |this, _, cx| this.clear_cover_art(path.clone(), cx))
+                            .icon(Icon::Clear)
+                            .enabled(cover.is_some());
+                    d.child(self.playlist_action_button(10013, &choose, cx))
+                        .child(self.playlist_action_button(10014, &clear, cx))
+                });
         }
         let mut sequence_section = menu
             .playlist_item
