@@ -261,6 +261,15 @@ pub struct Scrub {
     settle_scheduled: bool,
     /// Playback was paused for the drag and resumes on release.
     resume: bool,
+    /// Held on a keyframe (Alt): its seeks are keyframe seeks, which land
+    /// there exactly and decode one picture.
+    on_keyframe: bool,
+}
+
+impl Scrub {
+    pub(super) fn set_on_keyframe(&mut self, on: bool) {
+        self.on_keyframe = on;
+    }
 }
 
 /// Renders a replaced texture is kept for before it is freed. GPUI's draw
@@ -10565,7 +10574,7 @@ impl PlayerView {
 
     /// The progress bar was pressed at `f`: seeks there (exactly) and, if
     /// set to, pauses until it is released.
-    pub fn scrub_start(&mut self, f: f32, cx: &mut Context<Self>) {
+    pub fn scrub_start(&mut self, f: f32, alt: bool, cx: &mut Context<Self>) {
         let pause = self.settings.seek_drag == crate::settings::SeekDragMode::Pause && !self.player.paused();
         if pause {
             self.player.set_paused(true);
@@ -10579,9 +10588,17 @@ impl PlayerView {
             last_move: now,
             settle_scheduled: false,
             resume: pause,
+            on_keyframe: false,
         });
         self.seek_hover = Some(f);
-        self.seek_fraction(f as f64, cx);
+        // Alt: onto the keyframe nearest (a keyframe seek lands on it).
+        let snapped = self.keyframe_snapped(f, alt);
+        if snapped.is_some() {
+            self.player.seek(self.bar_time(f as f64), false, false);
+            cx.notify();
+        } else {
+            self.seek_fraction(f as f64, cx);
+        }
         if let Some(s) = self.scrub.as_mut() {
             s.sought = Some((f, true));
         }
@@ -10617,7 +10634,11 @@ impl PlayerView {
             s.sought = Some((s.frac, true));
             s.last_seek = Instant::now();
             let f = s.frac as f64;
-            self.seek_fraction(f, cx);
+            if s.on_keyframe {
+                self.player.seek(self.bar_time(f), false, false);
+            } else {
+                self.seek_fraction(f, cx);
+            }
             self.player.set_hushed(false);
             return;
         }
@@ -10666,7 +10687,11 @@ impl PlayerView {
     pub fn scrub_end(&mut self, f: f32, cx: &mut Context<Self>) {
         let Some(s) = self.scrub.take() else { return };
         if s.sought != Some((f, true)) {
-            self.seek_fraction(f as f64, cx);
+            if s.on_keyframe {
+                self.player.seek(self.bar_time(f as f64), false, false);
+            } else {
+                self.seek_fraction(f as f64, cx);
+            }
         }
         self.player.set_hushed(false);
         if s.resume && self.player.paused() {

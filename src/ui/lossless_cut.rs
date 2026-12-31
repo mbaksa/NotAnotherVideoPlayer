@@ -36,6 +36,8 @@ pub(super) struct KeyframeMarks {
     /// were read; and where the last jump went (the player may not show
     /// it yet when the key repeats).
     jump_pending: Option<bool>,
+    /// The seek bar was dragged with Alt before the keyframes were read.
+    scrub_wants: bool,
     last_jump: Option<(PathBuf, f64)>,
     /// Where a copy cut at an Out really ends (file, Out, end), and the one
     /// being found.
@@ -91,6 +93,7 @@ impl PlayerView {
         self.settings.show_keyframes
             || self.settings.limit_in_out_to_keyframes
             || self.keyframe_marks.jump_pending.is_some()
+            || self.keyframe_marks.scrub_wants
             || matches!(self.dialog, Some(Dialog::LosslessCut))
     }
 
@@ -139,6 +142,8 @@ impl PlayerView {
                 marks.failed = Some(e);
             }
         }
+        // Read for an Alt drag: kept, not asked for again.
+        self.keyframe_marks.scrub_wants = false;
         if let Some(forward) = self.keyframe_marks.jump_pending.take() {
             self.jump_to_keyframe(forward, cx);
         }
@@ -326,9 +331,31 @@ impl PlayerView {
             return self.osd(if forward { "No keyframe after this" } else { "No keyframe before this" }, cx);
         };
         self.shuttle_reset();
-        self.player.seek(target, false, true);
+        // To the keyframe nearest the target, which is the target: only that
+        // picture is decoded (an exact seek starts further back, for open
+        // GOPs and subtitles, and decodes up to it).
+        self.player.seek(target, false, false);
         self.keyframe_marks.last_jump = Some((file, target));
         cx.notify();
+    }
+
+    /// Where the seek bar held at `f` goes: with Alt, the keyframe nearest
+    /// it (read first if need be; the bar acts as usual until then), and
+    /// the drag's seeks become keyframe seeks.
+    pub(super) fn keyframe_snapped(&mut self, f: f32, alt: bool) -> Option<f32> {
+        let on = alt && self.cut_file().is_some();
+        let snapped = on
+            .then(|| self.keyframes_here())
+            .flatten()
+            .and_then(|k| k.nearest(self.bar_time(f64::from(f))))
+            .map(|t| self.bar_fraction(t));
+        if on && snapped.is_none() && !self.keyframe_marks.scrub_wants {
+            self.keyframe_marks.scrub_wants = true;
+        }
+        if let Some(s) = self.scrub.as_mut() {
+            s.set_on_keyframe(snapped.is_some());
+        }
+        snapped
     }
 
     /// The room the keyframes' strip takes above the seek bar.

@@ -2143,9 +2143,18 @@ impl PlayerView {
                                 return;
                             }
                         }
-                        this.scrub_start(f, cx);
-                        let on_change: SliderFn = Rc::new(|this, f, _, cx| this.scrub_move(f, cx));
-                        let on_release: SliderFn = Rc::new(|this, f, _, cx| this.scrub_end(f, cx));
+                        // Alt: from keyframe to keyframe.
+                        let alt = window.modifiers().alt;
+                        let f = this.keyframe_snapped(f, alt).unwrap_or(f);
+                        this.scrub_start(f, alt, cx);
+                        let on_change: SliderFn = Rc::new(|this, f, w, cx| {
+                            let f = this.keyframe_snapped(f, w.modifiers().alt).unwrap_or(f);
+                            this.scrub_move(f, cx)
+                        });
+                        let on_release: SliderFn = Rc::new(|this, f, w, cx| {
+                            let f = this.keyframe_snapped(f, w.modifiers().alt).unwrap_or(f);
+                            this.scrub_end(f, cx)
+                        });
                         this.drag = Some(Drag {
                             shield: None,
                             bounds: b3.clone(),
