@@ -1863,6 +1863,12 @@ impl PlayerView {
             )
         });
         let filmstrip = seekable && mode != TimelineVisualization::None;
+        // Keyframes: on the filmstrip, or under the track without one.
+        let keyframes = |h: f32| self.keyframe_ticks(&at, h, gpui::rgba(0xffffffc8));
+        let filmstrip_keyframes = if filmstrip { keyframes(6.) } else { None };
+        if !filmstrip && let Some(ticks) = keyframes(4.) {
+            track = track.child(div().absolute().top(px(8.)).left_0().w_full().h(px(4.)).child(ticks));
+        }
         // The filmstrip's room stays while its pictures are still to come
         // (in a window, so the bar keeps its height and the window its
         // size; in full screen while they are being made), with a spinning
@@ -1946,7 +1952,8 @@ impl PlayerView {
                         .w_full()
                         .h(px(height))
                         .opacity(strip_opacity * self.thumbnails.finished_fade(window))
-                        .child(element),
+                        .child(element)
+                        .children(filmstrip_keyframes),
                 )
             })
             .when(waiting, |d| {

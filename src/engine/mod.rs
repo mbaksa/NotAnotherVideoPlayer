@@ -32,6 +32,7 @@ pub mod export;
 mod filters;
 pub mod gpu;
 pub(crate) mod key_path;
+pub mod lossless;
 pub mod media_settings;
 #[cfg(has_dvdnav)]
 mod nav;

@@ -506,6 +506,44 @@ pub struct ExportSpec {
     /// where opaque) beside the output ([`matte_path`]), with the same
     /// codec.
     pub matte: bool,
+    /// Not rendered: a stretch of a file copied as it is (see
+    /// [`ExportSpec::lossless`]); the fields above are then unused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<LosslessCopy>,
+}
+
+/// A stretch of `source` copied without recompression, `from` (a keyframe)
+/// to `to`, in player times.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct LosslessCopy {
+    pub source: PathBuf,
+    pub from: f64,
+    pub to: f64,
+}
+
+impl ExportSpec {
+    /// A copy of `source` from `from` to `to` into `out`, without
+    /// recompression ([`super::lossless::remux`]).
+    pub fn lossless(source: PathBuf, out: PathBuf, from: f64, to: f64) -> Self {
+        Self {
+            video: Vec::new(),
+            audio: Vec::new(),
+            out,
+            size: (0, 0),
+            fps: (25, 1),
+            duration: to - from,
+            codec: VideoCodec::ProRes,
+            encoder: "prores_ks",
+            container: Container::Mov,
+            ten_bit: false,
+            quality: Quality::VeryHigh,
+            audio_codec: AudioCodec::Pcm,
+            alpha: false,
+            backdrop: super::Backdrop::Black,
+            matte: false,
+            copy: Some(LosslessCopy { source, from, to }),
+        }
+    }
 }
 
 /// An encoder's FFmpeg name (an alias, so serde doesn't take the field
@@ -535,6 +573,9 @@ const RATE: i32 = 48_000;
 /// Renders `spec`; `progress` gets 0..1. Stopped by `stop` (the output is
 /// deleted then, as after a failure).
 pub fn run(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &dyn Fn(f64)) -> anyhow::Result<()> {
+    if let Some(copy) = &spec.copy {
+        return super::lossless::remux(&copy.source, &spec.out, copy.from, copy.to, stop, progress).map(|_| ());
+    }
     let result = render(spec, cfg, stop, progress);
     if result.is_err() {
         let _ = std::fs::remove_file(&spec.out);
@@ -1661,6 +1702,7 @@ mod tests {
             alpha: false,
             backdrop: crate::engine::Backdrop::White,
             matte: false,
+            copy: None,
         };
         let json = serde_json::to_string(&spec).unwrap();
         let back: ExportSpec = serde_json::from_str(&json).unwrap();
@@ -1736,6 +1778,7 @@ mod tests {
             quality: Quality::VeryHigh,
             alpha: std::env::var("NAVP_EXPORT_KEEP_ALPHA").is_ok(),
             matte: std::env::var("NAVP_EXPORT_MATTE").is_ok(),
+            copy: None,
             backdrop: match std::env::var("NAVP_EXPORT_BACKDROP").as_deref() {
                 Ok("white") => crate::engine::Backdrop::White,
                 Ok("checker") => crate::engine::Backdrop::Checkerboard,

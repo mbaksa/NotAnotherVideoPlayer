@@ -62,7 +62,10 @@ commands! {
         EditMarker, "Marker settings (name, color, note, range)", ["secondary-shift-m"];
         ShowMarkers, "Markers (a table: jump, In–Out)", [];
         MarkersFromSchedule, "Add markers from a schedule", [];
-        ExportVideo, "Export the sequence as a video file", [];
+        ExportVideo, "Export the sequence or file as a video file", [];
+        ExportWithoutRecompression, "Export In–Out of the file without recompression (from a keyframe)", [];
+        LimitInOutToKeyframes, "Limit In and Out to keyframes", [];
+        ShowKeyframes, "Show the file's keyframes on the filmstrip or seek bar", [];
         AddRangeMarker, "Add a marker over In–Out (Shift: the other way of naming it)", ["alt-m", "alt-shift-m"];
         MarkIn, "Set In", ["i"];
         MarkOut, "Set Out", ["o"];

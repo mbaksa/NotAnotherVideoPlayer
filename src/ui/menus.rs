@@ -77,6 +77,10 @@ impl PlayerView {
             act("Go to In", GoToIn).enabled(i.is_some()),
             act("Go to Out", GoToOut).enabled(o.is_some()),
             act("Clear In and Out", ClearInOut).enabled(i.is_some() || o.is_some()),
+            act("Limit In and Out to Keyframes", LimitInOutToKeyframes)
+                .checked(self.settings.limit_in_out_to_keyframes)
+                .enabled(!in_sequence),
+            act("Show Keyframes", ShowKeyframes).checked(self.settings.show_keyframes).enabled(!in_sequence),
             M::Separator,
             act("Add Marker", AddMarker).enabled(markable),
             act("Add Marker over In–Out", AddRangeMarker).enabled(markable && range),
@@ -120,7 +124,11 @@ impl PlayerView {
             ]);
         }
         // A sequence, a video file or an image sequence.
-        v.extend([M::Separator, act("Export Video…", ExportVideo).enabled(playing)]);
+        v.extend([
+            M::Separator,
+            act("Export Video…", ExportVideo).enabled(playing),
+            act("Export without Recompression…", ExportWithoutRecompression).enabled(playing && !in_sequence && range),
+        ]);
         v
     }
 

@@ -64,6 +64,8 @@ pub enum Dialog {
     ScheduleMarkers,
     /// Export Video: a sequence into a video file (`export_draft`).
     ExportVideo,
+    /// Edit › Export without Recompression….
+    LosslessCut,
     /// The title of the subclip just made (`subclipping.rs`).
     SubclipTitle,
     /// The name of a new sequence or multicam (`naming.rs`).
@@ -4118,6 +4120,7 @@ impl PlayerView {
             Dialog::Markers => self.marker_table_dialog(cx),
             Dialog::ScheduleMarkers => self.schedule_dialog(cx),
             Dialog::ExportVideo => self.export_video_dialog(cx),
+            Dialog::LosslessCut => self.lossless_cut_dialog(cx),
             Dialog::RenameFile(_) => {
                 let body = div()
                     .p_4()

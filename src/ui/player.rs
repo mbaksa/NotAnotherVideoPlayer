@@ -727,6 +727,7 @@ pub struct PlayerView {
     pub(super) schedule: Option<super::schedule::ScheduleDraft>,
     /// The Export Video dialog's choices.
     pub(super) export_draft: Option<super::export_video::ExportDraft>,
+    pub(super) keyframe_marks: super::lossless_cut::KeyframeMarks,
     /// Exports waiting and running, one at a time.
     pub(super) export_queue: super::export_video::ExportQueue,
     /// The marker table's "Delete all" was clicked once: the next deletes.
@@ -1448,6 +1449,7 @@ impl PlayerView {
             item_panel_body_h: Default::default(),
             schedule: None,
             export_draft: None,
+            keyframe_marks: Default::default(),
             export_queue: Default::default(),
             markers_delete_armed: false,
             playlist_back: Vec::new(),
@@ -2038,6 +2040,7 @@ impl PlayerView {
         self.level_meter_tick(cx);
         self.channel_waves_task();
         self.export_tick(cx);
+        self.keyframes_tick(cx);
         // The pointer left the window over the fullscreen controls (onto
         // another screen below): the hover-exit may never come, or come
         // while the window still counts as hovered at the last position.
@@ -11128,6 +11131,9 @@ impl PlayerView {
             ShowMarkers => |this, w, cx| this.show_dialog(Dialog::Markers, w, cx),
             MarkersFromSchedule => |this, w, cx| this.open_schedule_markers(w, cx),
             ExportVideo => |this, w, cx| this.open_export_video(w, cx),
+            ExportWithoutRecompression => |this, w, cx| this.open_lossless_cut(w, cx),
+            LimitInOutToKeyframes => |this, _w, cx| this.toggle_limit_in_out_to_keyframes(cx),
+            ShowKeyframes => |this, _w, cx| this.toggle_show_keyframes(cx),
             AddRangeMarker => |this, w, cx| this.add_range_marker(w, cx),
             MarkIn => |this, _w, cx| this.mark_in_out(true, cx),
             MarkOut => |this, _w, cx| this.mark_in_out(false, cx),

@@ -226,6 +226,7 @@ impl PlayerView {
     /// I / O at the playhead. Out before In (or In after Out) clears the other.
     pub(super) fn mark_in_out(&mut self, is_in: bool, cx: &mut Context<Self>) {
         let Some(at) = self.playhead() else { return };
+        let at = self.limit_to_keyframe(at);
         let (a, b) = &mut self.in_out;
         if is_in {
             *a = Some(at);

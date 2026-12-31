@@ -151,6 +151,22 @@ pub(crate) struct KeyframeReport {
     keyframe_index: keyframes::KeyframeIndex,
 }
 
+impl KeyframeReport {
+    /// The keyframes' times as the player counts them (seconds from the
+    /// container's start).
+    pub(crate) fn keyframe_times(&self) -> Vec<f64> {
+        let [num, den] = self.packets.time_base;
+        let start = self.packets.container_start_us.map_or(0.0, |us| us as f64 / 1e6);
+        self.keyframe_index
+            .key_packets
+            .iter()
+            .filter(|k| !k.corrupt)
+            .filter_map(|k| k.pts_ticks.or(k.dts_ticks))
+            .map(|t| t as f64 * f64::from(num) / f64::from(den) - start)
+            .collect()
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum BinOrigin {

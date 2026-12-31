@@ -93,7 +93,7 @@ pub(crate) struct CachedReport {
 pub(crate) struct CachedKeyframeReport {
     cache_status: CacheStatus,
     #[serde(flatten)]
-    pub(super) report: KeyframeReport,
+    pub(crate) report: KeyframeReport,
 }
 
 impl CachedReport {

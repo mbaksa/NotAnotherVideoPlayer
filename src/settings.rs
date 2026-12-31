@@ -1116,6 +1116,11 @@ pub struct Settings {
     pub export_alpha: bool,
     pub export_backdrop: crate::engine::Backdrop,
     pub export_matte: bool,
+    /// Edit › Show Keyframes: the playing file's keyframes marked on the
+    /// filmstrip (or the seek bar without one).
+    pub show_keyframes: bool,
+    /// Edit › Limit In and Out to Keyframes: I and O land on the nearest.
+    pub limit_in_out_to_keyframes: bool,
     pub export_ten_bit: bool,
     pub export_quality: crate::engine::export::Quality,
     pub export_height: u32,
@@ -1491,6 +1496,8 @@ impl Default for Settings {
             export_alpha: true,
             export_backdrop: crate::engine::Backdrop::Black,
             export_matte: false,
+            show_keyframes: false,
+            limit_in_out_to_keyframes: false,
             export_ten_bit: true,
             export_quality: Default::default(),
             export_height: 1080,

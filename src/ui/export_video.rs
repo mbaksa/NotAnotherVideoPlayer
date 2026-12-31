@@ -722,6 +722,7 @@ impl PlayerView {
             audio_codec: draft.audio,
             alpha: draft.alpha && source_alpha,
             matte: draft.matte && source_alpha,
+            copy: None,
             backdrop: if source_alpha { draft.backdrop } else { crate::engine::Backdrop::Black },
         };
         self.settings.export_codec = Some(draft.codec);
@@ -741,6 +742,12 @@ impl PlayerView {
         self.save_export_queue();
         self.osd(format!("Export queued: {file}"), cx);
         self.export_tick(cx);
+    }
+
+    /// Queues `spec` as it is (an export made elsewhere: a lossless cut).
+    pub(super) fn queue_export_spec(&mut self, spec: ExportSpec) {
+        self.enqueue_export(spec);
+        self.save_export_queue();
     }
 
     fn enqueue_export(&mut self, spec: ExportSpec) {
