@@ -290,6 +290,18 @@ pub enum MusicVisualizerStyle {
     Ribbon,
 }
 
+/// How a sound file's cover art is shown while it plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoverArtView {
+    /// Not shown: the title alone (and the visualizer).
+    Hide,
+    /// In the middle, on black.
+    Center,
+    /// In the middle, over itself blurred and darkened filling the area.
+    #[default]
+    Blurred,
+}
+
 /// Pictures in a sequence timeline's camera lanes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LaneThumbnails {
@@ -957,6 +969,8 @@ pub struct Settings {
     pub music_visualizer: bool,
     /// How the music visualizer draws the sound.
     pub music_visualizer_style: MusicVisualizerStyle,
+    /// How a sound file's cover art is shown while it plays.
+    pub cover_art_view: CoverArtView,
     pub scroll_action: ScrollAction,
     pub show_playlist: bool,
     /// The playlist (and the collection panel) in a window of its own.
@@ -1321,6 +1335,7 @@ impl Default for Settings {
             fullscreen_glass_darken: crate::ui::glass::DARKEN,
             music_visualizer: true,
             music_visualizer_style: MusicVisualizerStyle::Ring,
+            cover_art_view: CoverArtView::Blurred,
             scroll_action: ScrollAction::Volume,
             show_playlist: false,
             playlist_in_window: false,

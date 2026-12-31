@@ -163,12 +163,26 @@ impl PlayerView {
                 Some(choice) => on && style == choice,
             })
         };
+        use crate::settings::CoverArtView as C;
+        let shown = self.settings.cover_art_view;
+        let cover = |label: &str, view: C| {
+            M::action(label.to_string(), move |this, _, cx| {
+                this.settings.cover_art_view = view;
+                this.settings.save();
+                cx.notify();
+            })
+            .selected(shown == view)
+        };
         vec![
             pick("None", None),
             M::Separator,
             pick("Ribbon", Some(S::Ribbon)),
             pick("Ring", Some(S::Ring)),
             pick("Bars", Some(S::Bars)),
+            M::Separator,
+            cover("No cover art", C::Hide),
+            cover("Cover art in the middle", C::Center),
+            cover("Cover art over its blurred self", C::Blurred),
         ]
     }
 

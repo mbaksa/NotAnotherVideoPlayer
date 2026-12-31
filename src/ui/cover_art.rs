@@ -224,12 +224,55 @@ impl PlayerView {
     /// (over the file's own cover, or none), else the frame. With its size,
     /// shape and padding.
     pub(super) fn shown_picture(&self) -> (Option<Arc<RenderImage>>, (u32, u32), f64, u32) {
+        if self.cover_hidden() {
+            return (None, self.frame_size, self.frame_shape, self.frame_pad);
+        }
         if let Some(cover) = self.playing_cover_art() {
             let size = cover.size(0);
             let (w, h) = (size.width.0.max(1) as u32, size.height.0.max(1) as u32);
             return (Some(cover), (w, h), f64::from(w) / f64::from(h), 0);
         }
         (self.frame.clone(), self.frame_size, self.frame_shape, self.frame_pad)
+    }
+
+    /// Sound alone plays (no sequence): its picture is a cover.
+    fn sound_alone(&self) -> bool {
+        self.sequence.is_none()
+            && self.player.is_active()
+            && self.player.with_state(|s| s.media.as_ref().is_some_and(|m| !m.has_video()))
+    }
+
+    /// The cover art is not to be shown (`CoverArtView::Hide`).
+    pub(super) fn cover_hidden(&self) -> bool {
+        self.settings.cover_art_view == crate::settings::CoverArtView::Hide && self.sound_alone()
+    }
+
+    /// While sound alone plays with a cover shown over a blurred fill: the
+    /// cover blurred (made once per picture), else none.
+    pub(super) fn cover_backdrop(&mut self) -> Option<Arc<RenderImage>> {
+        let (frame, size, _, pad) = self.shown_picture();
+        let wanted = self.settings.cover_art_view == crate::settings::CoverArtView::Blurred && self.sound_alone();
+        let Some(cover) = frame.filter(|_| wanted) else {
+            if let Some((old, _)) = self.cover_blur.take() {
+                self.retired.push_back((old.id, super::player::RETIRE_AFTER));
+            }
+            return None;
+        };
+        if let Some((blurred, from)) = &self.cover_blur
+            && *from == cover.id
+        {
+            return Some(blurred.clone());
+        }
+        let made = cover
+            .as_bytes(0)
+            .and_then(|bytes| super::glass::blurred(bytes, size.0, size.1, pad, None))
+            .and_then(|(pixels, w, h)| image::RgbaImage::from_raw(w, h, pixels))
+            .map(|img| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)])));
+        if let Some((old, _)) = self.cover_blur.take() {
+            self.retired.push_back((old.id, super::player::RETIRE_AFTER));
+        }
+        self.cover_blur = made.clone().map(|b| (b, cover.id));
+        made
     }
 
     /// While a sound file with the user's cover art plays: that picture, to

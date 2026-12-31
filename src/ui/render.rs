@@ -1122,8 +1122,9 @@ impl PlayerView {
             );
         }
 
-        // Idle / audio-only / loading screens.
-        if self.frame.is_none() && grid_n == 0 {
+        // Idle / audio-only / loading screens (and a sound file's title over
+        // the user's cover art, which isn't a frame, or none when hidden).
+        if (self.frame.is_none() || self.cover_hidden()) && grid_n == 0 {
             let placeholder: AnyElement = if self.reading_disc {
                 self.status_screen(Icon::Disc, "Reading disc…", None)
             } else if let Some((title, detail)) = self.sequence_gap_message() {
@@ -1152,7 +1153,8 @@ impl PlayerView {
                                     .join(" - ")
                             })
                             .filter(|s| !s.is_empty());
-                        self.status_screen(Icon::Audio, &title.unwrap_or_default(), sub)
+                        let (title, cover) = (title.unwrap_or_default(), self.shown_picture().0.is_some());
+                        self.title_screen((!cover).then_some(Icon::Audio), &title, sub)
                     }
                     _ => div().into_any_element(),
                 }
@@ -1417,6 +1419,65 @@ impl PlayerView {
                     div().text_size(px(14.)).max_w(relative(0.8)).text_center().text_color(rgba(0xffffffaa)).child(s),
                 )
             })
+            .into_any_element()
+    }
+
+    /// A sound file's title (and artist, album) in the middle, shadowed so
+    /// it reads over any cover, white ones too. The icon only with no cover.
+    fn title_screen(&self, i: Option<Icon>, title: &str, sub: Option<String>) -> AnyElement {
+        // GPUI has no text shadow (nor blur for text): faint black copies
+        // beneath, spread round a point a little below the text, make a soft
+        // one; over a soft dark glow behind the lines.
+        let shadowed = |text: String, size: f32, color: Hsla| {
+            let copies = [(0.8, 8, 0.16), (1.8, 12, 0.07), (2.8, 16, 0.035)].into_iter().flat_map(|(r, n, a)| {
+                (0..n).map(move |k| {
+                    let angle = k as f32 / n as f32 * std::f32::consts::TAU;
+                    (r * angle.cos(), 1. + r * angle.sin(), a)
+                })
+            });
+            div().relative().text_size(px(size)).text_center().child(
+                div()
+                    .relative()
+                    .children(copies.map(|(x, y, a)| {
+                        div()
+                            .absolute()
+                            .top(px(y))
+                            .left(px(x))
+                            .size_full()
+                            .text_color(gpui::black().opacity(a))
+                            .child(text.clone())
+                    }))
+                    .child(div().relative().text_color(color).child(text)),
+            )
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .when_some(i, |d, i| d.child(icon(i, px(72.), rgba(0xffffff55).into())))
+            .child(
+                div()
+                    .max_w(relative(0.8))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2()
+                    .rounded(px(24.))
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::black().opacity(0.5),
+                        offset: gpui::point(px(0.), px(0.)),
+                        blur_radius: px(32.),
+                        spread_radius: px(-6.),
+                    }])
+                    .child(shadowed(title.to_string(), 20., gpui::white()))
+                    .when_some(sub, |d, s| d.child(shadowed(s, 14., rgba(0xffffffcc).into()))),
+            )
             .into_any_element()
     }
 
@@ -2264,10 +2325,20 @@ impl PlayerView {
                         // Room for the meter, which paints over the chrome.
                         let place = self.level_meter.read(cx).place.clone();
                         div()
+                            .id("level-meter")
                             .flex_none()
                             .w(px(super::vu_meter::WIDTH))
                             .h(px(super::vu_meter::HEIGHT))
                             .child(canvas(move |b, _, _| place.set(Some(b)), |_, _, _, _| {}).size_full())
+                            // The time's options, the meter's among them.
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                                    let time = this.time_bounds.get();
+                                    this.open_time_menu(time, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
                     })
                     .into_any_element(),
                 BarControl::Time => self.time_control(cx),
@@ -2399,11 +2470,21 @@ impl PlayerView {
                     )
                     .into_any_element(),
                 BarControl::Volume => div()
+                    .id("volume-control")
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap_1()
                     .pl(px(super::bar::VOLUME_LEAD))
+                    // The wheel over the volume always changes it (over the
+                    // picture it does what Preferences say).
+                    .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                        let steps = this.wheel.steps(ev) as f64;
+                        if steps != 0.0 {
+                            this.step_volume(steps, cx);
+                        }
+                        cx.stop_propagation();
+                    }))
                     .child(self.icon_button(
                         "btn-mute",
                         vol_icon,
@@ -5337,6 +5418,7 @@ impl Render for PlayerView {
         // Frosted glass while the fullscreen controls float over the picture.
         let glass = self.glass_now(window);
         let music = self.music_frame(window, cx);
+        let cover_backdrop = if music.is_none() { self.cover_backdrop() } else { None };
         let glass_streaks = self.glass_streaks(window);
         let glass_area = self.overlay_bounds.clone();
         let dimmed = self.sequence_picture_waiting();
@@ -5357,6 +5439,7 @@ impl Render for PlayerView {
             p.zoom = zoom;
             p.glass = glass;
             p.music = music;
+            p.cover_backdrop = cover_backdrop;
             p.glass_darken = self.settings.fullscreen_glass_darken;
             p.glass_streaks = glass_streaks;
             p.glass_area = glass_area;

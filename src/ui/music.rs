@@ -24,8 +24,6 @@ pub(super) struct Music {
     ring: RingWorker,
     last: Instant,
     bars: Option<Arc<RenderImage>>,
-    /// The cover art blurred, and the picture it was made from.
-    backdrop: Option<(Arc<RenderImage>, gpui::ImageId)>,
 }
 
 /// What `Picture` draws for it: the spectrum, and the cover blurred behind.
@@ -54,20 +52,18 @@ impl PlayerView {
             if let Some(music) = self.music.take() {
                 // The level meter may still be listening.
                 self.player.listen(self.level_meter.read(cx).active);
-                for image in music.bars.into_iter().chain(music.backdrop.map(|(b, _)| b)) {
+                if let Some(image) = music.bars {
                     self.retired.push_back((image.id, super::player::RETIRE_AFTER));
                 }
             }
             return None;
         }
         self.player.listen(true);
-        let (frame, frame_size, _, frame_pad) = self.shown_picture();
         let music = self.music.get_or_insert_with(|| Music {
             analyser: Analyser::new(BANDS),
             ring: RingWorker::start(),
             last: Instant::now(),
             bars: None,
-            backdrop: None,
         });
         let dt = music.last.elapsed().as_secs_f32().min(0.1);
         music.last = Instant::now();
@@ -96,11 +92,9 @@ impl PlayerView {
                     if moving {
                         window.request_animation_frame();
                     }
-                    return music.bars.clone().map(|bars| MusicPaint {
-                        bars,
-                        ring,
-                        backdrop: music.backdrop.as_ref().map(|(b, _)| b.clone()),
-                    });
+                    let bars = music.bars.clone();
+                    let backdrop = self.cover_backdrop();
+                    return bars.map(|bars| MusicPaint { bars, ring, backdrop });
                 }
             }
         } else {
@@ -119,24 +113,7 @@ impl PlayerView {
             self.retired.push_back((old.id, super::player::RETIRE_AFTER));
         }
         // The cover, blurred as the glass is, behind everything.
-        let backdrop = match frame {
-            Some(cover) if music.backdrop.as_ref().is_some_and(|(_, from)| *from == cover.id) => {
-                music.backdrop.as_ref().map(|(b, _)| b.clone())
-            }
-            Some(cover) => {
-                let made = cover
-                    .as_bytes(0)
-                    .and_then(|bytes| super::glass::blurred(bytes, frame_size.0, frame_size.1, frame_pad, None))
-                    .and_then(|(pixels, w, h)| image::RgbaImage::from_raw(w, h, pixels))
-                    .map(|img| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)])));
-                if let Some((old, _)) = music.backdrop.take() {
-                    self.retired.push_back((old.id, super::player::RETIRE_AFTER));
-                }
-                music.backdrop = made.clone().map(|b| (b, cover.id));
-                made
-            }
-            None => None,
-        };
+        let backdrop = self.cover_backdrop();
         if moving {
             window.request_animation_frame();
         }

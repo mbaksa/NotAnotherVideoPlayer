@@ -5321,6 +5321,24 @@ impl PlayerView {
                             cx,
                         ),
                     ))
+                    .child(self.row(
+                        "Cover art",
+                        Some("How a sound file's cover art shows while it plays: not at all, in the middle on black, or in the middle over itself blurred, filling the area"),
+                        self.choice(
+                            "cover-art-view",
+                            {
+                                use crate::settings::CoverArtView as C;
+                                vec![
+                                    ("None".into(), C::Hide),
+                                    ("In the middle".into(), C::Center),
+                                    ("Over a blurred fill".into(), C::Blurred),
+                                ]
+                            },
+                            s.cover_art_view,
+                            |t, v, _| t.settings.cover_art_view = v,
+                            cx,
+                        ),
+                    ))
                     .child(self.toggle_row(
                         "hideseek",
                         "Hide the seek bar while a timeline shows",

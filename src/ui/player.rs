@@ -783,6 +783,9 @@ pub struct PlayerView {
     pub glass: Option<super::glass::Made>,
     /// The music visualizer, while it shows (`music.rs`).
     pub(super) music: Option<super::music::Music>,
+    /// A sound file's cover blurred (`CoverArtView::Blurred`), and the
+    /// picture it was made from.
+    pub(super) cover_blur: Option<(Arc<gpui::RenderImage>, gpui::ImageId)>,
     /// The glass's streaks of light, and the size they were made at.
     pub glass_streaks: Option<(Arc<RenderImage>, (u32, u32))>,
     /// The same for each cell of a sequence's grid.
@@ -1438,6 +1441,7 @@ impl PlayerView {
             overlay_bounds: Rc::new(Cell::new(Bounds::default())),
             glass: None,
             music: None,
+            cover_blur: None,
             glass_streaks: None,
             grid_glass: HashMap::new(),
             pointer_over_controls: false,
@@ -4756,7 +4760,6 @@ impl PlayerView {
         self.fps_meter.sample(taken, presented + dropped, position);
     }
 
-    /// The time's options, on a right-click on it.
     /// The control bar's right-click menu: how the controls show.
     pub(super) fn open_controls_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         use super::actions::{ToggleControlsAutohide, ToggleControlsBeside};
@@ -4768,6 +4771,11 @@ impl PlayerView {
             M::action("Controls don't cover the picture", |this, _, cx| this.toggle_controls_beside(cx))
                 .checked(self.controls_beside())
                 .shortcut_of(&ToggleControlsBeside),
+            M::action("Frosted glass effect", |this, _, cx| {
+                this.settings.fullscreen_glass = !this.settings.fullscreen_glass;
+                this.apply_settings(cx);
+            })
+            .checked(self.settings.fullscreen_glass),
         ];
         // Above the press: menus from the control bar don't cover it.
         self.open_menu(items, at, None, cx);
@@ -4776,6 +4784,7 @@ impl PlayerView {
         }
     }
 
+    /// The time's options, on a right-click on it.
     pub(super) fn open_time_menu(&mut self, time: gpui::Bounds<Pixels>, cx: &mut Context<Self>) {
         let pos = gpui::point(time.left(), time.top() - px(4.));
         use super::menu::MenuItem as M;
@@ -4799,7 +4808,7 @@ impl PlayerView {
                 this.update_time_readout(None, cx);
             })
             .checked(self.settings.show_frame_rate),
-            M::action("Level meter", |this, _, cx| {
+            M::action("Audio level meter (VU)", |this, _, cx| {
                 this.settings.show_level_meter = !this.settings.show_level_meter;
                 this.apply_settings(cx);
             })

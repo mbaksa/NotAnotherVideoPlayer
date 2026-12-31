@@ -49,7 +49,15 @@ pub struct Colors {
 /// The bars' colors: the accent, then amber, then red near full scale, on
 /// a neutral track.
 pub fn meter_colors(t: &super::theme::Theme) -> Colors {
-    Colors { track: t.surface_alt, low: t.accent, high: gpui::hsla(40. / 360., 0.9, 0.55, 1.), over: t.danger }
+    // Quiet sound in a quieter blue, so the meter doesn't call for
+    // attention beside the picture. Dark theme: a darker accent.
+    // Light theme: the waveform's light blue (`waveform::rasterize_peaks`).
+    let low = if t.chrome.l < 0.5 {
+        gpui::hsla(t.accent.h, t.accent.s * 0.8, t.accent.l * 0.55, 1.)
+    } else {
+        gpui::rgb(0x88b8ce).into()
+    };
+    Colors { track: t.surface_alt, low, high: gpui::hsla(40. / 360., 0.9, 0.55, 1.), over: t.danger }
 }
 
 impl super::player::PlayerView {
