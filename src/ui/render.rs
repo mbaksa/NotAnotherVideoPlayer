@@ -3140,6 +3140,11 @@ impl PlayerView {
                         let (title, secondary_title) = it.labels(labels);
                         let place = places.locations.get(&it.persistent_id).map(|l| l.join(" + "));
                         let time_of_day = places.clock.contains(&it.persistent_id);
+                        // The real start time set for it (Its real start time…).
+                        let real_start = places
+                            .clock_start
+                            .filter(|(of, _)| *of == it.persistent_id)
+                            .map(|(_, at)| crate::sequence::format_wall_clock(at));
                         let mut dur = if mode == PlaylistThumbnails::Inline {
                             this.playlist_previews
                                 .hover
@@ -3653,16 +3658,20 @@ impl PlayerView {
                                     )
                                     // Where it was recorded (Recorded at), and
                                     // the time-of-day camera's mark.
-                                    .when(place.is_some() || time_of_day, |d| {
-                                        let label = match (&place, time_of_day) {
+                                    .when(place.is_some() || time_of_day || real_start.is_some(), |d| {
+                                        let mut label = match (&place, time_of_day) {
                                             (Some(place), true) => format!("{place} · time of day"),
                                             (Some(place), false) => place.clone(),
-                                            (None, _) => "Time of day".to_owned(),
+                                            (None, true) => "Time of day".to_owned(),
+                                            (None, false) => "Real start".to_owned(),
                                         };
+                                        if let Some(at) = &real_start {
+                                            label = format!("{label} {at}");
+                                        }
                                         d.child(
                                             div()
                                                 .flex_none()
-                                                .max_w(px(120.))
+                                                .max_w(px(if real_start.is_some() { 260. } else { 120. }))
                                                 .truncate()
                                                 .px_1()
                                                 .rounded(px(3.))

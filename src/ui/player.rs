@@ -846,6 +846,8 @@ pub struct PlayerView {
     pub(super) temporary_sync_groups: crate::playlist::collections::SyncGroups,
     /// What the sync group name dialog is for.
     pub(super) sync_group_edit: Option<super::playlist_groups::SyncGroupEdit>,
+    /// The real start time dialog's "Set time-of-day camera".
+    pub(super) clock_sets_camera: bool,
     /// The program is choosing the camera (no message, recording untouched).
     pub(super) program_switching: bool,
     /// The Resolve node setting last applied (`apply_settings`).
@@ -1485,6 +1487,7 @@ impl PlayerView {
             playlist_group_memo: Default::default(),
             temporary_sync_groups: Default::default(),
             sync_group_edit: None,
+            clock_sets_camera: true,
             program_switching: false,
             resolve_last_node_written: true,
             media_overrides: {

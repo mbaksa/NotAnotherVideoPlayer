@@ -270,11 +270,14 @@ impl PlayerView {
         if !self.settings.cover_art_title || self.shown_picture().0.is_none() {
             return 0.;
         }
-        match self.sound_title() {
+        let band = match self.sound_title() {
             Some((_, Some(_))) => TITLE_BAND_TWO_LINES,
             Some((_, None)) => TITLE_BAND,
-            None => 0.,
-        }
+            None => return 0.,
+        };
+        // In fullscreen the controls float over the picture's bottom: the
+        // title stays above them, shown or not (so it never moves).
+        if self.in_fullscreen && !self.controls_beside() { band + self.fullscreen_overlay_h() } else { band }
     }
 
     /// The cover art is not to be shown (`CoverArtView::Hide`).

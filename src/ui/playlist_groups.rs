@@ -470,21 +470,41 @@ impl PlayerView {
     }
 
     pub(super) fn ask_sync_group_name(&mut self, edit: SyncGroupEdit, window: &mut Window, cx: &mut Context<Self>) {
+        // Its camera becomes the time-of-day camera unless another one is.
+        if let SyncGroupEdit::ClockStart(id) = &edit {
+            let pid = self.playlist.items.iter().find(|item| item.id == *id).map(|item| item.persistent_id);
+            let clock = self.sync_groups().clock;
+            self.clock_sets_camera = clock.is_empty() || pid.is_some_and(|pid| clock.contains(&pid));
+        }
         self.sync_group_edit = Some(edit);
         self.show_dialog(Dialog::SyncGroupName, window, cx);
+    }
+
+    /// When item `id` started by its camera's clock (wall-clock seconds), if
+    /// the probe cache knows.
+    pub(super) fn camera_clock_start(&self, id: u64) -> Option<i64> {
+        let item = self.playlist.items.iter().find(|item| item.id == id)?;
+        let MediaSource::File(path) = &item.source else { return None };
+        let info = crate::engine::probe::cached_info(path)?;
+        crate::engine::audio_alignment::clock_start(path, &info)
+    }
+
+    /// The real start time set for item `id`, if one is.
+    pub(super) fn real_start_of(&self, id: u64) -> Option<i64> {
+        let pid = self.playlist.items.iter().find(|item| item.id == id)?.persistent_id;
+        self.sync_groups().clock_start.filter(|(at, _)| *at == pid).map(|(_, at)| at)
     }
 
     /// The name the dialog starts with.
     pub(super) fn sync_group_edit_name(&self, cx: &gpui::App) -> String {
         match &self.sync_group_edit {
-            Some(SyncGroupEdit::ClockStart(id)) => {
-                let pid = self.playlist.items.iter().find(|item| item.id == *id).map(|item| item.persistent_id);
-                self.sync_groups()
-                    .clock_start
-                    .filter(|(at, _)| Some(*at) == pid)
-                    .map(|(_, at)| crate::sequence::format_wall_clock(at))
-                    .unwrap_or_default()
-            }
+            // The real start set, else what the camera's clock says: a wrong
+            // clock shows at once, and a time is changed rather than typed.
+            Some(SyncGroupEdit::ClockStart(id)) => self
+                .real_start_of(*id)
+                .or_else(|| self.camera_clock_start(*id))
+                .map(crate::sequence::format_wall_clock)
+                .unwrap_or_default(),
             Some(SyncGroupEdit::Rename(key)) => self
                 .sync_group_choices(cx)
                 .into_iter()
@@ -525,10 +545,13 @@ impl PlayerView {
             Some(SyncGroupEdit::ClockStart(id)) => {
                 let Some(item) = self.playlist.items.iter().find(|item| item.id == id) else { return };
                 let pid = item.persistent_id;
+                // The camera's own time left as it was: no correction.
+                let own = self.camera_clock_start(id);
                 let at = if name.is_empty() {
                     None
                 } else {
-                    match crate::sequence::parse_wall_clock(&name) {
+                    match crate::sequence::parse_wall_clock(&name).filter(|at| Some(*at) != own) {
+                        None if crate::sequence::parse_wall_clock(&name).is_some() => None,
                         Some(at) => Some(at),
                         None => {
                             self.sync_group_edit = Some(SyncGroupEdit::ClockStart(id));
@@ -536,11 +559,16 @@ impl PlayerView {
                         }
                     }
                 };
+                let camera = self.clock_sets_camera;
                 self.change_sync_groups(
                     move |groups| {
-                        groups.clock_start = at.map(|at| (pid, at));
-                        if at.is_some() {
+                        if at.is_some() || groups.clock_start.is_some_and(|(of, _)| of == pid) {
+                            groups.clock_start = at.map(|at| (pid, at));
+                        }
+                        if camera {
                             groups.clock.insert(pid);
+                        } else {
+                            groups.clock.remove(&pid);
                         }
                     },
                     cx,

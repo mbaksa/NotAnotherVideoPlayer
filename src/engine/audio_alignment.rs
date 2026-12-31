@@ -1861,6 +1861,23 @@ fn camera_group(path: &Path, media: &MediaInfo, has_video: bool) -> (String, Str
     }
 }
 
+/// When a recording started by its own device's clock, as the clock showed
+/// it (wall-clock seconds, local time, as `names`): what synchronizing by
+/// a time-of-day camera goes by.
+pub(crate) fn clock_start(path: &Path, media: &MediaInfo) -> Option<i64> {
+    let video = media.tracks_of(TrackKind::Video).any(|track| !track.is_cover_art);
+    let rate = waveform::SYNC_RATE as i64;
+    video
+        .then(|| recording_time(media))
+        .flatten()
+        .map(|samples| {
+            let utc = samples.div_euclid(rate);
+            utc + local_offset(utc)
+        })
+        .or_else(|| names::parse(path).map(|time| time.start))
+        .or_else(|| (!video).then(|| bwf_start(media)).flatten().map(|samples| samples.div_euclid(rate)))
+}
+
 /// The recorder a WAV file's BWF header names (`ZOOM Handy Recorder H6`):
 /// only with the header's time reference, which music files don't have.
 fn recorder_model(media: &MediaInfo) -> Option<&str> {

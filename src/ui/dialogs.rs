@@ -250,7 +250,9 @@ impl PlayerView {
                 window.focus(&input.focus_handle(cx));
             }
             Dialog::SyncGroupName => {
-                let input = self.input("sync_group_name", "Group name", window, cx);
+                let clock = matches!(self.sync_group_edit, Some(super::playlist_groups::SyncGroupEdit::ClockStart(_)));
+                let input = self.input("sync_group_name", "Name", window, cx);
+                input.update(cx, |i, cx| i.set_placeholder(if clock { "YYYY-MM-DD hh:mm:ss" } else { "Name" }, cx));
                 let name = self.sync_group_edit_name(cx);
                 input.update(cx, |i, cx| i.set_text(name, cx));
                 window.focus(&input.focus_handle(cx));
@@ -4082,7 +4084,7 @@ impl PlayerView {
                 let clock = matches!(self.sync_group_edit, Some(SyncGroupEdit::ClockStart(_)));
                 let new = location || clock || matches!(self.sync_group_edit, Some(SyncGroupEdit::New(_)));
                 let note = if clock {
-                    "When this recording really started (date and time, like 2026-02-05 11:06:59), if its camera's clock was wrong. Its camera becomes the time-of-day camera, and the timeline shows the real time of day. Leave it empty to go by the camera's clock."
+                    "As its camera's clock says. If the clock was wrong, change it to when the recording really started."
                 } else if location {
                     "Where the selected recordings were made. Each location is synchronized by its own sound, and the time-of-day camera's clock places them in the day."
                 } else if new {
@@ -4098,11 +4100,11 @@ impl PlayerView {
                     .child(div().text_size(px(13.)).text_color(t.text_dim).child(note))
                     .child(self.input_box_width("sync_group_name", 380.))
                     .into_any_element();
-                let footer = self
+                let button = self
                     .text_button(
                         "sync-group-ok",
                         if clock {
-                            "Set"
+                            "Set real time"
                         } else if new {
                             "Make"
                         } else {
@@ -4113,6 +4115,26 @@ impl PlayerView {
                         cx,
                     )
                     .into_any_element();
+                let footer = if clock {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.toggle(
+                            "tg-clock-sets-camera",
+                            self.clock_sets_camera,
+                            |this, cx| {
+                                this.clock_sets_camera = !this.clock_sets_camera;
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .child(div().text_size(px(13.)).mr_2().child("Set time-of-day camera"))
+                        .child(button)
+                        .into_any_element()
+                } else {
+                    button
+                };
                 let title = if clock {
                     "Real start time"
                 } else if location {
