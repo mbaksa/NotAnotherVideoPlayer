@@ -744,10 +744,9 @@ impl SequencePlayback {
     fn set_quality(&mut self, quality: StreamQuality, low_cells: u32) {
         self.quality = quality;
         self.low_cells = low_cells;
-        self.video.low = self.low_for(true);
-        let tiles = self.low_for(false);
-        for tile in &mut self.tiles {
-            tile.lane.low = tiles;
+        self.video.low = self.low_for(self.shown);
+        for i in 0..self.tiles.len() {
+            self.tiles[i].lane.low = self.low_for(Some(self.tiles[i].camera));
         }
     }
 
@@ -755,14 +754,22 @@ impl SequencePlayback {
     /// stream. Adaptive (AQ): cameras of equal cells alike, the smaller
     /// stream from `low_cells` cells on; with one camera large, it the main
     /// stream and the small ones the smaller; one camera alone the main.
-    fn low_for(&self, main: bool) -> bool {
+    fn low_for(&self, camera: Option<usize>) -> bool {
         match self.quality {
             StreamQuality::High => false,
             StreamQuality::Low => true,
             StreamQuality::Grid if !self.grid => false,
-            StreamQuality::Grid if self.focus => !main,
             StreamQuality::Grid => {
                 let (cameras, arranged) = self.grid_layout();
+                // The chosen camera large: it the main stream, the small
+                // ones the smaller, whichever player has each (the chosen
+                // one is often a grid tile's: the focus key over another
+                // camera chooses it; deciding by player gave the large one
+                // the smaller stream). Only while it is on screen with
+                // others: a camera alone fills the screen.
+                if self.focus && cameras.len() > 1 && cameras.contains(&self.active) {
+                    return camera != Some(self.active);
+                }
                 let cells = arranged.map_or(cameras.len(), |a| a.cols as usize * a.rows as usize);
                 cells >= self.low_cells.max(1) as usize
             }
@@ -777,8 +784,8 @@ impl SequencePlayback {
         if self.quality != quality || self.low_cells != low_cells {
             return true;
         }
-        let tiles = self.low_for(false);
-        self.video.low != self.low_for(true) || self.tiles.iter().any(|t| t.lane.low != tiles)
+        self.video.low != self.low_for(self.shown)
+            || self.tiles.iter().any(|t| t.lane.low != self.low_for(Some(t.camera)))
     }
 
     fn video_track_of(&self, camera: usize) -> Option<usize> {
@@ -2042,7 +2049,7 @@ impl PlayerView {
                         self.retired.push_back((old.id, super::player::RETIRE_AFTER));
                     }
                     tile.camera = camera;
-                    tile.lane = Lane { low: seq.low_for(false), ..Lane::silent() };
+                    tile.lane = Lane { low: seq.low_for(Some(camera)), ..Lane::silent() };
                     tile
                 }
                 None => {
@@ -2051,7 +2058,7 @@ impl PlayerView {
                     Tile {
                         camera,
                         player,
-                        lane: Lane { low: seq.low_for(false), ..Lane::silent() },
+                        lane: Lane { low: seq.low_for(Some(camera)), ..Lane::silent() },
                         frame: None,
                         size: (0, 0),
                         shape: 0.0,
@@ -2254,7 +2261,7 @@ impl PlayerView {
             }
         };
         tile.camera = camera;
-        tile.lane = Lane { low: seq.low_for(true), ..Lane::silent() };
+        tile.lane = Lane { low: seq.low_for(Some(camera)), ..Lane::silent() };
         tile.player.set_hushed(true);
         tile.player.set_speed(base);
         (tile.player.sizes_setter())(target, room);
