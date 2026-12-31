@@ -971,6 +971,9 @@ pub struct Settings {
     pub music_visualizer_style: MusicVisualizerStyle,
     /// How a sound file's cover art is shown while it plays.
     pub cover_art_view: CoverArtView,
+    /// A sound file's title under its cover art (both the file's own and
+    /// the user's); without a cover the title is always in the middle.
+    pub cover_art_title: bool,
     pub scroll_action: ScrollAction,
     pub show_playlist: bool,
     /// The playlist (and the collection panel) in a window of its own.
@@ -1336,6 +1339,7 @@ impl Default for Settings {
             music_visualizer: true,
             music_visualizer_style: MusicVisualizerStyle::Ring,
             cover_art_view: CoverArtView::Blurred,
+            cover_art_title: true,
             scroll_action: ScrollAction::Volume,
             show_playlist: false,
             playlist_in_window: false,

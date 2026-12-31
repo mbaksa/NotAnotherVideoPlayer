@@ -125,6 +125,10 @@ pub(super) struct CoverArts {
     reading: std::cell::RefCell<HashSet<PathBuf>>,
 }
 
+/// The band under a cover for its title, one line or two.
+pub(super) const TITLE_BAND: f32 = 52.;
+pub(super) const TITLE_BAND_TWO_LINES: f32 = 76.;
+
 impl CoverArts {
     /// Its picture as shown, if known.
     pub(super) fn get(&self, path: &Path) -> Option<&Preview> {
@@ -240,6 +244,37 @@ impl PlayerView {
         self.sequence.is_none()
             && self.player.is_active()
             && self.player.with_state(|s| s.media.as_ref().is_some_and(|m| !m.has_video()))
+    }
+
+    /// Sound alone plays: its title and the line under it (artist - album).
+    pub(super) fn sound_title(&self) -> Option<(String, Option<String>)> {
+        if !self.sound_alone() {
+            return None;
+        }
+        self.player.with_state(|st| {
+            let m = st.media.as_ref();
+            let title = m
+                .and_then(|m| m.title.clone())
+                .or_else(|| st.source.as_ref().map(|s| s.display_name()))
+                .unwrap_or_default();
+            let sub = m
+                .map(|m| [m.artist.clone(), m.album.clone()].into_iter().flatten().collect::<Vec<_>>().join(" - "))
+                .filter(|s| !s.is_empty());
+            Some((title, sub))
+        })
+    }
+
+    /// The band under a sound file's cover kept for its title (logical
+    /// pixels, 0: none): a cover shows and its title goes under it.
+    pub(super) fn cover_title_band(&self) -> f32 {
+        if !self.settings.cover_art_title || self.shown_picture().0.is_none() {
+            return 0.;
+        }
+        match self.sound_title() {
+            Some((_, Some(_))) => TITLE_BAND_TWO_LINES,
+            Some((_, None)) => TITLE_BAND,
+            None => 0.,
+        }
     }
 
     /// The cover art is not to be shown (`CoverArtView::Hide`).

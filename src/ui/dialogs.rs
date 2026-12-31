@@ -5340,6 +5340,14 @@ impl PlayerView {
                         ),
                     ))
                     .child(self.toggle_row(
+                        "cover-title",
+                        "Title under the cover art",
+                        Some("A sound file's title, artist and album under its cover art; without a cover they are always in the middle"),
+                        s.cover_art_title,
+                        |t, _| t.settings.cover_art_title = !t.settings.cover_art_title,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
                         "hideseek",
                         "Hide the seek bar while a timeline shows",
                         Some("A sequence's timeline has a playhead of its own: without the seek bar the picture gets more room"),

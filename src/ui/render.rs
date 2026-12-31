@@ -1137,29 +1137,37 @@ impl PlayerView {
                         self.status_screen(Icon::Video, "Opening…", st.source.as_ref().map(|s| s.display_name()))
                     }
                     Status::Error(e) => self.status_screen(Icon::Info, "Could not play this file", Some(e.clone())),
-                    _ if !has_video => {
-                        let m = st.media.clone();
-                        let title = m
-                            .as_ref()
-                            .and_then(|m| m.title.clone())
-                            .or_else(|| st.source.as_ref().map(|s| s.display_name()));
-                        let sub = m
-                            .as_ref()
-                            .map(|m| {
-                                [m.artist.clone(), m.album.clone()]
-                                    .into_iter()
-                                    .flatten()
-                                    .collect::<Vec<_>>()
-                                    .join(" - ")
-                            })
-                            .filter(|s| !s.is_empty());
-                        let (title, cover) = (title.unwrap_or_default(), self.shown_picture().0.is_some());
-                        self.title_screen((!cover).then_some(Icon::Audio), &title, sub)
+                    // With a cover the title goes under it (below), or not at all.
+                    _ if !has_video && self.shown_picture().0.is_none() => {
+                        let (title, sub) = self.sound_title().unwrap_or_default();
+                        self.title_screen(Some(Icon::Audio), &title, sub, false)
                     }
                     _ => div().into_any_element(),
                 }
             };
             root = root.child(placeholder);
+        }
+
+        // A sound file's title under its cover (the picture keeps the band).
+        let band = self.cover_title_band();
+        if band > 0.
+            && grid_n == 0
+            && let Some((title, sub)) = self.sound_title()
+        {
+            let soft = self.settings.cover_art_view == crate::settings::CoverArtView::Blurred;
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(band))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_start()
+                    .child(self.title_lines(&title, sub, soft)),
+            );
         }
 
         // OSD message (below a camera grid's top labels).
@@ -1422,19 +1430,38 @@ impl PlayerView {
             .into_any_element()
     }
 
-    /// A sound file's title (and artist, album) in the middle, shadowed so
-    /// it reads over any cover, white ones too. The icon only with no cover.
-    fn title_screen(&self, i: Option<Icon>, title: &str, sub: Option<String>) -> AnyElement {
+    /// A sound file's title (and artist, album) in the middle, with the
+    /// icon (no cover shows).
+    fn title_screen(&self, i: Option<Icon>, title: &str, sub: Option<String>, soft: bool) -> AnyElement {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .when_some(i, |d, i| d.child(icon(i, px(72.), rgba(0xffffff55).into())))
+            .child(self.title_lines(title, sub, soft))
+            .into_any_element()
+    }
+
+    /// A sound file's title and the line under it. `soft`: over a busy
+    /// picture (the cover blurred), with a soft shadow so it reads over
+    /// white too.
+    fn title_lines(&self, title: &str, sub: Option<String>, soft: bool) -> AnyElement {
         // GPUI has no text shadow (nor blur for text): faint black copies
         // beneath, spread round a point a little below the text, make a soft
         // one; over a soft dark glow behind the lines.
         let shadowed = |text: String, size: f32, color: Hsla| {
-            let copies = [(0.8, 8, 0.16), (1.8, 12, 0.07), (2.8, 16, 0.035)].into_iter().flat_map(|(r, n, a)| {
-                (0..n).map(move |k| {
-                    let angle = k as f32 / n as f32 * std::f32::consts::TAU;
-                    (r * angle.cos(), 1. + r * angle.sin(), a)
-                })
-            });
+            let copies = [(0.8, 8, 0.16), (1.8, 12, 0.07), (2.8, 16, 0.035)].into_iter().filter(|_| soft).flat_map(
+                |(r, n, a)| {
+                    (0..n).map(move |k| {
+                        let angle = k as f32 / n as f32 * std::f32::consts::TAU;
+                        (r * angle.cos(), 1. + r * angle.sin(), a)
+                    })
+                },
+            );
             div().relative().text_size(px(size)).text_center().child(
                 div()
                     .relative()
@@ -1451,33 +1478,24 @@ impl PlayerView {
             )
         };
         div()
-            .absolute()
-            .inset_0()
+            .max_w(relative(0.8))
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
-            .gap_3()
-            .when_some(i, |d, i| d.child(icon(i, px(72.), rgba(0xffffff55).into())))
-            .child(
-                div()
-                    .max_w(relative(0.8))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py_2()
-                    .rounded(px(24.))
-                    .shadow(vec![gpui::BoxShadow {
-                        color: gpui::black().opacity(0.5),
-                        offset: gpui::point(px(0.), px(0.)),
-                        blur_radius: px(32.),
-                        spread_radius: px(-6.),
-                    }])
-                    .child(shadowed(title.to_string(), 20., gpui::white()))
-                    .when_some(sub, |d, s| d.child(shadowed(s, 14., rgba(0xffffffcc).into()))),
-            )
+            .gap_2()
+            .px_4()
+            .py_1()
+            .rounded(px(24.))
+            .when(soft, |d| {
+                d.shadow(vec![gpui::BoxShadow {
+                    color: gpui::black().opacity(0.5),
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(32.),
+                    spread_radius: px(-6.),
+                }])
+            })
+            .child(shadowed(title.to_string(), 20., gpui::white()))
+            .when_some(sub, |d, s| d.child(shadowed(s, 14., rgba(0xffffffcc).into())))
             .into_any_element()
     }
 
@@ -5419,6 +5437,7 @@ impl Render for PlayerView {
         let glass = self.glass_now(window);
         let music = self.music_frame(window, cx);
         let cover_backdrop = if music.is_none() { self.cover_backdrop() } else { None };
+        let title_band = self.cover_title_band();
         let glass_streaks = self.glass_streaks(window);
         let glass_area = self.overlay_bounds.clone();
         let dimmed = self.sequence_picture_waiting();
@@ -5440,6 +5459,7 @@ impl Render for PlayerView {
             p.glass = glass;
             p.music = music;
             p.cover_backdrop = cover_backdrop;
+            p.title_band = title_band;
             p.glass_darken = self.settings.fullscreen_glass_darken;
             p.glass_streaks = glass_streaks;
             p.glass_area = glass_area;

@@ -183,6 +183,13 @@ impl PlayerView {
             cover("No cover art", C::Hide),
             cover("Cover art in the middle", C::Center),
             cover("Cover art over its blurred self", C::Blurred),
+            M::Separator,
+            M::action("Title under the cover art", |this, _, cx| {
+                this.settings.cover_art_title = !this.settings.cover_art_title;
+                this.settings.save();
+                cx.notify();
+            })
+            .checked(self.settings.cover_art_title),
         ]
     }
 

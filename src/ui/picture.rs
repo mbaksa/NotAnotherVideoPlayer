@@ -48,6 +48,9 @@ pub struct Picture {
     /// Without the visualizer: a sound file's cover blurred, filling the
     /// area beneath the cover (`CoverArtView::Blurred`).
     pub cover_backdrop: Option<Arc<RenderImage>>,
+    /// Room kept at the bottom for a sound file's title under its cover
+    /// (logical pixels): the cover and visualizer are drawn above it.
+    pub title_band: f32,
     /// How much the glass is darkened (`Settings::fullscreen_glass_darken`).
     pub glass_darken: f32,
     /// Its streaks of light (`glass::streaks`), over the controls' area.
@@ -110,6 +113,7 @@ impl Picture {
             glass: None,
             music: None,
             cover_backdrop: None,
+            title_band: 0.,
             glass_darken: super::glass::DARKEN,
             glass_streaks: None,
             glass_area: Rc::new(Cell::new(Bounds::default())),
@@ -354,14 +358,11 @@ fn paint_blurred_fill(window: &mut Window, b: Bounds<Pixels>, blurred: &Arc<Rend
     window.paint_quad(gpui::fill(b, gpui::black().opacity(0.55)));
 }
 
-/// While only sound plays: the cover blurred and darkened over the whole
+/// While only sound plays (the cover blurred is drawn first, by the caller):
 /// area, the cover itself in the upper half, the spectrum under it (or,
 /// without a cover, in the lower part, under the title the chrome shows).
 fn paint_music(window: &mut Window, b: Bounds<Pixels>, music: &super::music::MusicPaint, cover: Option<Cover>) {
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-    if let Some(backdrop) = &music.backdrop {
-        paint_blurred_fill(window, b, backdrop);
-    }
     if music.ring {
         // The ring in the middle, as large as fits; the cover, round, in its hole.
         let side = w.min(h) * 0.9;
@@ -493,6 +494,7 @@ impl Render for Picture {
         let (glass, glass_area) = (self.glass.clone(), self.glass_area.clone());
         let music = self.music.clone();
         let cover_backdrop = self.cover_backdrop.clone();
+        let band = self.title_band;
         let darken = self.glass_darken;
         let streaks = self.glass_streaks.clone();
         let (backdrop, checker) = (self.backdrop, self.checker.clone());
@@ -542,13 +544,19 @@ impl Render for Picture {
                     }
                     return;
                 }
+                // Above the title's band (the blurred fill goes under it too).
+                let above = Bounds::new(b.origin, size(b.size.width, (b.size.height - px(band)).max(px(1.))));
                 if let Some(music) = &music {
-                    paint_music(window, b, music, frame.map(|img| (img, (fsize, shape), pad)));
+                    if let Some(backdrop) = &music.backdrop {
+                        paint_blurred_fill(window, b, backdrop);
+                    }
+                    paint_music(window, above, music, frame.map(|img| (img, (fsize, shape), pad)));
                     return;
                 }
                 if let Some(blurred) = &cover_backdrop {
                     paint_blurred_fill(window, b, blurred);
                 }
+                let b = above;
                 let Some(img) = frame else { return };
                 let under = backdrop.map(|b| (b, checker.as_ref()));
                 paint_frame(window, b, img, (fsize, shape), pad, aspect, zoom, under);
