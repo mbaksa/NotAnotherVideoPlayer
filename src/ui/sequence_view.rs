@@ -3096,6 +3096,37 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// A file playing (no sequence) with Video › Extended Info on: what it
+    /// is and how it plays, over its picture.
+    pub(super) fn file_info_label(&self) -> Option<(usize, String, CellBadges)> {
+        if self.sequence.is_some() || !self.settings.video_track_info {
+            return None;
+        }
+        let (path, video) = self.player.with_state(|s| {
+            let path = match &s.source {
+                Some(crate::engine::MediaSource::File(path)) => Some(path.clone()),
+                _ => None,
+            };
+            (path, s.video.is_some())
+        });
+        if !video {
+            return None;
+        }
+        let (details_video, details_audio) =
+            path.as_deref().and_then(crate::engine::probe::cached_details).unwrap_or((None, None));
+        let live = super::live_info::live(&self.player, Some(&self.file_live));
+        Some((0, String::new(), (None, None, Some((details_video, details_audio, live)))))
+    }
+
+    /// Samples the file playing for its extended info.
+    pub(super) fn file_measure_live(&mut self) {
+        if self.sequence.is_some() || !self.settings.video_track_info {
+            return;
+        }
+        let paused = self.player.with_state(|s| s.status != crate::engine::Status::Playing);
+        self.file_live.sample(&self.player, paused);
+    }
+
     /// With one camera shown (no grid) and "Show extended info" on: its
     /// label, over the whole picture.
     pub(super) fn sequence_single_label(&self) -> Option<(usize, String, CellBadges)> {

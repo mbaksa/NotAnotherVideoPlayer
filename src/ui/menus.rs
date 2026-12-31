@@ -784,6 +784,12 @@ impl PlayerView {
             M::submenu("Deinterlacing", self.deinterlace_items()),
             M::submenu("Color Transform", self.color_transform_items()),
             M::submenu("Upscaling", self.upscaling_items()),
+            M::action("Extended Info", |this, _, cx| {
+                this.settings.video_track_info = !this.settings.video_track_info;
+                this.settings.save();
+                cx.notify();
+            })
+            .checked(self.settings.video_track_info),
             M::Separator,
             act("Take Screenshot", Screenshot).icon(Icon::Screenshot).enabled(self.player.has_frame()),
             M::action("Picture Adjustments…", |this, w, cx| this.show_dialog(Dialog::Effects(2), w, cx)),

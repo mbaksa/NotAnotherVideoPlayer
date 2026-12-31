@@ -988,6 +988,8 @@ pub struct PlayerView {
     /// Pictures taken for the screen, and the frame rate meter on them.
     pub frames_taken: u64,
     pub fps_meter: super::time_readout::FpsMeter,
+    /// The file playing's playback measured, for Video › Extended Info.
+    pub(super) file_live: super::live_info::LiveMeter,
     /// The meter measured backward play last.
     fps_backward: (bool, usize),
     /// The window has been rendered once (for the startup timings).
@@ -1585,6 +1587,7 @@ impl PlayerView {
             ui_stats: (0, 0, Instant::now()),
             frames_taken: 0,
             fps_meter: Default::default(),
+            file_live: Default::default(),
             fps_backward: (false, usize::MAX),
             rendered: false,
             surface_translucent: false,
@@ -2006,6 +2009,7 @@ impl PlayerView {
 
     pub fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sample_frame_rate();
+        self.file_measure_live();
         self.level_meter_tick(cx);
         self.channel_waves_task();
         // The pointer left the window over the fullscreen controls (onto

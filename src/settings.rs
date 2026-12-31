@@ -1158,6 +1158,8 @@ pub struct Settings {
     /// sequences synchronized by sound, and surveillance cameras' sequences.
     pub sequence_track_info: bool,
     pub surveillance_track_info: bool,
+    /// Video › Extended Info: the same over a file playing.
+    pub video_track_info: bool,
     /// Pictures of a video played alone wait in the queue prepared for the
     /// whole screen (or as decoded, if smaller), not for the window, and are
     /// fitted to it only as they are shown: sharp at once when the window is
@@ -1480,6 +1482,7 @@ impl Default for Settings {
             surveillance_content_only: false,
             sequence_track_info: false,
             surveillance_track_info: false,
+            video_track_info: false,
             full_resolution_single: true,
             full_resolution_multicam: MulticamFullResolution::Adaptive,
             stream_quality: StreamQuality::High,

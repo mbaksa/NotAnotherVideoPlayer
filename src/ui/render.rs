@@ -1073,7 +1073,9 @@ impl PlayerView {
         // Laid out from the video area of this very layout, as the pictures
         // are (`Picture` reads it in prepaint): from the last one they lagged
         // a frame behind them entering and leaving fullscreen.
-        let single = if grid_n == 0 { self.sequence_single_label() } else { None };
+        let plain = self.sequence.is_none();
+        let single =
+            if grid_n == 0 { if plain { self.file_info_label() } else { self.sequence_single_label() } } else { None };
         if grid_n > 0 || single.is_some() {
             let player = cx.entity().downgrade();
             let labels = match single {
@@ -1085,6 +1087,7 @@ impl PlayerView {
                     chosen,
                     heard,
                     single: true,
+                    plain,
                 },
                 None => GridLabels {
                     labels: grid_labels,
@@ -1094,6 +1097,7 @@ impl PlayerView {
                     chosen,
                     heard,
                     single: false,
+                    plain: false,
                 },
             };
             root = root.child(
@@ -1189,7 +1193,8 @@ impl PlayerView {
         // OSD message (below a camera grid's top labels, and below their
         // extended info when it shows).
         if let Some((msg, _)) = &self.osd {
-            let info = self.sequence_track_info() && (grid_n > 0 || self.sequence_single_label().is_some());
+            let info = (self.sequence_track_info() && (grid_n > 0 || self.sequence_single_label().is_some()))
+                || self.file_info_label().is_some();
             root = root.child(
                 div()
                     .absolute()
@@ -6106,6 +6111,8 @@ struct GridLabels {
     /// One camera shown alone, labelled for its extended info: the label
     /// only, no clicks (the picture's own go on).
     single: bool,
+    /// A file playing (no sequence): its extended info alone, no name.
+    plain: bool,
 }
 
 impl PlayerView {
@@ -6113,8 +6120,16 @@ impl PlayerView {
     /// `whole` (the video area, at the origin).
     fn grid_labels(&mut self, whole: Bounds<Pixels>, labels: GridLabels, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let GridLabels { labels: grid_labels, n: grid_n, focus: grid_focus, inset: grid_inset, chosen, heard, single } =
-            labels;
+        let GridLabels {
+            labels: grid_labels,
+            n: grid_n,
+            focus: grid_focus,
+            inset: grid_inset,
+            chosen,
+            heard,
+            single,
+            plain,
+        } = labels;
         let mut cells_root = div().relative().size_full();
         let mut cells: Vec<_> = grid_labels.into_iter().enumerate().collect();
         // The large cell beneath, so the small ones over it take their clicks.
@@ -6139,73 +6154,76 @@ impl PlayerView {
                             .flex()
                             .flex_col()
                             .items_start()
-                            .child(
-                                div()
-                                    .m_1()
-                                    .px(px(if small { 4. } else { 8. }))
-                                    .py(px(1.))
-                                    .rounded(px(3.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(if small { 3. } else { 5. }))
-                                    .min_w_0()
-                                    .bg(gpui::rgba(if picked { 0xe8803acc } else { 0x000000a0 }))
-                                    .text_size(px(if small { 10. } else { 12. }))
-                                    .text_color(gpui::white())
-                                    // The camera heard now.
-                                    .when(heard == Some(camera), |d| {
-                                        d.child(super::widgets::icon(
-                                            crate::icons::Icon::VolumeHigh,
-                                            px(if small { 10. } else { 12. }),
-                                            gpui::white(),
-                                        ))
-                                    })
-                                    .child(div().truncate().child(format!("{} · {name}", camera + 1)))
-                                    // A color transform (LUT) applied to its picture.
-                                    .when_some(lut, |d, label| {
-                                        d.child(
-                                            div()
-                                                .id(("grid-lut", i))
-                                                .flex_none()
-                                                .px(px(3.))
-                                                .rounded(px(2.))
-                                                .border_1()
-                                                .border_color(gpui::rgba(0xffffffb0))
-                                                .text_size(px(if small { 8. } else { 9. }))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .child("LUT")
-                                                .tooltip(tooltip(format!("Color transform: {label}"), t)),
-                                        )
-                                    })
-                                    // A surveillance camera's stream shown.
-                                    .when_some(stream, |d, label| {
-                                        d.child(
-                                            div()
-                                                .id(("grid-stream", i))
-                                                .flex_none()
-                                                .px(px(3.))
-                                                .rounded(px(2.))
-                                                .border_1()
-                                                .border_color(gpui::rgba(0xffffffb0))
-                                                .text_size(px(if small { 8. } else { 9. }))
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .child(label)
-                                                .tooltip(tooltip(
-                                                    if label == "LQ" {
-                                                        "Shown from the camera's smaller stream"
-                                                    } else {
-                                                        "Shown from the camera's main stream"
-                                                    },
-                                                    t,
-                                                )),
-                                        )
-                                    }),
-                            )
+                            .when(!plain, |d| {
+                                d.child(
+                                    div()
+                                        .m_1()
+                                        .px(px(if small { 4. } else { 8. }))
+                                        .py(px(1.))
+                                        .rounded(px(3.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(if small { 3. } else { 5. }))
+                                        .min_w_0()
+                                        .bg(gpui::rgba(if picked { 0xe8803acc } else { 0x000000a0 }))
+                                        .text_size(px(if small { 10. } else { 12. }))
+                                        .text_color(gpui::white())
+                                        // The camera heard now.
+                                        .when(heard == Some(camera), |d| {
+                                            d.child(super::widgets::icon(
+                                                crate::icons::Icon::VolumeHigh,
+                                                px(if small { 10. } else { 12. }),
+                                                gpui::white(),
+                                            ))
+                                        })
+                                        .child(div().truncate().child(format!("{} · {name}", camera + 1)))
+                                        // A color transform (LUT) applied to its picture.
+                                        .when_some(lut, |d, label| {
+                                            d.child(
+                                                div()
+                                                    .id(("grid-lut", i))
+                                                    .flex_none()
+                                                    .px(px(3.))
+                                                    .rounded(px(2.))
+                                                    .border_1()
+                                                    .border_color(gpui::rgba(0xffffffb0))
+                                                    .text_size(px(if small { 8. } else { 9. }))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .child("LUT")
+                                                    .tooltip(tooltip(format!("Color transform: {label}"), t)),
+                                            )
+                                        })
+                                        // A surveillance camera's stream shown.
+                                        .when_some(stream, |d, label| {
+                                            d.child(
+                                                div()
+                                                    .id(("grid-stream", i))
+                                                    .flex_none()
+                                                    .px(px(3.))
+                                                    .rounded(px(2.))
+                                                    .border_1()
+                                                    .border_color(gpui::rgba(0xffffffb0))
+                                                    .text_size(px(if small { 8. } else { 9. }))
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .child(label)
+                                                    .tooltip(tooltip(
+                                                        if label == "LQ" {
+                                                            "Shown from the camera's smaller stream"
+                                                        } else {
+                                                            "Shown from the camera's main stream"
+                                                        },
+                                                        t,
+                                                    )),
+                                            )
+                                        }),
+                                )
+                            })
                             // "Show extended info": what the file playing is.
                             .when_some(info, |d, (video, audio, live)| {
                                 d.child(
                                     div()
                                         .mx_1()
+                                        .when(plain, |d| d.mt_1())
                                         .px(px(if small { 4. } else { 8. }))
                                         .py(px(2.))
                                         .rounded(px(3.))
