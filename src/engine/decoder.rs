@@ -213,6 +213,12 @@ fn hw_slot(key: &SlotKey) -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, H
     guard
 }
 
+/// The shared CUDA device of GPU `choice` (the one its decoders use), for an
+/// export's encoder to take their pictures as they are.
+pub fn export_cuda_device(choice: &HwChoice) -> Option<*mut ff::AVBufferRef> {
+    hw_device(ff::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA, choice)
+}
+
 /// A new reference to a device of type `ty` (see [`HW_SLOTS`]), creating it
 /// on first use. Callers that arrive while it is being created wait for it.
 fn hw_device(ty: ff::AVHWDeviceType, choice: &HwChoice) -> Option<*mut ff::AVBufferRef> {

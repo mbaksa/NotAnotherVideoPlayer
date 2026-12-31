@@ -265,20 +265,31 @@ fn vaapi_gpu(name: &'static str) -> Option<&'static super::gpu::Gpu> {
     vaapi_gpu_probed(name, true).or_else(|| vaapi_gpu_probed(name, false))
 }
 
-/// Surfaces on a VAAPI device that pictures are uploaded into for its encoder.
+/// A device reference, let go when dropped.
+struct DeviceRef(*mut ff::AVBufferRef);
+
+impl Drop for DeviceRef {
+    fn drop(&mut self) {
+        unsafe { ff::av_buffer_unref(&mut self.0) };
+    }
+}
+
+/// Surfaces on a GPU (VAAPI, CUDA) that pictures in system memory are
+/// uploaded into for its encoder.
 struct HwUpload {
     device: *mut ff::AVBufferRef,
     frames: *mut ff::AVBufferRef,
 }
 
 impl HwUpload {
-    fn new(device: &str, (w, h): (u32, u32), sw: ff::AVPixelFormat) -> anyhow::Result<Self> {
+    /// On VAAPI device `device` (its render node), opened for this.
+    fn new(device: &str, size: (u32, u32), sw: ff::AVPixelFormat) -> anyhow::Result<Self> {
         unsafe {
-            let mut up = HwUpload { device: ptr::null_mut(), frames: ptr::null_mut() };
+            let mut dev = ptr::null_mut();
             let name = av::cstr(device);
             av::check(
                 ff::av_hwdevice_ctx_create(
-                    &mut up.device,
+                    &mut dev,
                     ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
                     name.as_ptr(),
                     ptr::null_mut(),
@@ -286,15 +297,28 @@ impl HwUpload {
                 ),
                 "VAAPI device",
             )?;
-            up.frames = ff::av_hwframe_ctx_alloc(up.device);
-            anyhow::ensure!(!up.frames.is_null(), "VAAPI frames");
+            Self::on(dev, ff::AVPixelFormat::AV_PIX_FMT_VAAPI, size, sw, 20)
+        }
+    }
+
+    /// On `device` (a reference this takes over), as `hw` frames.
+    fn on(
+        device: *mut ff::AVBufferRef,
+        hw: ff::AVPixelFormat,
+        (w, h): (u32, u32),
+        sw: ff::AVPixelFormat,
+        pool: c_int,
+    ) -> anyhow::Result<Self> {
+        unsafe {
+            let up = HwUpload { device, frames: ff::av_hwframe_ctx_alloc(device) };
+            anyhow::ensure!(!up.frames.is_null(), "GPU frames");
             let fc = &mut *((*up.frames).data as *mut ff::AVHWFramesContext);
-            fc.format = ff::AVPixelFormat::AV_PIX_FMT_VAAPI;
+            fc.format = hw;
             fc.sw_format = sw;
             fc.width = w as c_int;
             fc.height = h as c_int;
-            fc.initial_pool_size = 20;
-            av::check(ff::av_hwframe_ctx_init(up.frames), "VAAPI frames")?;
+            fc.initial_pool_size = pool;
+            av::check(ff::av_hwframe_ctx_init(up.frames), "GPU frames")?;
             Ok(up)
         }
     }
@@ -693,8 +717,17 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
     // converts them. Over black, the reader lays them over at once.
     let work_alpha = keep_alpha || spec.matte || spec.backdrop != super::Backdrop::Black;
     let pix_fmt = encoder_pix_fmt(spec, keep_alpha);
+    // NVENC: on the decoders' CUDA device, so their pictures stay on the GPU.
+    let cuda = spec
+        .encoder
+        .contains("nvenc")
+        .then(|| decode_on(spec.encoder))
+        .flatten()
+        .and_then(|choice| super::decoder::export_cuda_device(&choice))
+        .map(DeviceRef);
+    let cuda_ptr = cuda.as_ref().map(|d| d.0);
     let (mut out, global) = open_output(&spec.out, spec.container)?;
-    let video = open_video_encoder(out.ctx, spec, (w, h), fps, pix_fmt, global)?;
+    let video = open_video_encoder(out.ctx, spec, (w, h), fps, pix_fmt, global, cuda_ptr)?;
     // Nothing to hear (pictures alone): no sound track at all.
     let audio = if spec.audio.is_empty() { None } else { Some(open_audio_encoder(out.ctx, spec.audio_codec, global)?) };
     write_header(&mut out, &spec.out, spec.container)?;
@@ -703,7 +736,7 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
     if spec.matte {
         let (mut m, global) = open_output(&matte_file, spec.container)?;
         let fmt = encoder_pix_fmt(spec, false);
-        let enc = open_video_encoder(m.ctx, spec, (w, h), fps, fmt, global)?;
+        let enc = open_video_encoder(m.ctx, spec, (w, h), fps, fmt, global, cuda_ptr)?;
         write_header(&mut m, &matte_file, spec.container)?;
         let convert = Convert::new(format!("alphaextract,format={}", av::pix_fmt_name(fmt as c_int)));
         matte = Some((m, enc, convert));
@@ -721,6 +754,8 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
     };
     let total_samples = if audio.is_some() { (spec.duration * f64::from(RATE)).round() as i64 } else { 0 };
     let mut pictures = Pictures::new(&spec.video, cfg, (w, h), work_fmt, spec.encoder, work_alpha);
+    // Resized on the GPU and handed over there (when nothing needs the CPU).
+    pictures.on_gpu = cuda.is_some() && !work_alpha;
     let mut sound = Sound::new(&spec.audio, cfg);
     let (mut n, mut s) = (0i64, 0i64);
     let mut packet = Packet::new();
@@ -778,6 +813,7 @@ fn open_video_encoder(
     fps: ff::AVRational,
     pix_fmt: ff::AVPixelFormat,
     global: bool,
+    cuda: Option<*mut ff::AVBufferRef>,
 ) -> anyhow::Result<Encoder> {
     let name = spec.encoder;
     unsafe {
@@ -813,7 +849,23 @@ fn open_video_encoder(
                 c.hw_frames_ctx = ff::av_buffer_ref(up.frames);
                 Some(up)
             }
-            None => None,
+            // NVENC on the decoders' CUDA device: it takes their pictures
+            // (resized by scale_cuda) as they are, and others uploaded.
+            None => match cuda {
+                Some(device) => {
+                    let up = HwUpload::on(
+                        ff::av_buffer_ref(device),
+                        ff::AVPixelFormat::AV_PIX_FMT_CUDA,
+                        (w, h),
+                        pix_fmt,
+                        0,
+                    )?;
+                    c.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_CUDA;
+                    c.hw_frames_ctx = ff::av_buffer_ref(up.frames);
+                    Some(up)
+                }
+                None => None,
+            },
         };
         if !name.starts_with("lib")
             && !name.contains("nvenc")
@@ -935,7 +987,8 @@ fn encode(
     packet: &mut Packet,
 ) -> anyhow::Result<()> {
     let uploaded = match (&frame, &enc.upload) {
-        (Some(f), Some(up)) => Some(up.upload(f)?),
+        // Pictures already on the GPU go as they are.
+        (Some(f), Some(up)) if super::decoder::frame_device(f).is_none() => Some(up.upload(f)?),
         _ => None,
     };
     unsafe {
@@ -982,6 +1035,8 @@ struct Reader {
     /// pictures laid over black unless their alpha is kept (`keep_alpha`).
     compositor: super::alpha::Compositor,
     keep_alpha: bool,
+    /// CUDA pictures that need nothing but a resize to this size stay on the GPU.
+    gpu_size: Option<(u32, u32)>,
 }
 
 impl Reader {
@@ -1043,6 +1098,7 @@ impl Reader {
             in_software: false,
             compositor: Default::default(),
             keep_alpha: false,
+            gpu_size: None,
         })
     }
 
@@ -1073,7 +1129,10 @@ impl Reader {
             let r = unsafe { ff::avcodec_receive_frame(self.codec.ctx.0, frame.0) };
             if r >= 0 {
                 if let Some(hw) = &self.codec.hw {
-                    if frame.format() == hw.pix_fmt {
+                    if frame.format() == hw.pix_fmt && self.gpu_size.is_some_and(|size| stays_on_gpu(&mut frame, size))
+                    {
+                        // Resized by scale_cuda and encoded from there.
+                    } else if frame.format() == hw.pix_fmt {
                         let mut picture = Frame::new();
                         let ok = super::decoder::download_frame(&frame, &mut picture);
                         frame.unref();
@@ -1133,6 +1192,26 @@ impl Reader {
     }
 }
 
+/// Whether a CUDA picture can go to the encoder through `scale_cuda` alone:
+/// BT.709 video range (tagged as the player takes it), and its shape the
+/// output's (within a pixel or two), so nothing needs bars or a matrix.
+fn stays_on_gpu(frame: &mut Frame, (w, h): (u32, u32)) -> bool {
+    if super::decoder::frame_device(frame) != Some(ff::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA)
+        || !av::filter_available("scale_cuda")
+    {
+        return false;
+    }
+    super::decoder::tag_matrix(frame);
+    let r = frame.raw();
+    if r.colorspace != ff::AVColorSpace::AVCOL_SPC_BT709 || r.color_range == ff::AVColorRange::AVCOL_RANGE_JPEG {
+        return false;
+    }
+    let sar = if r.sample_aspect_ratio.num > 0 { r.sample_aspect_ratio } else { ff::AVRational { num: 1, den: 1 } };
+    let shown_w = f64::from(r.width) * f64::from(sar.num) / f64::from(sar.den);
+    let scale = (f64::from(w) / shown_w).min(f64::from(h) / f64::from(r.height));
+    (shown_w * scale - f64::from(w)).abs() <= 2.0 && (f64::from(r.height) * scale - f64::from(h)).abs() <= 2.0
+}
+
 /// Where pictures are decoded for `encoder`: with NVENC on the NVIDIA card
 /// (NVDEC), so one card does both and nothing waits on another GPU;
 /// else as playback decodes (`None`).
@@ -1166,6 +1245,8 @@ struct Pictures<'a> {
     decode_on: Option<super::decoder::HwChoice>,
     /// Pictures keep their alpha (transparent borders and gaps).
     alpha: bool,
+    /// CUDA pictures may stay on the GPU (NVENC on their device).
+    on_gpu: bool,
 }
 
 impl<'a> Pictures<'a> {
@@ -1188,6 +1269,7 @@ impl<'a> Pictures<'a> {
             unreadable: None,
             decode_on: decode_on(encoder),
             alpha,
+            on_gpu: false,
         }
     }
 
@@ -1220,6 +1302,8 @@ impl<'a> Pictures<'a> {
             };
             reader.piece = index;
             reader.keep_alpha = self.alpha;
+            // Through a LUT: on the CPU.
+            reader.gpu_size = (self.on_gpu && piece.lut.is_none()).then_some(self.size);
             self.reader = Some(reader);
             self.shown = None;
         } else if let Some(r) = self.reader.as_mut() {
@@ -1231,6 +1315,17 @@ impl<'a> Pictures<'a> {
         let alpha = self.alpha;
         let chain = move |f: &Frame| -> anyhow::Result<Graph> {
             let raw = f.raw();
+            if super::decoder::frame_device(f).is_some() {
+                let args = format!(
+                    "video_size={}x{}:pix_fmt={}:time_base=1/1000:pixel_aspect=1/1:colorspace={}:range={}",
+                    raw.width, raw.height, raw.format, raw.colorspace as c_int, raw.color_range as c_int
+                );
+                return Graph::hw(
+                    &args,
+                    raw.hw_frames_ctx,
+                    &format!("scale_cuda=w={w}:h={h}:interp_algo=lanczos:format={}", av::pix_fmt_name(pix)),
+                );
+            }
             let sar = if raw.sample_aspect_ratio.num > 0 {
                 raw.sample_aspect_ratio
             } else {
