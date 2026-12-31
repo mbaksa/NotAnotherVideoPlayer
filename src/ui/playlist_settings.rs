@@ -1008,6 +1008,19 @@ impl PlayerView {
                 .child(self.collection_order_controls(cx))
                 .child(heading("LAYOUT", t))
                 .child(self.timeline_panel_toggle(
+                    "collection-compact-rows",
+                    "Compact rows",
+                    self.settings.collection_compact_rows,
+                    true,
+                    "Playlists one line of text high, without thumbnails, to see more of them at once.",
+                    |this, _, _, cx| {
+                        this.settings.collection_compact_rows = !this.settings.collection_compact_rows;
+                        this.settings.save();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(self.timeline_panel_toggle(
                     "collection-panel-replace-media",
                     "Replace the media playlist panel",
                     self.collection_replace_wanted(),

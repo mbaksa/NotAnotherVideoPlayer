@@ -976,6 +976,9 @@ pub struct Settings {
     pub collection_activate_on_single_click: bool,
     pub trash_retention_days: u32,
     pub collection_panel_thumbnails: PlaylistThumbnails,
+    /// The collection panel's playlists one line of text high (name, then
+    /// the count and length dimmed at the right), no thumbnails.
+    pub collection_compact_rows: bool,
     pub collection_order_locked: bool,
     /// Playlists whose sub-playlists are folded away in the collection panel.
     pub collection_collapsed: Vec<String>,
@@ -1324,6 +1327,7 @@ impl Default for Settings {
             collection_activate_on_single_click: false,
             trash_retention_days: 0,
             collection_panel_thumbnails: PlaylistThumbnails::StaticInline,
+            collection_compact_rows: false,
             collection_order_locked: false,
             collection_collapsed: Vec::new(),
             collection_playlist_sort: CollectionPlaylistSort::Manual,

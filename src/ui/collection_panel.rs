@@ -61,8 +61,25 @@ impl gpui::Render for CollectionDragPreview {
     }
 }
 
+const COMPACT_ROW_HEIGHT: f32 = 24.;
+
 fn row_height(show_artwork: bool) -> f32 {
     if show_artwork { ARTWORK_ROW_HEIGHT } else { ROW_HEIGHT }
+}
+
+impl PlayerView {
+    /// Inline thumbnails, unless the rows are compact.
+    fn collection_artwork_shown(&self) -> bool {
+        !self.settings.collection_compact_rows && self.settings.collection_panel_thumbnails.inline()
+    }
+
+    fn collection_row_height(&self) -> f32 {
+        if self.settings.collection_compact_rows {
+            COMPACT_ROW_HEIGHT
+        } else {
+            row_height(self.collection_artwork_shown())
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -1196,7 +1213,7 @@ impl PlayerView {
             return;
         }
         let page = (f32::from(self.collection_panel.scroll.0.borrow().base_handle.bounds().size.height)
-            / row_height(self.settings.collection_panel_thumbnails.inline()))
+            / self.collection_row_height())
         .floor()
         .max(1.) as usize;
         let pos = current.unwrap_or(0);
@@ -1562,10 +1579,7 @@ impl PlayerView {
     }
 
     fn request_collection_artwork(&mut self, indices: &[usize], window: &mut Window, cx: &mut Context<Self>) {
-        if !self.collection_panel.open
-            || !self.playlist_region_shown()
-            || !self.settings.collection_panel_thumbnails.inline()
-        {
+        if !self.collection_panel.open || !self.playlist_region_shown() || !self.collection_artwork_shown() {
             return;
         }
         let keys: Vec<_> = indices
@@ -1781,8 +1795,9 @@ impl PlayerView {
         let durations_pending = self.collection_durations_pending(&visible);
         let can_reorder = self.collection_can_reorder(cx);
         let mode = self.settings.collection_panel_thumbnails;
-        let show_artwork = mode.inline();
-        let row_height = row_height(show_artwork);
+        let show_artwork = self.collection_artwork_shown();
+        let compact = self.settings.collection_compact_rows;
+        let row_height = self.collection_row_height();
         let thumb_width = (width * 0.30).clamp(36., 72.);
         let bar = self.collection_panel.scroll.0.borrow().base_handle.clone();
         let drop_rows = visible.clone();
@@ -1924,23 +1939,38 @@ impl PlayerView {
                                 .when(!show_artwork, |d| {
                                     d.child(icon(
                                         if live { Icon::LinkedFolder } else { Icon::Playlist },
-                                        px(18.),
+                                        px(if compact { 14. } else { 18. }),
                                         if active { t.accent } else { t.text_dim },
                                     ))
                                 })
                                 .when(show_artwork && live, |d| d.child(icon(Icon::LinkedFolder, px(14.), t.text_dim)))
                                 .when(drop_into, |d| d.border_2().border_color(t.accent))
-                                .child(
+                                .child(if compact {
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().flex_1().min_w_0().truncate().child(summary.name))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .max_w(relative(0.45))
+                                                .truncate()
+                                                .text_size(px(11.))
+                                                .text_color(t.text_dim)
+                                                .child(detail),
+                                        )
+                                } else {
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
                                         .child(div().truncate().child(summary.name))
-                                        .child(
-                                            div().truncate().text_size(px(11.)).text_color(t.text_dim).child(detail),
-                                        ),
-                                )
+                                        .child(div().truncate().text_size(px(11.)).text_color(t.text_dim).child(detail))
+                                })
                                 .when(active, |d| d.child(icon(Icon::Check, px(14.), t.accent)))
                                 .when_some(fraction, |d, fraction| {
                                     d.child(
