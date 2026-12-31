@@ -4402,6 +4402,7 @@ impl PlayerView {
                 this.show_dialog(super::dialogs::Dialog::DeletePlaylist, w, cx)
             })
             .icon(Icon::Delete)
+            .shortcut_of(&super::actions::DeleteCurrentPlaylist)
             .enabled(self.playlist_library.can_delete()),
             M::action("Duplicate playlist…", |this, w, cx| {
                 this.show_dialog(super::dialogs::Dialog::DuplicatePlaylist, w, cx)

@@ -540,6 +540,9 @@ pub(crate) enum RemoteHistoryCompletion {
 
 struct CollectionHistoryCommand {
     sequence: u64,
+    /// Commands made by one edit (a playlist deleted with what is in it):
+    /// undone and redone together.
+    group: Option<u64>,
     action: CollectionHistoryAction,
     before: Vec<PlaylistId>,
     after: Vec<PlaylistId>,
@@ -582,6 +585,8 @@ pub(crate) struct Library {
     pending_remote_history: Option<RemoteHistoryReplay>,
     pending_copy_publication: Option<super::collections::replay::ReplayRequest>,
     deferred_restore_undo: Option<u64>,
+    /// While set, the commands recorded are one edit (`CollectionHistoryCommand::group`).
+    history_group: Option<u64>,
     last_history_edit: u64,
     last_transaction_history_cleanup: Option<std::time::Instant>,
     storage: Option<CollectionStorage>,
@@ -627,6 +632,7 @@ impl Library {
             pending_remote_history: None,
             pending_copy_publication: None,
             deferred_restore_undo: None,
+            history_group: None,
             last_history_edit: 0,
             last_transaction_history_cleanup: None,
             storage: None,
@@ -907,6 +913,7 @@ impl Library {
             pending_remote_history: None,
             pending_copy_publication: None,
             deferred_restore_undo: None,
+            history_group: None,
             last_history_edit: 0,
             last_transaction_history_cleanup: None,
             read_only_quality_origin: read_only.then(|| (paths.clone(), id)),
@@ -1156,6 +1163,7 @@ impl Library {
         }
         self.collection_history_undo.push_back(CollectionHistoryCommand {
             sequence: self.last_history_edit,
+            group: self.history_group,
             action,
             before,
             after,
@@ -1341,6 +1349,12 @@ impl Library {
     pub(crate) fn collection_history_sequence(&self, redo: bool) -> Option<u64> {
         let history = if redo { &self.collection_history_redo } else { &self.collection_history_undo };
         Some(history.back()?.sequence)
+    }
+
+    /// The edit the next command to undo (or redo) belongs to with others.
+    pub(crate) fn collection_history_group(&self, redo: bool) -> Option<u64> {
+        let history = if redo { &self.collection_history_redo } else { &self.collection_history_undo };
+        history.back()?.group
     }
 
     pub(crate) fn has_collection_history(&self, redo: bool) -> bool {
@@ -5303,6 +5317,43 @@ impl Library {
             return Err(io::Error::other("Save the playlist before deleting"));
         }
         self.delete_playlist_at(index)
+    }
+
+    /// A playlist and every playlist in it, below it in the tree (deepest
+    /// first): one edit, undone at once.
+    pub(crate) fn delete_playlist_tree_recorded(&mut self, id: PlaylistId) -> io::Result<bool> {
+        let mut order = Vec::new();
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            order.push(at);
+            stack.extend(self.playlist_children(Some(at)));
+        }
+        if order.len() == 1 {
+            return self.delete_playlist_recorded(id);
+        }
+        self.history_group = Some(super::next_history_sequence());
+        let mut result = Ok(false);
+        // Deepest first: each goes with nothing in it, and Undo brings back
+        // the playlist first, then what was in it.
+        for at in order.into_iter().rev() {
+            result = self.delete_playlist_recorded(at);
+            if !matches!(result, Ok(true)) {
+                break;
+            }
+        }
+        self.history_group = None;
+        result
+    }
+
+    /// The playlists below `id` in the tree.
+    pub(crate) fn playlist_descendants(&self, id: PlaylistId) -> Vec<PlaylistId> {
+        let mut out = Vec::new();
+        let mut stack = self.playlist_children(Some(id));
+        while let Some(at) = stack.pop() {
+            out.push(at);
+            stack.extend(self.playlist_children(Some(at)));
+        }
+        out
     }
 
     pub(crate) fn delete_playlist_recorded(&mut self, id: PlaylistId) -> io::Result<bool> {
@@ -10862,6 +10913,66 @@ mod tests {
         assert!(library.delete_playlist_recorded(child).unwrap());
         assert_eq!(library.playlist_parents().get(&grand), Some(&top));
         assert!(library.playlist_place(grand).unwrap().live.as_ref().is_some_and(|l| !l.generated));
+        drop(library);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_playlist_takes_what_is_in_it_and_undo_brings_all_back() {
+        use super::super::collections::{LiveFolder, PlaylistPlace};
+        let root = std::env::temp_dir().join(format!("navp-tree-delete-{}", uuid::Uuid::new_v4()));
+        let mut library = Library::open(&root).unwrap();
+        let top = library.active_playlist_id().unwrap();
+        let file = |name: &str| vec![MediaSource::File(root.join("m").join(name))];
+        let live = |sub: &str| LiveFolder { path: root.join("m").join(sub), ..Default::default() };
+        let folder = library
+            .create_inactive("Folder", PlaylistPlace { live: Some(live("f")), ..Default::default() }, file("a.mkv"))
+            .unwrap();
+        let generated = |sub: &str| Some(LiveFolder { generated: true, ..live(sub) });
+        let sub = library
+            .create_inactive(
+                "Sub",
+                PlaylistPlace { parent: Some(folder), live: generated("f/s"), ..Default::default() },
+                file("b.mkv"),
+            )
+            .unwrap();
+        let deep = library
+            .create_inactive(
+                "Deep",
+                PlaylistPlace { parent: Some(sub), live: generated("f/s/d"), ..Default::default() },
+                file("c.mkv"),
+            )
+            .unwrap();
+        let sibling = library
+            .create_inactive(
+                "Sibling",
+                PlaylistPlace { parent: Some(folder), live: generated("f/t"), ..Default::default() },
+                file("d.mkv"),
+            )
+            .unwrap();
+        library.flush().unwrap();
+        let order = |library: &Library| library.slots.iter().map(|slot| slot.id).collect::<Vec<_>>();
+        let before = order(&library);
+        assert_eq!(library.playlist_descendants(folder).len(), 3);
+        assert!(library.delete_playlist_tree_recorded(folder).unwrap());
+        assert_eq!(order(&library), [top]);
+        // One edit: undone (and redone) as one, each back where it was.
+        let group = library.collection_history_group(false);
+        assert!(group.is_some());
+        while library.collection_history_group(false) == group && library.has_collection_history(false) {
+            assert!(library.replay_collection_order(false).unwrap().is_some());
+        }
+        assert_ne!(library.collection_history_group(false), group);
+        assert_eq!(order(&library), before);
+        assert_eq!(library.playlist_parents().get(&deep), Some(&sub));
+        assert_eq!(library.playlist_parents().get(&sub), Some(&folder));
+        assert_eq!(library.playlist_parents().get(&sibling), Some(&folder));
+        assert!(library.playlist_place(deep).unwrap().live.as_ref().is_some_and(|l| l.generated));
+        let group = library.collection_history_group(true);
+        while library.collection_history_group(true) == group && library.has_collection_history(true) {
+            assert!(library.replay_collection_order(true).unwrap().is_some());
+        }
+        assert_eq!(order(&library), [top]);
         drop(library);
         fs::remove_dir_all(root).unwrap();
     }

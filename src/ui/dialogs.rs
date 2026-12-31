@@ -3063,6 +3063,15 @@ impl PlayerView {
         }
     }
 
+    /// " and the 3 playlists in it" when `id` has sub-playlists.
+    fn sub_playlists_note(&self, id: crate::playlist::collections::PlaylistId) -> String {
+        match self.playlist_library.playlist_descendants(id).len() {
+            0 => String::new(),
+            1 => " and the playlist in it".into(),
+            n => format!(" and the {n} playlists in it"),
+        }
+    }
+
     fn background_tasks_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         use super::background_tasks::{GenerationPauses, GenerationQueue, TaskKind, TaskState};
         let t = self.theme;
@@ -3976,8 +3985,11 @@ impl PlayerView {
                 let body = div()
                     .p_4()
                     .child(format!(
-                        "Delete the saved playlist ‘{}’? This does not delete any media files.",
-                        self.playlist_library.name()
+                        "Delete the saved playlist ‘{}’{}? This does not delete any media files.",
+                        self.playlist_library.name(),
+                        self.playlist_library
+                            .active_playlist_id()
+                            .map_or(String::new(), |id| self.sub_playlists_note(id))
                     ))
                     .into_any_element();
                 let footer = div()
@@ -4004,8 +4016,9 @@ impl PlayerView {
                 let body = div()
                     .p_4()
                     .child(format!(
-                        "Delete the saved playlist ‘{}’? This does not delete any media files.",
-                        self.playlist_library.playlist_browse_name(id).unwrap_or("Unavailable playlist")
+                        "Delete the saved playlist ‘{}’{}? This does not delete any media files.",
+                        self.playlist_library.playlist_browse_name(id).unwrap_or("Unavailable playlist"),
+                        self.sub_playlists_note(id)
                     ))
                     .into_any_element();
                 let footer = div()

@@ -163,6 +163,7 @@ commands! {
         DiscTitleMenu, "Disc title menu (DVD)", ["shift-t"];
         SavePlaylist, "Save playlist", ["secondary-s"];
         RefreshLinkedFolder, "Refresh linked folder", ["f5"];
+        DeleteCurrentPlaylist, "Delete playlist (with what is in it; Undo brings it back)", ["secondary-shift-delete"];
         ExportPlaylist, "Export playlist…", [];
         ShowMediaInfo, "Media information", ["u", "secondary-i"];
         ShowBitrateAnalysis, "Bitrate analysis", ["secondary-shift-i"];

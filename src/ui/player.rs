@@ -6749,7 +6749,7 @@ impl PlayerView {
             self.playlist.history_sequence(false),
             self.playlist.history_sequence(true),
         );
-        match self.playlist_library.delete_playlist_recorded(target) {
+        match self.playlist_library.delete_playlist_tree_recorded(target) {
             Ok(true) => {
                 if self.playlist_library.collection_history_can_restore(target) {
                     if let Some(history) = self.playlist.park_history(draft_context.as_deref()) {
@@ -6790,7 +6790,14 @@ impl PlayerView {
             self.osd("Could not delete playlist - it is now active", cx);
             return;
         }
-        match self.playlist_library.delete_playlist_recorded(id) {
+        if let Some(active) = self.playlist_library.active_playlist_id()
+            && self.playlist_library.playlist_descendants(id).contains(&active)
+        {
+            self.close_dialog(window, cx);
+            self.osd("Could not delete playlist - the active playlist is in it", cx);
+            return;
+        }
+        match self.playlist_library.delete_playlist_tree_recorded(id) {
             Ok(true) => {
                 if !self.playlist_library.collection_history_can_restore(id) {
                     self.invalidate_parked_playlist_history(id);
@@ -10937,6 +10944,14 @@ impl PlayerView {
             },
             SavePlaylist => |this, _w, cx| this.save_playlist_workspace(cx),
             RefreshLinkedFolder => |this, _w, cx| this.refresh_linked_folder(cx),
+            // No question: Undo brings it back.
+            DeleteCurrentPlaylist => |this, w, cx| {
+                if this.playlist_library.can_delete() {
+                    this.delete_playlist_workspace(w, cx);
+                } else {
+                    this.osd("This playlist can't be deleted (the only one, or open for viewing only)", cx);
+                }
+            },
             ExportPlaylist => |this, w, cx| this.export_playlist(w, cx),
             ShowPreferences => |this, w, cx| this.show_dialog(Dialog::Settings(0), w, cx),
             ShowEffects => |this, w, cx| this.show_dialog(Dialog::Effects(0), w, cx),

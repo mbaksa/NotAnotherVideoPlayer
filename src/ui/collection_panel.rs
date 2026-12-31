@@ -762,11 +762,27 @@ impl PlayerView {
         }
         let action_label = self.playlist_library.collection_history_action_label(redo);
         let sequence = self.playlist_library.collection_history_sequence(redo);
-        let result = if playback_origin.is_some() {
+        let group = self.playlist_library.collection_history_group(redo);
+        let mut result = if playback_origin.is_some() {
             self.playlist_library.replay_collection_order_with_origin(redo, playback_origin)
         } else {
             self.playlist_library.replay_collection_order(redo)
         };
+        // One edit made of several commands (a playlist deleted with its
+        // sub-playlists): the rest of it too.
+        while matches!(result, Ok(Some(_)))
+            && group.is_some()
+            && self.playlist_library.collection_history_group(redo) == group
+        {
+            match self.playlist_library.replay_collection_order(redo) {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(err) => {
+                    result = Err(err);
+                    break;
+                }
+            }
+        }
         match result {
             Ok(Some(id)) => {
                 if !self.playlist_library.collection_history_is_reorder(!redo) {

@@ -123,6 +123,7 @@ actions!(
         OpenSubtitle,
         SavePlaylist,
         RefreshLinkedFolder,
+        DeleteCurrentPlaylist,
         ExportPlaylist,
         ShowPreferences,
         ShowEffects,
