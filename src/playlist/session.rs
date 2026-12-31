@@ -26,6 +26,9 @@ pub(crate) struct ReadCollection {
 pub(crate) struct ReadPlaylist {
     pub id: PlaylistId,
     pub name: String,
+    /// Its place in the tree and own search reach (`SearchReach`, inherited).
+    pub parent: Option<PlaylistId>,
+    pub search: Option<super::collections::SearchReach>,
     pub entries: Vec<super::collections::PlaylistEntry>,
 }
 use std::collections::BTreeMap;
@@ -3283,7 +3286,13 @@ impl Library {
                     .iter()
                     .filter_map(|&playlist| {
                         let manifest = PlaylistStore::new(&paths, id, playlist).load().ok()?.manifest;
-                        Some(ReadPlaylist { id: playlist, name: manifest.name, entries: manifest.entries })
+                        Some(ReadPlaylist {
+                            id: playlist,
+                            name: manifest.name,
+                            parent: manifest.parent,
+                            search: manifest.search,
+                            entries: manifest.entries,
+                        })
                     })
                     .collect();
                 Some(ReadCollection { id, name: collection.name, playlists })
@@ -5161,6 +5170,21 @@ impl Library {
         self.play_children_from(id, default).0
     }
 
+    /// How far wider item searches reach into a playlist: its own choice,
+    /// else the nearest playlist above it with one, else everywhere; and the
+    /// playlist it comes from.
+    pub(crate) fn search_reach_from(&self, id: PlaylistId) -> (super::collections::SearchReach, Option<PlaylistId>) {
+        let parents = self.playlist_parents();
+        let mut at = Some(id);
+        while let Some(current) = at {
+            if let Some(reach) = self.playlist_place(current).and_then(|place| place.search) {
+                return (reach, Some(current));
+            }
+            at = parents.get(&current).copied();
+        }
+        (Default::default(), None)
+    }
+
     /// The setting and the playlist it comes from (None: Preferences).
     pub(crate) fn play_children_from(&self, id: PlaylistId, default: bool) -> (bool, Option<PlaylistId>) {
         let parents = self.playlist_parents();
@@ -5761,6 +5785,7 @@ impl Library {
             parent: None,
             live: None,
             play_children: None,
+            search: None,
             play_modes: Default::default(),
             sync_groups: Default::default(),
         };
@@ -10474,6 +10499,7 @@ impl Library {
                 parent: slot.place.parent,
                 live: slot.place.live.clone(),
                 play_children: slot.place.play_children,
+                search: slot.place.search,
                 play_modes: slot.place.play_modes,
                 sync_groups: slot.place.sync_groups.clone(),
             };
@@ -10951,6 +10977,19 @@ mod tests {
         assert_eq!(library.next_playlist_to_play(grand, false, any), None);
         library.set_playlist_place(child, |p| p.play_children = Some(false)).unwrap();
         assert_eq!(library.next_playlist_to_play(child, false, any), None);
+        // Wider searches: everywhere by default; a playlist left out takes
+        // what is in it along, which may choose otherwise; kept on disk.
+        use super::super::collections::SearchReach;
+        assert_eq!(library.search_reach_from(grand), (SearchReach::Everywhere, None));
+        library.set_playlist_place(top, |p| p.search = Some(SearchReach::LeftOut)).unwrap();
+        assert_eq!(library.search_reach_from(grand), (SearchReach::LeftOut, Some(top)));
+        library.set_playlist_place(child, |p| p.search = Some(SearchReach::ThisCollection)).unwrap();
+        assert_eq!(library.search_reach_from(grand).0, SearchReach::ThisCollection);
+        assert_eq!(library.search_reach_from(other).0, SearchReach::Everywhere);
+        library.flush().unwrap();
+        drop(library);
+        let mut library = Library::open(&root).unwrap();
+        assert_eq!(library.search_reach_from(grand), (SearchReach::ThisCollection, Some(child)));
         // Deleting the middle one moves what was in it up, as the user's own.
         assert!(library.delete_playlist_recorded(child).unwrap());
         assert_eq!(library.playlist_parents().get(&grand), Some(&top));

@@ -384,6 +384,7 @@ impl PlayerView {
                             generated: true,
                         }),
                         play_children: None,
+                        search: None,
                         play_modes: Default::default(),
                         sync_groups: Default::default(),
                     };
@@ -494,6 +495,7 @@ impl PlayerView {
         let mut items = self.new_live_menu(writable);
         let Some(id) = self.playlist_library.active_playlist_id() else { return items };
         items.push(self.play_children_menu(id));
+        items.push(self.search_reach_menu(id));
         let Some(live) = self.playlist_library.playlist_place(id).and_then(|p| p.live.clone()) else {
             return items;
         };
@@ -568,6 +570,41 @@ impl PlayerView {
         self.play_index(0, window, cx);
         self.osd(format!("Playlist '{name}'"), cx);
         true
+    }
+
+    /// The playlist menu's choice of how far wider item searches reach into
+    /// it (`SearchReach`): as the playlist above it, or its own.
+    pub(super) fn search_reach_menu(&self, id: PlaylistId) -> super::menu::MenuItem {
+        use super::menu::MenuItem as M;
+        use crate::playlist::collections::SearchReach;
+        let own = self.playlist_library.playlist_place(id).and_then(|p| p.search);
+        let parents = self.playlist_library.playlist_parents();
+        let (inherited, from) = match parents.get(&id) {
+            Some(&up) => self.playlist_library.search_reach_from(up),
+            None => (SearchReach::Everywhere, None),
+        };
+        let set = move |value: Option<SearchReach>| {
+            move |this: &mut PlayerView, _: &mut Window, cx: &mut Context<PlayerView>| {
+                if let Err(err) = this.playlist_library.set_playlist_place(id, |p| p.search = value) {
+                    this.osd(format!("Could not update the playlist - {err}"), cx);
+                }
+                this.all_search.key = None;
+                cx.notify();
+            }
+        };
+        let mut items = Vec::new();
+        if let Some(from) = from.and_then(|p| self.playlist_library.playlist_browse_name(p)) {
+            items.push(
+                M::action(format!("As \u{201c}{from}\u{201d} ({})", inherited.label().to_lowercase()), set(None))
+                    .checked(own.is_none()),
+            );
+        }
+        let none_set = own.is_none() && from.is_none();
+        for reach in [SearchReach::Everywhere, SearchReach::ThisCollection, SearchReach::LeftOut] {
+            let on = own == Some(reach) || (none_set && reach == SearchReach::Everywhere);
+            items.push(M::action(reach.label(), set(Some(reach))).checked(on));
+        }
+        M::submenu("In wider search", items).enabled(self.playlist_library.writable)
     }
 
     /// The playlist menu's choice of playing on into sub-playlists.

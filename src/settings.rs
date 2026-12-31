@@ -1058,6 +1058,10 @@ pub struct Settings {
     /// After a playlist's own items, play on into its sub-playlists. Each
     /// playlist may choose otherwise; sub-playlists follow their parent.
     pub play_sub_playlists: bool,
+    /// Searches beyond the playlist itself leave out files a camera or
+    /// recorder numbered (C0001.MP4, DSC01234.JPG, RecM01_20260705…):
+    /// seldom looked for by name, and many.
+    pub wider_search_skips_camera_files: bool,
     /// Leave out the collection panel's subfolders of linked folders that
     /// have no media (nor anything below them with media).
     pub hide_empty_folders: bool,
@@ -1405,6 +1409,7 @@ impl Default for Settings {
             resume_playback: true,
             auto_play_next: true,
             play_sub_playlists: false,
+            wider_search_skips_camera_files: true,
             hide_empty_folders: true,
             start_paused: false,
             sequence_skip_gaps: true,

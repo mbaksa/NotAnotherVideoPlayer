@@ -11,8 +11,8 @@ use crate::engine::{MediaSource, probe};
 use crate::fuzzy::{SearchField, SearchQuery};
 use crate::icons::Icon;
 use crate::playlist::PlaylistItem;
-use crate::playlist::collections::{CollectionId, PlaylistId, PlaylistItemId, ThumbnailSelection};
-use crate::playlist::session::{Library as PlaylistLibrary, ReadCollection};
+use crate::playlist::collections::{CollectionId, PlaylistId, PlaylistItemId, SearchReach, ThumbnailSelection};
+use crate::playlist::session::{Library as PlaylistLibrary, ReadCollection, ReadPlaylist};
 use crate::settings::ItemSearchScope;
 use gpui::{
     App, Bounds, Context, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement, Pixels, SharedString,
@@ -69,7 +69,7 @@ struct Full {
 pub(super) struct AllSearch {
     /// What the results were made for: the query and the collection's
     /// size (items added or removed anywhere make them again).
-    key: Option<(String, usize, usize, usize)>,
+    pub(super) key: Option<(String, usize, usize, usize)>,
     pub hits: Vec<Hit>,
     pub rows: Vec<Row>,
     /// The hit chosen (index into `hits`).
@@ -84,6 +84,11 @@ pub(super) struct AllSearch {
     /// The other collections as last read: when, read beside which, what.
     others: Option<(Instant, Option<CollectionId>, Arc<Vec<ReadCollection>>)>,
     reading_others: bool,
+    /// Found but not listed: camera-numbered files, items of playlists left
+    /// out of wider searches (`SearchReach`).
+    left_out: (usize, usize),
+    /// The user asked to see them this time.
+    pub show_left_out: bool,
 }
 
 impl PlayerView {
@@ -155,6 +160,16 @@ impl PlayerView {
         }
         let query = SearchQuery::new(&query_text);
         let active = library.active_playlist_id();
+        let show = self.all_search.show_left_out;
+        let skip_cameras = self.settings.wider_search_skips_camera_files && !show;
+        // Seldom looked for by name, and many: a camera's numbered files
+        // (unless the user titled them).
+        let camera = |source: &MediaSource, custom: Option<&String>| {
+            skip_cameras
+                && custom.is_none()
+                && matches!(source, MediaSource::File(path) if crate::playlist::camera_numbered(path))
+        };
+        let (mut cameras_left, mut playlists_left) = (0, 0);
         let mut hits = Vec::new();
         let mut rows = Vec::new();
         let mut more = false;
@@ -199,6 +214,7 @@ impl PlayerView {
                     .collect()
             } else {
                 let Some(snapshot) = library.playlist_browse_snapshot(id) else { continue };
+                let left_out = !show && library.search_reach_from(id).0 == SearchReach::LeftOut;
                 snapshot
                     .ids
                     .iter()
@@ -212,6 +228,14 @@ impl PlayerView {
                             fields.push(SearchField::new(title));
                         }
                         query.score(&fields)?;
+                        if left_out {
+                            playlists_left += 1;
+                            return None;
+                        }
+                        if camera(source, custom) {
+                            cameras_left += 1;
+                            return None;
+                        }
                         Some(Hit {
                             playlist: id,
                             item,
@@ -236,11 +260,24 @@ impl PlayerView {
         }
         // Then the other collections', named "Collection › Playlist".
         for collection in others.iter().flat_map(|o| o.iter()) {
+            // Each playlist's reach: its own, else its nearest parent's.
+            let reach = |playlist: &ReadPlaylist| {
+                let mut at = Some(playlist);
+                for _ in 0..64 {
+                    let Some(p) = at else { break };
+                    if let Some(reach) = p.search {
+                        return reach;
+                    }
+                    at = p.parent.and_then(|up| collection.playlists.iter().find(|q| q.id == up));
+                }
+                SearchReach::Everywhere
+            };
             for playlist in &collection.playlists {
                 if hits.len() >= MOST {
                     more = true;
                     break;
                 }
+                let left_out = !show && reach(playlist) != SearchReach::Everywhere;
                 let found: Vec<Hit> = playlist
                     .entries
                     .iter()
@@ -251,6 +288,14 @@ impl PlayerView {
                             fields.push(SearchField::new(title));
                         }
                         query.score(&fields)?;
+                        if left_out {
+                            playlists_left += 1;
+                            return None;
+                        }
+                        if camera(&entry.source, entry.custom_title.as_ref()) {
+                            cameras_left += 1;
+                            return None;
+                        }
                         Some(Hit {
                             playlist: playlist.id,
                             item: entry.id,
@@ -287,6 +332,8 @@ impl PlayerView {
             reading: old.reading,
             others: old.others,
             reading_others: old.reading_others,
+            left_out: (cameras_left, playlists_left),
+            show_left_out: show,
         };
     }
 
@@ -522,6 +569,64 @@ impl PlayerView {
     }
 
     /// The results in place of the playlist's items.
+    /// What the search found but leaves out, and a way to see it this time
+    /// (or to leave it out again).
+    fn left_out_note(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let t = self.theme;
+        let (cameras, playlists) = self.all_search.left_out;
+        let showing = self.all_search.show_left_out;
+        if !showing && cameras + playlists == 0 {
+            return None;
+        }
+        let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let text = if showing {
+            "Showing camera files and left-out playlists".to_owned()
+        } else {
+            let mut parts = Vec::new();
+            if cameras > 0 {
+                parts.push(count(cameras, "camera file", "camera files"));
+            }
+            if playlists > 0 {
+                parts.push(count(playlists, "item in left-out playlists", "items in left-out playlists"));
+            }
+            format!("Not shown: {}", parts.join(" · "))
+        };
+        Some(
+            div()
+                .id("all-search-left-out")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(t.border)
+                .text_size(px(11.))
+                .text_color(t.text_dim)
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(t.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(t.text))
+                        .child(if showing { "Leave out" } else { "Show" }),
+                )
+                .tooltip(super::widgets::tooltip(
+                    "Camera files: names a camera or recorder numbered (C0001, DSC01234), \
+                     left out by Preferences › Playlist. Playlists: each playlist's “In wider search”.",
+                    t,
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.all_search.show_left_out = !this.all_search.show_left_out;
+                    this.all_search.key = None;
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_all_search(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.refresh_all_search(cx);
         let t = self.theme;
@@ -606,6 +711,7 @@ impl PlayerView {
             .when(empty, |d| {
                 d.child(div().p_3().text_size(px(12.)).text_color(t.text_dim).child("Nothing found in any playlist"))
             })
+            .when_some(self.left_out_note(cx), |d, note| d.child(note))
             .when(!empty, |d| {
                 d.child(list).child(super::widgets::scrollbar("all-search-scroll", &bar, t)).when(more, |d| {
                     d.child(

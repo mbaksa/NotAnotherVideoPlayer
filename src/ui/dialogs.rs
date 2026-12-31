@@ -5785,6 +5785,18 @@ impl PlayerView {
                         },
                         cx,
                     ))
+                    .child(self.section("Search"))
+                    .child(self.toggle_row(
+                        "wider_search_skips_camera_files",
+                        "Leave camera files out of wider searches",
+                        Some(
+                            "Searching this collection or all collections skips files a camera or recorder \
+                             numbered (C0001, DSC01234, GX010123): seldom looked for by name, and many.",
+                        ),
+                        s.wider_search_skips_camera_files,
+                        |t, _| t.settings.wider_search_skips_camera_files = !t.settings.wider_search_skips_camera_files,
+                        cx,
+                    ))
                     .child(self.section("Playlist labels"))
                     .child(self.option_toggle(
                         "playlist-compact-title",

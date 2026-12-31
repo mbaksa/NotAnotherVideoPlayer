@@ -205,6 +205,30 @@ pub(crate) struct LiveFolder {
     pub generated: bool,
 }
 
+/// Which item searches beyond a playlist itself (`ui/search_all.rs`) look
+/// into it: the user leaves out folders whose files are seldom looked for
+/// by name (a camera's clips, a recorder's).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchReach {
+    /// This collection's and all collections' searches.
+    #[default]
+    Everywhere,
+    /// This collection's search only, not the one through all collections.
+    ThisCollection,
+    /// Neither: only searching the playlist itself finds its items.
+    LeftOut,
+}
+
+impl SearchReach {
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchReach::Everywhere => "Everywhere",
+            SearchReach::ThisCollection => "Only in this collection",
+            SearchReach::LeftOut => "Left out",
+        }
+    }
+}
+
 /// Where a playlist sits in its collection's tree, and how it behaves there.
 /// Kept per playlist (not in the collection manifest) so a playlist moved or
 /// copied elsewhere carries its own settings along.
@@ -216,6 +240,9 @@ pub(crate) struct PlaylistPlace {
     /// Whether playback goes on into the sub-playlists after its own items
     /// (None: as its parent, then Preferences).
     pub play_children: Option<bool>,
+    /// How far item search beyond the playlist itself reaches into it
+    /// (None: as its parent, else everywhere).
+    pub search: Option<SearchReach>,
     /// Its own repeat, shuffle and loop file, once changed while it plays.
     pub play_modes: PlayModes,
     /// Sync tracks the user chose for its items (`ui/playlist_groups.rs`).
@@ -228,6 +255,7 @@ impl PlaylistPlace {
             parent: manifest.parent,
             live: manifest.live.clone(),
             play_children: manifest.play_children,
+            search: manifest.search,
             play_modes: manifest.play_modes,
             sync_groups: manifest.sync_groups.clone(),
         }
@@ -237,6 +265,7 @@ impl PlaylistPlace {
         manifest.parent = self.parent;
         manifest.live = self.live.clone();
         manifest.play_children = self.play_children;
+        manifest.search = self.search;
         manifest.play_modes = self.play_modes;
         manifest.sync_groups = self.sync_groups.clone();
     }
@@ -342,6 +371,8 @@ pub(crate) struct PlaylistManifest {
     pub live: Option<LiveFolder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_children: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<SearchReach>,
     #[serde(default, skip_serializing_if = "PlayModes::is_inherited")]
     pub play_modes: PlayModes,
     #[serde(default, skip_serializing_if = "SyncGroups::is_empty")]
@@ -369,6 +400,7 @@ impl PlaylistManifest {
             parent: None,
             live: None,
             play_children: None,
+            search: None,
             play_modes: PlayModes::default(),
             sync_groups: SyncGroups::default(),
         }

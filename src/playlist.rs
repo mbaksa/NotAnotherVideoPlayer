@@ -2331,6 +2331,52 @@ fn parse_playlist_file(path: &Path) -> Vec<MediaSource> {
     }
 }
 
+/// Whether a file's name is one a camera or recorder numbered it with
+/// (`C0001`, `DSC01234`, `GX010123`, `MVI_1234`, `ZOOM0001_Tr1`,
+/// `RecM01_DST20260705_140658_…`, or a date and time alone): a counter or
+/// a time stamp with a short maker's prefix, no words. Wider searches leave
+/// such files out (`Settings::wider_search_skips_camera_files`).
+pub fn camera_numbered(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { return false };
+    let (mut letters, mut digits, mut run) = (0usize, 0usize, 0usize);
+    let mut digit_runs: Vec<&str> = Vec::new();
+    let mut letter_runs = 0;
+    let mut start = None;
+    for (i, c) in stem.char_indices() {
+        if c.is_ascii_digit() {
+            digits += 1;
+            start.get_or_insert(i);
+            run = 0;
+            continue;
+        }
+        if let Some(s) = start.take() {
+            digit_runs.push(&stem[s..i]);
+        }
+        if c.is_alphabetic() {
+            // A word, not a maker's prefix (`DSC`, `GOPR`, `ZOOM`).
+            run += 1;
+            letters += 1;
+            if run > 4 {
+                return false;
+            }
+            if run == 3 {
+                letter_runs += 1;
+            }
+        } else if matches!(c, '_' | '-' | ' ' | '.' | '+') {
+            run = 0;
+        } else {
+            return false;
+        }
+    }
+    if let Some(s) = start {
+        digit_runs.push(&stem[s..]);
+    }
+    // A title with a year (`Dune 2021`) is no camera's counter.
+    let year_alone = matches!(digit_runs.as_slice(), [one] if one.len() == 4 && (one.starts_with("19") || one.starts_with("20")))
+        && letter_runs > 0;
+    digits >= 4 && (letters <= 8 || letters * 2 <= digits) && !year_alone
+}
+
 /// Expands files, folders and playlist files into playable sources.
 pub fn expand_paths(paths: &[PathBuf]) -> Vec<MediaSource> {
     let mut out = Vec::new();
@@ -2377,6 +2423,34 @@ pub fn expand_playlist_paths(paths: &[PathBuf]) -> Vec<MediaSource> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_numbered_names_are_told_from_titles() {
+        for name in [
+            "C0001.MP4",
+            "DSC01234.JPG",
+            "GX010123.MP4",
+            "MVI_1234.MOV",
+            "ZOOM0001_Tr1.WAV",
+            "DJI_20260101123456_0001_D.MP4",
+            "VID_20260101_123456.mp4",
+            "RecM01A_DST20260705_140658_140806_1D2C3F_4E5A6B.mp4",
+            "2026-01-01 12-00-00.mkv",
+            "P1000123.MOV",
+        ] {
+            assert!(camera_numbered(Path::new(name)), "{name}");
+        }
+        for name in [
+            "Dune 2021.mkv",
+            "Song 01.flac",
+            "Interview 0001.mp4",
+            "01 Track.mp3",
+            "Concert (2026).mp4",
+            "Final cut.mov",
+        ] {
+            assert!(!camera_numbered(Path::new(name)), "{name}");
+        }
+    }
 
     #[test]
     fn shuffle_plays_everything_from_the_item_picked() {

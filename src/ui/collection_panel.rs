@@ -911,6 +911,7 @@ impl PlayerView {
             )
             .enabled(enabled && self.playlist_library.playlist_parents().contains_key(&id)),
             self.play_children_menu(id),
+            self.search_reach_menu(id),
             MenuItem::Header("ORDER IN COLLECTION".into()),
             MenuItem::action("Move up", move |this, _, cx| {
                 if let Some(i) = this.playlist_library.playlist_index(id) {
