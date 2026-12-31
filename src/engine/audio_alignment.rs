@@ -1304,6 +1304,12 @@ fn file_name(path: &Path) -> String {
     path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
+#[cfg(test)]
+pub(crate) fn probe_source_for_test(path: PathBuf) -> Option<(i64, String)> {
+    let source = probe_source(path, &EngineConfig::default()).ok()?;
+    Some((source.recording_start?, names::format_wall_clock(source.recording_start? / waveform::SYNC_RATE as i64)))
+}
+
 /// What a recording is (streams, length, camera), its sound not analysed yet.
 fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
     let (result, media, timecode) =
@@ -1327,7 +1333,8 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
     // name (a recorder's R_20260205-110659.wav), the recorder's own clock.
     let recording_start = video
         .and_then(|_| recording_time(&media))
-        .or_else(|| names::parse(&path).map(|time| time.start * waveform::SYNC_RATE as i64));
+        .or_else(|| names::parse(&path).map(|time| time.start * waveform::SYNC_RATE as i64))
+        .or_else(|| video.is_none().then(|| bwf_start(&media)).flatten());
     let (group, label) = camera_group(&path, &media, video.is_some());
     let camera = group.split(":look:").next().unwrap_or_default().to_owned();
     Ok(Source {
@@ -1773,6 +1780,7 @@ fn clock_resets(sources: &mut [Source]) {
 /// folder, which may come from several devices.
 fn one_body(camera: &str) -> bool {
     camera.starts_with("camera:")
+        || camera.starts_with("recorder:")
         || camera
             .strip_prefix("video:")
             .and_then(|key| key.rsplit(':').nth(1))
@@ -1833,6 +1841,16 @@ pub(crate) fn recorded_at(media: &MediaInfo) -> Option<i64> {
 fn camera_group(path: &Path, media: &MediaInfo, has_video: bool) -> (String, String) {
     let parent = path.parent().unwrap_or(Path::new("."));
     if !has_video {
+        // A field recorder (its model in the BWF header): its card, wherever
+        // its takes are in folders of their own (Zoom's ZOOM0001/).
+        if let Some(model) = recorder_model(media) {
+            let take_folder = parent.file_name().and_then(|n| n.to_str()).is_some_and(|folder| {
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+                stem.to_ascii_lowercase().starts_with(&folder.to_ascii_lowercase())
+            });
+            let card = if take_folder { parent.parent().unwrap_or(parent) } else { parent };
+            return (format!("recorder:{}:{model}", card.display()), recorder_label(model));
+        }
         let label = parent.file_name().and_then(|name| name.to_str()).unwrap_or("Recorder");
         return (format!("audio:{}", parent.display()), label.to_owned());
     }
@@ -1841,6 +1859,39 @@ fn camera_group(path: &Path, media: &MediaInfo, has_video: bool) -> (String, Str
         Some(look) => (format!("{key}:look:{}", look.to_ascii_lowercase()), format!("{label} · {look}")),
         None => (key, label),
     }
+}
+
+/// The recorder a WAV file's BWF header names (`ZOOM Handy Recorder H6`):
+/// only with the header's time reference, which music files don't have.
+fn recorder_model(media: &MediaInfo) -> Option<&str> {
+    let tag = |name: &str| {
+        media.metadata.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim())
+    };
+    tag("time_reference")?;
+    tag("encoded_by").filter(|model| !model.is_empty())
+}
+
+/// A recorder's name as people say it: `Zoom H6`, not `ZOOM Handy Recorder H6`.
+fn recorder_label(model: &str) -> String {
+    let short = model.replace("Handy Recorder ", "");
+    match short.strip_prefix("ZOOM ") {
+        Some(rest) => format!("Zoom {rest}"),
+        None => short,
+    }
+}
+
+/// Where a BWF file starts on its recorder's clock: the header's date and
+/// time reference (samples since midnight), wall-clock time as names give
+/// it (`names`), to the sample.
+fn bwf_start(media: &MediaInfo) -> Option<i64> {
+    let tag = |name: &str| {
+        media.metadata.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim())
+    };
+    let samples: i64 = tag("time_reference")?.parse().ok()?;
+    let rate = media.tracks_of(TrackKind::Audio).map(|track| track.sample_rate).find(|rate| *rate > 0)? as i64;
+    let date = tag("date")?;
+    let day = names::parse_date(date)?;
+    Some(day * 86_400 * waveform::SYNC_RATE as i64 + samples * waveform::SYNC_RATE as i64 / rate)
 }
 
 /// The gamma and gamut the camera says it recorded in (Sony's metadata),

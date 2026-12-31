@@ -42,8 +42,8 @@ impl Key {
         anyhow::ensure!(meta.is_file(), "not a regular file");
         Ok(Self {
             revision: 3,
+            size: crate::engine::take::stamp_len(&path, meta.len()),
             path,
-            size: meta.len(),
             modified: meta.modified()?,
             stream: spec.stream,
             count: spec.count,

@@ -2175,7 +2175,10 @@ fn scan_dir(
                 scan_dir(&p, out, depth + 1, seen, pictures);
             }
         } else if is_media_path(&p) {
-            out.push(source_for_path(&p));
+            // A recorder's take: once, by its lead file.
+            if !crate::engine::take::hidden(&p) {
+                out.push(source_for_path(&p));
+            }
         } else if crate::image_sequence::is_image_path(&p) {
             // A folder's pictures count only as runs of numbered ones.
             if let crate::image_sequence::Taken::Sequence(source) = pictures.take(&p) {
@@ -2347,6 +2350,13 @@ pub fn expand_paths(paths: &[PathBuf]) -> Vec<MediaSource> {
             }
         }
     }
+    // A take's other files dropped together with its lead: the take once.
+    out.retain(|source| match source {
+        MediaSource::File(p) if crate::engine::take::hidden(p) => {
+            !crate::engine::take::find(p).is_some_and(|take| paths.iter().any(|q| q == take.lead()))
+        }
+        _ => true,
+    });
     out
 }
 

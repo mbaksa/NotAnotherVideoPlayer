@@ -62,12 +62,18 @@ fn open_input_impl(
 ) -> anyhow::Result<FormatCtx> {
     unsafe {
         let mut cd_toc = None;
+        // A recorder's files of one recording, as one file of their channels.
+        let take = match source {
+            MediaSource::File(p) => super::take::read(p),
+            _ => None,
+        };
         let mut ic = match source {
             MediaSource::Cd { device, track } => {
                 let (io, toc) = super::cdda::open_track(device, *track)?;
                 cd_toc = Some(toc);
                 av::custom_io_context(io, 64 * 1024)?
             }
+            _ if let Some(take) = &take => av::custom_io_context(take.open_io()?, 64 * 1024)?,
             _ => ff::avformat_alloc_context(),
         };
         if ic.is_null() {
@@ -83,6 +89,12 @@ fn open_input_impl(
         }
         let mut fmt: *const ff::AVInputFormat = ptr::null();
         let url = match source {
+            MediaSource::File(_) if let Some(take) = &take => {
+                fmt = ff::av_find_input_format(av::cstr(take.demuxer()).as_ptr());
+                opts.set("sample_rate", &take.rate().to_string());
+                opts.set("ch_layout", &take.layout());
+                CString::default()
+            }
             MediaSource::File(p) => match crate::image_sequence::read(p) {
                 // Numbered pictures, through FFmpeg's image2 demuxer.
                 Some(seq) => {
@@ -144,6 +156,9 @@ fn open_input_impl(
         if let (Some(toc), MediaSource::Cd { track, .. }) = (&cd_toc, source) {
             set_cd_metadata(ic, toc, *track);
         }
+        if let Some(take) = &take {
+            set_take_metadata(ic, take);
+        }
         // An image sequence is titled by its pictures' names.
         if let MediaSource::File(p) = source
             && let Some(seq) = crate::image_sequence::read(p)
@@ -194,6 +209,21 @@ fn frame_rate(rate: f64) -> String {
         }
     }
     format!("{rate}")
+}
+
+/// What the recorder wrote in the lead file (as FFmpeg's WAV demuxer gives
+/// it), and the take's name as its title.
+unsafe fn set_take_metadata(ic: *mut ff::AVFormatContext, take: &super::take::Take) {
+    let set = |k: &str, v: &str| unsafe {
+        ff::av_dict_set(&mut (*ic).metadata, av::cstr(k).as_ptr(), av::cstr(v).as_ptr(), 0);
+    };
+    set("title", &take.name);
+    if let Some(bext) = take.bext() {
+        set("encoded_by", &bext.originator);
+        set("date", &bext.date);
+        set("creation_time", &bext.time);
+        set("time_reference", &bext.time_reference.to_string());
+    }
 }
 
 /// Track names from CD-Text or the cue sheet, as the container's tags.

@@ -152,6 +152,13 @@ fn clip_json(
     let mut metadata = json!({"navp": {"audio_match": clip.confidence, "stream_index": stream, "timing": timing,
         "edited": clip.edited, "island": clip.island, "location": clip.location, "drift_ppm": clip.drift_ppm, "drift_error_seconds": clip.drift_error(),
         "color": options.colors.of(clip).map(|color| color.name())}});
+    // A recorder's take: the file named here is its lead; its other files
+    // hold the rest of the channels (for Resolve, which opens files alone).
+    if let Some(take) = crate::engine::take::read(&clip.path) {
+        let files: Vec<_> =
+            take.members.iter().map(|m| json!({"file": m.path.to_string_lossy(), "suffix": m.suffix})).collect();
+        metadata["navp"]["take"] = json!({"name": take.name, "files": files, "channels": take.channel_names()});
+    }
     if clip.video.is_some() && clip.audio.is_some() {
         metadata["Resolve_OTIO"] = json!({"Link Group ID": group});
     }

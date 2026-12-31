@@ -41,6 +41,12 @@ pub(super) fn channels_of(path: &Path, cfg: &crate::engine::EngineConfig) -> Vec
         all.extend((0..track.channels.max(0) as usize).map(|channel| AudioChannel { stream, channel }));
     }
     let number = |c: &AudioChannel| all.iter().position(|a| a == c).map_or(0, |i| i + 1);
+    // A recorder's take: each channel by the file it comes from (Tr1, TrLR L).
+    let names = crate::engine::take::read(path).map(|take| take.channel_names()).unwrap_or_default();
+    let name = |c: &AudioChannel| match names.get(number(c).wrapping_sub(1)) {
+        Some(name) => name.clone(),
+        None => format!("Ch {}", number(c)),
+    };
     // Channels with the same sound: one row.
     let groups = crate::engine::waveform::identical_channels(path, cfg)
         .inspect_err(|err| log::debug!("channels of {}: {err:#}", path.display()))
@@ -52,8 +58,8 @@ pub(super) fn channels_of(path: &Path, cfg: &crate::engine::EngineConfig) -> Vec
             continue;
         }
         let label = match group.filter(|g| g.len() > 1) {
-            Some(g) => g.iter().map(|c| format!("Ch {}", number(c))).collect::<Vec<_>>().join("/"),
-            None => format!("Ch {}", number(c)),
+            Some(g) => g.iter().map(name).collect::<Vec<_>>().join("/"),
+            None => name(c),
         };
         rows.push(ChannelRow { channel: *c, label });
     }

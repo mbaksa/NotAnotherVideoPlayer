@@ -28,7 +28,7 @@ impl Stamp {
         if !meta.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
         }
-        Ok(Self { size: meta.len(), modified: meta.modified()? })
+        Ok(Self { size: crate::engine::take::stamp_len(path, meta.len()), modified: meta.modified()? })
     }
 }
 

@@ -39,6 +39,13 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// Days since 1970 of `2026-10-06` (or `2026:10:06`, `2026/10/06`).
+pub(super) fn parse_date(text: &str) -> Option<i64> {
+    let mut parts = text.split(['-', ':', '/']).map(|p| p.trim().parse::<i64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    ((1..=12).contains(&month) && (1..=31).contains(&day)).then(|| days_from_civil(year, month, day))
+}
+
 /// `2026-07-05 14:06:58` for wall-clock seconds.
 pub(super) fn format_wall_clock(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400);

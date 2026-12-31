@@ -37,7 +37,8 @@ impl Key {
         let path = path.canonicalize()?;
         let meta = path.metadata()?;
         anyhow::ensure!(meta.is_file(), "not a regular file");
-        Ok(Self { path, size: meta.len(), modified: meta.modified()?, stream, channel: None })
+        let size = super::take::stamp_len(&path, meta.len());
+        Ok(Self { path, size, modified: meta.modified()?, stream, channel: None })
     }
     fn with_channel(mut self, channel: Option<usize>) -> Self {
         self.channel = channel;

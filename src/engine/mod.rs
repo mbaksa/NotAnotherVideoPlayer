@@ -45,6 +45,7 @@ pub mod probe;
 mod spu;
 mod subs;
 mod sync;
+pub mod take;
 pub mod thumbnails;
 pub mod types;
 mod upscale;

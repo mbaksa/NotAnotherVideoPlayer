@@ -29,7 +29,7 @@ pub(crate) fn scan(folder: &Path) -> std::io::Result<FolderScan> {
             if !crate::navp_files::is_navp_folder(&path) {
                 out.folders.push(path);
             }
-        } else if is_media_path(&path) || crate::engine::cdda::is_cue(&path) {
+        } else if (is_media_path(&path) && !crate::engine::take::hidden(&path)) || crate::engine::cdda::is_cue(&path) {
             out.files.push(path);
         }
     }
