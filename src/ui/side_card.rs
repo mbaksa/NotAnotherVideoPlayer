@@ -151,7 +151,7 @@ impl PlayerView {
         let scrub_bitrate = self.playlist_bitrate_target(window, cx).and_then(|(request, fraction, row_top)| {
             self.playlist_bitrate.preview(&request).map(|preview| (preview, fraction, row_top))
         });
-        let mode = super::playlist_thumbnails::PlaylistPreviews::mode(&self.settings);
+        let mode = self.playlist_rows_mode();
         let shows = self.hover_picture_allowed(false);
         let static_side_row = if mode.side() && window.is_window_hovered() && shows && self.drag.is_none() {
             self.playlist_item_at(window.mouse_position())
@@ -235,6 +235,7 @@ impl PlayerView {
             });
         let facts: Vec<String> = hovered_path
             .as_deref()
+            .filter(|_| self.settings.playlist_hover_stream_info)
             .and_then(crate::engine::probe::cached_summary)
             .map(|(video, audio)| video.into_iter().chain(audio).collect())
             .unwrap_or_default();

@@ -1869,6 +1869,13 @@ impl PlayerView {
         if let Some(it) = prev.and_then(|i| self.playlist.items.get(i)) {
             self.resume.forget(&it.source.key());
         }
+        // Gaplessly into another file: at normal speed (a loop keeps it).
+        let another = prev.and_then(|i| self.playlist.items.get(i)).is_none_or(|it| {
+            crate::subclips::playback_of(&it.source).map_or_else(|| it.source.clone(), |(f, _, _)| f) != src
+        });
+        if another && !self.settings.keep_speed_between_files && self.player.speed() != 1.0 {
+            self.player.set_speed(1.0);
+        }
         // A subclip plays its file: the entry is the subclip.
         let played = |s: &MediaSource| crate::subclips::playback_of(s).map_or_else(|| s.clone(), |(f, _, _)| f);
         let idx = match self.armed.take() {
@@ -3496,15 +3503,23 @@ impl PlayerView {
         }
     }
 
+    /// The playlist's search button: its filter shown or hidden. Only one
+    /// search shows at a time: opening it closes the playlists' one.
+    pub(super) fn toggle_playlist_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.playlist_filter_open {
+            self.playlist_filter_open = false;
+            window.focus(&self.playlist_focus);
+            cx.notify();
+        } else {
+            self.playlist_focus_filter(window, cx);
+        }
+    }
+
+    /// F3: the items' search, always (the playlists' one is Shift+F3).
     fn playlist_focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.collection_panel.open
-            && self.playlist_region_shown()
-            && (self.collection_panel.replace_media
-                || self.collection_panel.focus.is_focused(window)
-                || self.browsed_playlist_id().is_some())
-        {
-            self.toggle_collection_filter(window, cx);
-            return;
+        if self.collection_panel.filter_open {
+            self.collection_panel.filter_open = false;
+            self.collection_panel.scroll.0.borrow().base_handle.set_offset(gpui::point(px(0.), px(0.)));
         }
         // Open: F3 again switches between the playing playlist and all of them.
         if self.playlist_filter_open && self.playlist_shown() {
@@ -7669,6 +7684,15 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let Some(item) = self.playlist.items.get(idx).cloned() else { return };
+        // Another file starts at normal speed (a loop of this one keeps it).
+        // (`Playlist::choose` has made it current already: go by what plays.)
+        let playing = self.player.with_state(|st| st.source.clone());
+        let another = playing.is_none_or(|src| {
+            src != crate::subclips::playback_of(&item.source).map_or_else(|| item.source.clone(), |(f, _, _)| f)
+        });
+        if another && !self.settings.keep_speed_between_files && self.player.speed() != 1.0 {
+            self.player.set_speed(1.0);
+        }
         self.thumbnails.waveform.reset();
         self.reset_thumbnails();
         self.save_current_position();
@@ -10221,6 +10245,10 @@ impl PlayerView {
         let color_before = (before.color_transform.clone(), before.log_exposure, self.resolve_last_node_written);
         self.player.set_config(self.engine_config());
         crate::engine::picture_cache::set_limit_mb(self.settings.image_sequence_memory_mb);
+        if crate::engine::audio_alignment::set_tracks_by_look(self.settings.sync_tracks_by_look) {
+            // Sync groups follow it.
+            self.playlist_group_memo.borrow_mut().clear();
+        }
         crate::engine::alpha::set_default(self.settings.backdrop, self.settings.linear_view);
         self.resolve_last_node_written = self.settings.resolve_transform_last_node;
         if color_before

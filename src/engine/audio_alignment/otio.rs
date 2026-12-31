@@ -150,7 +150,7 @@ fn clip_json(
         "unmatched"
     };
     let mut metadata = json!({"navp": {"audio_match": clip.confidence, "stream_index": stream, "timing": timing,
-        "edited": clip.edited, "island": clip.island, "location": clip.location, "drift_ppm": clip.drift_ppm, "drift_error_seconds": clip.drift_error(),
+        "edited": clip.edited, "clock_anchor": clip.clock_anchor, "via_clock": clip.via_clock, "island": clip.island, "location": clip.location, "drift_ppm": clip.drift_ppm, "drift_error_seconds": clip.drift_error(),
         "color": options.colors.of(clip).map(|color| color.name())}});
     // A recorder's take: the file named here is its lead; its other files
     // hold the rest of the channels (for Resolve, which opens files alone).
@@ -221,6 +221,8 @@ mod tests {
             clock_only: false,
             location: None,
             location_reference: false,
+            clock_anchor: false,
+            via_clock: false,
         };
         let mut next = clip.clone();
         next.start = 881 * SYNC_RATE as i64 + 7_000;
@@ -250,6 +252,8 @@ mod tests {
             clock_only: false,
             location: None,
             location_reference: false,
+            clock_anchor: false,
+            via_clock: false,
         };
         let mut next = clip.clone();
         next.start = 98 * (SYNC_RATE as i64 / 25);
@@ -295,6 +299,8 @@ mod tests {
                         clock_only: false,
                         location: None,
                         location_reference: false,
+                        clock_anchor: false,
+                        via_clock: false,
                     }],
                 },
                 SequenceTrack {
@@ -316,6 +322,8 @@ mod tests {
                         clock_only: false,
                         location: None,
                         location_reference: false,
+                        clock_anchor: false,
+                        via_clock: false,
                     }],
                 },
             ],

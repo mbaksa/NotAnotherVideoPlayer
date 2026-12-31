@@ -1072,6 +1072,9 @@ pub struct Settings {
     pub hide_empty_folders: bool,
     /// Files you open start paused (moving on to the next item never does).
     pub start_paused: bool,
+    /// The playback speed carries on to the next file; off, another file
+    /// starts at 1× (a loop of the same one keeps it).
+    pub keep_speed_between_files: bool,
     /// Sequences (.otio) skip the time between recordings.
     pub sequence_skip_gaps: bool,
     /// Kinds of event (`Marker::kind`: a surveillance camera's Person,
@@ -1134,6 +1137,12 @@ pub struct Settings {
     /// cameras' sequences.
     pub sequence_content_only: bool,
     pub surveillance_content_only: bool,
+    /// Under each camera's name in a sequence's pictures, what its file
+    /// playing is: video codec, size, rate, bit depth and chroma, gamma and
+    /// color space, bitrate, and its sound's (`probe::cached_details`). For
+    /// sequences synchronized by sound, and surveillance cameras' sequences.
+    pub sequence_track_info: bool,
+    pub surveillance_track_info: bool,
     /// Pictures of a video played alone wait in the queue prepared for the
     /// whole screen (or as decoded, if smaller), not for the window, and are
     /// fitted to it only as they are shown: sharp at once when the window is
@@ -1217,6 +1226,10 @@ pub struct Settings {
     pub audio_sync_import: bool,
     /// Multicam & Sync: write a .txt report next to an exported synchronized timeline.
     pub sync_report: bool,
+    /// A camera's recordings in another gamma or gamut (S-Log3, S-Cinetone)
+    /// on tracks of their own when synchronizing (and in the playlist's
+    /// sync groups); off, each camera's on one track, in order.
+    pub sync_tracks_by_look: bool,
     /// Multicam & Sync: keep NAVP's script, which imports an exported timeline and colors
     /// its clips, in Resolve's Workspace › Scripts › Edit › Not Another Video Player menu.
     pub sync_resolve_menu: bool,
@@ -1225,6 +1238,8 @@ pub struct Settings {
     pub sync_color_synced: Option<ClipColor>,
     pub sync_color_approximate: Option<ClipColor>,
     pub sync_color_unmatched: Option<ClipColor>,
+    pub sync_color_clock_anchor: Option<ClipColor>,
+    pub sync_color_via_clock: Option<ClipColor>,
     pub bitrate_import_video: bool,
     pub bitrate_import_audio: bool,
     pub waveform_playback_audio: Option<bool>,
@@ -1254,6 +1269,8 @@ pub struct Settings {
     pub playlist_groups_folded: Vec<String>,
     pub playlist_thumbnails: PlaylistThumbnails,
     pub playlist_scrub_bitrate: bool,
+    /// The hover card's lines on the item's video and sound streams.
+    pub playlist_hover_stream_info: bool,
     pub playlist_compact_prefer_title: bool,
     pub playlist_inline_labels: PlaylistLabels,
     pub playlist_thumbnail_times: HashMap<String, f64>,
@@ -1417,6 +1434,7 @@ impl Default for Settings {
             wider_search_skips_camera_files: true,
             hide_empty_folders: true,
             start_paused: false,
+            keep_speed_between_files: false,
             sequence_skip_gaps: true,
             hidden_event_kinds: Vec::new(),
             event_order: Vec::new(),
@@ -1441,6 +1459,8 @@ impl Default for Settings {
             surveillance_windows: Default::default(),
             sequence_content_only: true,
             surveillance_content_only: false,
+            sequence_track_info: false,
+            surveillance_track_info: false,
             full_resolution_single: true,
             full_resolution_multicam: MulticamFullResolution::Adaptive,
             stream_quality: StreamQuality::High,
@@ -1482,11 +1502,14 @@ impl Default for Settings {
             waveform_auto_video: false,
             audio_sync_import: false,
             sync_report: true,
+            sync_tracks_by_look: true,
             sync_resolve_menu: false,
             sync_mark_names: true,
             sync_color_synced: None,
             sync_color_approximate: Some(ClipColor::Orange),
             sync_color_unmatched: Some(ClipColor::Violet),
+            sync_color_clock_anchor: Some(ClipColor::Teal),
+            sync_color_via_clock: Some(ClipColor::Purple),
             waveform_playback_audio: None,
             waveform_playback_video: None,
             filmstrip_auto_video: false,
@@ -1515,6 +1538,7 @@ impl Default for Settings {
             playlist_groups_folded: Vec::new(),
             playlist_thumbnails: PlaylistThumbnails::InlineSide,
             playlist_scrub_bitrate: false,
+            playlist_hover_stream_info: true,
             playlist_compact_prefer_title: true,
             playlist_inline_labels: PlaylistLabels::Both,
             playlist_thumbnail_times: HashMap::new(),
@@ -1634,6 +1658,8 @@ impl Settings {
                 synced: self.sync_color_synced,
                 approximate: self.sync_color_approximate,
                 unmatched: self.sync_color_unmatched,
+                clock_anchor: self.sync_color_clock_anchor,
+                via_clock: self.sync_color_via_clock,
             },
             mark_names: self.sync_mark_names,
             tracks: Default::default(),

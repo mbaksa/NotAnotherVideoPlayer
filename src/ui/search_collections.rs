@@ -228,33 +228,43 @@ impl PlayerView {
             .into_any_element()
     }
 
-    /// Under the playlists' filter: where it looks.
+    /// Beside the playlists' filter: where it looks (one switch, joined by
+    /// a line beneath).
     pub(super) fn collection_filter_scope_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let t = self.theme;
         let all = self.settings.collection_filter_all;
-        let choice = |id: &'static str, label: &'static str, tip: &'static str, this: bool, cx: &mut Context<Self>| {
-            let on = all == this;
-            div()
-                .id(id)
-                .flex_none()
-                .px_2()
-                .py(px(2.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if on { t.accent } else { t.border })
-                .bg(if on { t.accent_soft } else { t.surface_alt })
-                .text_size(px(11.))
-                .cursor_pointer()
-                .hover(|s| s.bg(t.hover))
-                .child(label)
-                .tooltip(super::widgets::tooltip(&super::keymap::hint(tip, &super::actions::CollectionFilter), t))
-                .on_click(cx.listener(move |v, _, _, cx| v.set_collection_filter_all(this, cx)))
-        };
+        let hint = |tip: &str| super::keymap::hint(tip, &super::actions::CollectionFilter);
+        self.scope_group(vec![
+            self.sequence_icon_chip(
+                "coll-filter-this",
+                crate::icons::Icon::ScopeCollection,
+                !all,
+                &hint("This collection: search its playlists"),
+                cx,
+                |v, cx| v.set_collection_filter_all(false, cx),
+            ),
+            self.sequence_icon_chip(
+                "coll-filter-all",
+                crate::icons::Icon::ScopeCollections,
+                all,
+                &hint("All collections: search the playlists of every collection"),
+                cx,
+                |v, cx| v.set_collection_filter_all(true, cx),
+            ),
+        ])
+        .into_any_element()
+    }
+
+    /// Switches that are one choice, joined by a line beneath (as a
+    /// sequence's locations).
+    pub(super) fn scope_group(&self, chips: Vec<gpui::AnyElement>) -> gpui::Div {
         div()
+            .flex_none()
             .flex()
-            .gap_1()
-            .child(choice("coll-filter-this", "This collection", "Search this collection's playlists", false, cx))
-            .child(choice("coll-filter-all", "All collections", "Search the playlists of every collection", true, cx))
-            .into_any_element()
+            .items_center()
+            .gap(px(2.))
+            .pb(px(1.))
+            .border_b_2()
+            .border_color(self.theme.accent_soft)
+            .children(chips)
     }
 }

@@ -1232,6 +1232,8 @@ struct LaneLook {
     microphones: Vec<bool>,
     /// Waveforms of the upper half only (`Settings::half_waveform`).
     half_wave: bool,
+    /// The synchronization colors now (Preferences), over those written.
+    sync_colors: crate::engine::audio_alignment::Colors,
     /// The bottom strip of video lanes their sound's envelope takes, below
     /// the pictures (`sequence_wave_strip`), or none.
     wave_strip: f32,
@@ -2857,6 +2859,65 @@ impl PlayerView {
         self.sequence.as_ref()?.heard()
     }
 
+    /// What a camera's label shows besides its name, from the file its
+    /// player plays: its color transform (LUT), a surveillance camera's
+    /// stream (HQ/LQ), and with "Show extended info" what the file is.
+    fn cell_badges(&self, player: &Player, records: bool) -> CellBadges {
+        let lut = player.color_transform().map(|r| r.label);
+        let path = player
+            .with_state(|s| match &s.source {
+                Some(crate::engine::MediaSource::File(path)) => Some(path.clone()),
+                _ => None,
+            })
+            .filter(|_| records);
+        // A surveillance camera's stream shown (HQ/LQ), from the file playing.
+        let stream = path
+            .as_deref()
+            .and_then(crate::engine::audio_alignment::is_low_stream)
+            .map(|low| if low { "LQ" } else { "HQ" });
+        let info = path
+            .filter(|_| self.sequence_track_info())
+            .and_then(|path| crate::engine::probe::cached_details(&path))
+            .filter(|(video, audio)| video.is_some() || audio.is_some());
+        (lut, stream, info)
+    }
+
+    /// Whether "Show extended info" is on for this kind of sequence.
+    pub(super) fn sequence_track_info(&self) -> bool {
+        match &self.sequence {
+            Some(seq) if seq.surveillance() => self.settings.surveillance_track_info,
+            Some(_) => self.settings.sequence_track_info,
+            None => false,
+        }
+    }
+
+    fn sequence_toggle_track_info(&mut self, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_ref() else { return };
+        if seq.surveillance() {
+            self.settings.surveillance_track_info = !self.settings.surveillance_track_info;
+        } else {
+            self.settings.sequence_track_info = !self.settings.sequence_track_info;
+        }
+        self.settings.save();
+        cx.notify();
+    }
+
+    /// With one camera shown (no grid) and "Show extended info" on: its
+    /// label, over the whole picture.
+    pub(super) fn sequence_single_label(&self) -> Option<(usize, String, CellBadges)> {
+        let seq = self.sequence.as_ref().filter(|s| !s.grid)?;
+        if !self.sequence_track_info() {
+            return None;
+        }
+        let (camera, player) = self.sequence_chosen();
+        let camera = camera?;
+        let t = seq.position(&self.player);
+        let records = seq.cameras[camera].video.and_then(|track| seq.model.clip_at(track, t)).is_some();
+        let badges = self.cell_badges(player, records);
+        badges.2.as_ref()?;
+        Some((camera, seq.cameras[camera].name.clone(), badges))
+    }
+
     pub(super) fn sequence_grid_cells(&self) -> Option<Vec<GridCell>> {
         let seq = self.sequence.as_ref().filter(|s| s.grid)?;
         let t = seq.position(&self.player);
@@ -2880,18 +2941,8 @@ impl PlayerView {
                         None => &self.player,
                     };
                     let setter: SizeSetter = Box::new(player.sizes_setter());
-                    let lut = player.color_transform().map(|r| r.label);
-                    // A surveillance camera's stream shown (HQ/LQ), from the file playing.
-                    let stream = player
-                        .with_state(|s| match &s.source {
-                            Some(crate::engine::MediaSource::File(path)) => {
-                                crate::engine::audio_alignment::is_low_stream(path)
-                            }
-                            _ => None,
-                        })
-                        .filter(|_| records)
-                        .map(|low| if low { "LQ" } else { "HQ" });
-                    (camera, seq.cameras[camera].name.clone(), records, waiting, (lut, stream), setter)
+                    let badges = self.cell_badges(player, records);
+                    (camera, seq.cameras[camera].name.clone(), records, waiting, badges, setter)
                 })
                 .collect(),
         )
@@ -4271,6 +4322,18 @@ impl PlayerView {
                     |this, cx| this.sequence_toggle_recording_only(cx),
                 ))
             })
+            .child(self.sequence_icon_chip(
+                "seq-track-info",
+                Icon::Info,
+                self.sequence_track_info(),
+                if seq.surveillance() {
+                    "Show extended info: under each camera's name, its file's video (codec, size, frame rate, bit depth, chroma, gamma and color space, bitrate) and sound (for surveillance cameras' sequences)"
+                } else {
+                    "Show extended info: under each camera's name, its file's video (codec, size, frame rate, bit depth, chroma, gamma and color space, bitrate) and sound (for synchronized sequences)"
+                },
+                cx,
+                |this, cx| this.sequence_toggle_track_info(cx),
+            ))
             .when(seq.two_streams, |d| {
                 let (label, what) = quality_label(self.settings.stream_quality);
                 d.child(
@@ -5088,6 +5151,7 @@ impl PlayerView {
                 .map(|row| seq.row_channel(row).is_some_and(|c| seq.is_microphone(seq.rows[row], c.channel)))
                 .collect(),
             half_wave: self.settings.half_waveform,
+            sync_colors: self.settings.sync_export_options().colors,
             wave_strip: self.sequence_wave_strip(lane),
             breaks: seq.location_breaks(),
             hidden: self.settings.hidden_event_kinds.clone(),
@@ -5545,7 +5609,7 @@ impl PlayerView {
     }
 
     /// A switch in the timeline's header as an icon, lit when on.
-    fn sequence_icon_chip(
+    pub(super) fn sequence_icon_chip(
         &self,
         id: &'static str,
         icon: Icon,
@@ -6176,7 +6240,11 @@ fn paint_lanes(
                 }
                 continue;
             }
-            let base = clip.color.as_deref().and_then(clip_color).unwrap_or(default);
+            let named = match look.sync_colors.now(clip) {
+                Some(now) => now.map(crate::engine::audio_alignment::ClipColor::name),
+                None => clip.color.as_deref(),
+            };
+            let base = named.and_then(clip_color).unwrap_or(default);
             let color = dim(rgb(base).into());
             row_rect(x, y + 3., w, lane - 6., color);
             if let Some(wave) = look.waves.get(&clip.path) {
@@ -6286,7 +6354,11 @@ fn paint_lanes(
 /// whether its picture is from before a jump still under way, the color
 /// transform applied to it, and the size setter of the player drawing it.
 /// A grid cell: camera, name, records, waiting, (LUT label, stream shown), sizes.
-pub(super) type GridCell = (usize, String, bool, bool, (Option<String>, Option<&'static str>), SizeSetter);
+/// A camera label's LUT, stream shown (HQ/LQ) and extended info (a line on
+/// the video, one on the sound).
+pub(super) type CellBadges = (Option<String>, Option<&'static str>, Option<(Option<String>, Option<String>)>);
+
+pub(super) type GridCell = (usize, String, bool, bool, CellBadges, SizeSetter);
 
 /// Sets a grid camera's sizes: its cell's, and the whole picture's, which
 /// the focus key may make it (`Controls::room_size`).

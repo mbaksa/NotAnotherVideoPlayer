@@ -103,6 +103,11 @@ pub enum Icon {
     /// cell empty, dashed).
     GridRecording,
     ContentOnly,
+    /// Item search's scopes (NAVP's own): the playing playlist (a list),
+    /// this collection (a stack of lists), every collection (two stacks).
+    ScopePlaylist,
+    ScopeCollection,
+    ScopeCollections,
     Barcode,
     Copy,
     LinkedFolder,
@@ -191,6 +196,9 @@ impl Icon {
             TimeWindow => "navp-time-window",
             GridRecording => "navp-grid-recording",
             ContentOnly => "navp-content-only",
+            ScopePlaylist => "navp-scope-playlist",
+            ScopeCollection => "navp-scope-collection",
+            ScopeCollections => "navp-scope-collections",
             Barcode => "navp-barcode",
             LinkedFolder => "navp-linked-folder",
             ControlsBeside => "view-bottom-pane",
@@ -333,6 +341,9 @@ const ALL: &[Icon] = &[
     Icon::TimeWindow,
     Icon::GridRecording,
     Icon::ContentOnly,
+    Icon::ScopePlaylist,
+    Icon::ScopeCollection,
+    Icon::ScopeCollections,
     Icon::Barcode,
     Icon::Copy,
     Icon::LinkedFolder,
@@ -572,6 +583,15 @@ impl AssetSource for Assets {
             if name == "navp-content-only" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4v16M20.5 4v16"/><rect x="6.5" y="7" width="7" height="3.5" rx="0.8" fill="currentColor" stroke="none"/><rect x="10" y="13.5" width="7.5" height="3.5" rx="0.8" fill="currentColor" stroke="none"/></svg>"#)));
             }
+            if name == "navp-scope-playlist" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h12M9 12h12M9 18h12"/><circle cx="4.5" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4.5" cy="18" r="1.3" fill="currentColor" stroke="none"/></svg>"#)));
+            }
+            if name == "navp-scope-collection" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4.5h13.5V16"/><path d="M5 7h13v11.5"/><rect x="2.5" y="9.5" width="13" height="11" rx="1"/><path d="M5.5 13.5h7M5.5 16.5h7" stroke-width="1.4"/></svg>"#)));
+            }
+            if name == "navp-scope-collections" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h7.5V15M15.5 5.5H23V15"/><rect x="1" y="8.5" width="8.5" height="10" rx="1"/><rect x="12.5" y="8.5" width="8.5" height="10" rx="1"/><path d="M3 12.5h4.5M3 15h4.5M14.5 12.5H19M14.5 15H19" stroke-width="1.2"/></svg>"#)));
+            }
             if name == "navp-barcode" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path stroke-width="2" d="M3 5v14M9 5v14M15 5v14M21 5v14"/><path d="M6 5v14M12 5v14M18 5v14"/></svg>"#)));
             }
@@ -634,6 +654,9 @@ impl AssetSource for Assets {
             "navp-autohide-controls",
             "navp-content-only",
             "navp-time-window",
+            "navp-scope-playlist",
+            "navp-scope-collection",
+            "navp-scope-collections",
         ] {
             let asset = format!("icons/{name}.svg");
             if asset.starts_with(path) && !BUNDLED_ICONS.iter().any(|(n, _)| *n == name) {

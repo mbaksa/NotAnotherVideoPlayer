@@ -1196,6 +1196,11 @@ impl PlayerView {
         self.stop_playlist_pan();
         self.collection_panel.clear_scrub();
         self.collection_panel.filter_open = !self.collection_panel.filter_open;
+        // Only one search shows at a time: opening this one closes the
+        // items' one.
+        if self.collection_panel.filter_open {
+            self.playlist_filter_open = false;
+        }
         // Opening or closing the filter must not change the browsed playlist.
         self.collection_panel.scroll.0.borrow().base_handle.set_offset(point(px(0.), px(0.)));
         if self.collection_panel.filter_open {
@@ -2255,14 +2260,17 @@ impl PlayerView {
             },
             cx,
         );
-        let search = self.icon_button(
-            "collection-panel-filter",
-            Icon::Search,
-            "Filter playlists",
-            t,
-            |this, _, w, cx| this.toggle_collection_filter(w, cx),
-            cx,
-        );
+        let search = self
+            .icon_button(
+                "collection-panel-filter",
+                Icon::Search,
+                &super::keymap::hint("Filter playlists", &super::actions::CollectionFilter),
+                t,
+                |this, _, w, cx| this.toggle_collection_filter(w, cx),
+                cx,
+            )
+            // Pressed while the filter shows: a click again hides it.
+            .when(self.collection_panel.filter_open, |d| d.bg(t.accent_soft));
         let refresh = self.icon_button(
             "collection-panel-refresh",
             Icon::Reset,
@@ -2425,11 +2433,24 @@ impl PlayerView {
                         .px_2()
                         .py_1()
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .gap_1()
                         .border_b_1()
                         .border_color(t.chrome_border)
-                        .child(input)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h(px(24.))
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .rounded(px(5.))
+                                .bg(t.surface_alt)
+                                .border_1()
+                                .border_color(t.border)
+                                .child(input),
+                        )
                         .child(scope_row),
                 )
             })

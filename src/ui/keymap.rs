@@ -272,6 +272,9 @@ pub fn apply(cx: &mut App, overrides: &BTreeMap<String, Vec<String>>) {
             } else if matches!(c.id, "PlaylistFilter" | "CollectionFilter") {
                 bindings.push((c.bind)(k, Some(PLAYLIST_CTX)));
                 bindings.push((c.bind)(k, Some("EditingText")));
+                // Typing in the playlists' filter: Shift+F3 again switches
+                // where it looks, F3 opens the items' search instead.
+                bindings.push((c.bind)(k, Some("EditingCollectionText")));
             }
         }
         current.insert(c.id, keys);

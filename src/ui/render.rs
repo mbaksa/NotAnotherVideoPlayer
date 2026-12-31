@@ -1076,10 +1076,29 @@ impl PlayerView {
         // Laid out from the video area of this very layout, as the pictures
         // are (`Picture` reads it in prepaint): from the last one they lagged
         // a frame behind them entering and leaving fullscreen.
-        if grid_n > 0 {
+        let single = if grid_n == 0 { self.sequence_single_label() } else { None };
+        if grid_n > 0 || single.is_some() {
             let player = cx.entity().downgrade();
-            let labels =
-                GridLabels { labels: grid_labels, n: grid_n, focus: grid_focus, inset: grid_inset, chosen, heard };
+            let labels = match single {
+                Some((camera, name, badges)) => GridLabels {
+                    labels: vec![(camera, name, true, false, badges)],
+                    n: 1,
+                    focus: None,
+                    inset: grid_inset,
+                    chosen,
+                    heard,
+                    single: true,
+                },
+                None => GridLabels {
+                    labels: grid_labels,
+                    n: grid_n,
+                    focus: grid_focus,
+                    inset: grid_inset,
+                    chosen,
+                    heard,
+                    single: false,
+                },
+            };
             root = root.child(
                 canvas(
                     move |area, window, cx| {
@@ -2710,8 +2729,21 @@ impl PlayerView {
 
     // ───────────────────────── playlist panel ─────────────────────────
 
+    /// How the playlist's rows show their items: as set, or titles alone
+    /// while its filter is open on the playing playlist with Compact on.
+    pub(super) fn playlist_rows_mode(&self) -> crate::settings::PlaylistThumbnails {
+        if self.playlist_filter_open
+            && self.settings.playlist_filter_compact
+            && self.settings.playlist_filter_scope == crate::settings::ItemSearchScope::Playlist
+        {
+            crate::settings::PlaylistThumbnails::None
+        } else {
+            super::playlist_thumbnails::PlaylistPreviews::mode(&self.settings)
+        }
+    }
+
     pub(super) fn playlist_row_height(&self) -> f32 {
-        if super::playlist_thumbnails::PlaylistPreviews::mode(&self.settings).inline() { 52.0 } else { ROW_H }
+        if self.playlist_rows_mode().inline() { 52.0 } else { ROW_H }
     }
 
     pub(super) fn playlist_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2877,23 +2909,18 @@ impl PlayerView {
                         cx.stop_propagation();
                     })),
             )
-            .child(self.icon_button(
-                "pl-search",
-                Icon::Search,
-                &keymap::hint("Filter playlist", &PlaylistFilter),
-                t,
-                |this, _, window, cx| {
-                    this.playlist_filter_open = !this.playlist_filter_open;
-                    if this.playlist_filter_open {
-                        let input = this.input("playlist_filter", "Filter playlist…", window, cx);
-                        window.focus(&input.focus_handle(cx));
-                    } else {
-                        window.focus(&this.playlist_focus);
-                    }
-                    cx.notify();
-                },
-                cx,
-            ))
+            .child(
+                self.icon_button(
+                    "pl-search",
+                    Icon::Search,
+                    &keymap::hint("Filter playlist", &PlaylistFilter),
+                    t,
+                    |this, _, window, cx| this.toggle_playlist_filter(window, cx),
+                    cx,
+                )
+                // Pressed while the filter shows: a click again hides it.
+                .when(self.playlist_filter_open, |d| d.bg(t.accent_soft)),
+            )
             .child(
                 self.icon_button(
                     "pl-order-lock",
@@ -2962,81 +2989,72 @@ impl PlayerView {
         let scope = self.settings.playlist_filter_scope;
         let search_row = filter_input.map(|input| {
             use crate::settings::ItemSearchScope as S;
-            let choice = |id: &'static str, label: &'static str, tip: &'static str, this: S, cx: &mut Context<Self>| {
-                let on = scope == this;
-                div()
-                    .id(id)
-                    .flex_none()
-                    .px_2()
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(if on { t.accent } else { t.border })
-                    .bg(if on { t.accent_soft } else { t.surface_alt })
-                    .text_size(px(11.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .child(label)
-                    .tooltip(super::widgets::tooltip(&keymap::hint(tip, &PlaylistFilter), t))
-                    .on_click(cx.listener(move |v, _, _, cx| v.set_filter_scope(this, cx)))
-            };
+            let hint = |tip: &str| keymap::hint(tip, &PlaylistFilter);
             let compact = self.settings.playlist_filter_compact;
+            // The field, and at its right where it looks (one switch,
+            // joined by a line beneath) and Compact.
             div()
+                .px_2()
+                .py_1()
                 .flex()
-                .flex_col()
+                .items_center()
+                .gap_1()
                 .border_b_1()
                 .border_color(t.chrome_border)
-                .child(div().px_2().pt_1().child(input))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(24.))
                         .px_2()
-                        .py_1()
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .child(choice(
-                            "pl-filter-playlist",
-                            "Current playlist",
-                            "Search the playing playlist's items",
-                            S::Playlist,
-                            cx,
-                        ))
-                        .child(choice(
-                            "pl-filter-collection",
-                            "This collection",
-                            "Search the items of every playlist in this collection",
-                            S::Collection,
-                            cx,
-                        ))
-                        .child(choice(
-                            "pl-filter-collections",
-                            "All collections",
-                            "Search the items of every playlist in every collection",
-                            S::AllCollections,
-                            cx,
-                        ))
-                        .child(div().flex_1())
-                        .when(scope != S::Playlist, |d| {
-                            d.child(
-                                div()
-                                    .id("pl-filter-compact")
-                                    .flex_none()
-                                    .p(px(3.))
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(if compact { t.accent } else { t.border })
-                                    .bg(if compact { t.accent_soft } else { t.surface_alt })
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(t.hover))
-                                    .child(icon(Icon::CompactRows, px(14.), if compact { t.accent } else { t.text }))
-                                    .tooltip(super::widgets::tooltip(
-                                        "Compact: the items found as titles alone, without thumbnails",
-                                        t,
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_all_search_compact(cx))),
-                            )
-                        }),
+                        .rounded(px(5.))
+                        .bg(t.surface_alt)
+                        .border_1()
+                        .border_color(t.border)
+                        .child(input),
                 )
+                .child(
+                    self.scope_group(
+                        [
+                            (
+                                "pl-filter-playlist",
+                                Icon::ScopePlaylist,
+                                scope == S::Playlist,
+                                hint("Current playlist: search the playing playlist's items"),
+                                S::Playlist,
+                            ),
+                            (
+                                "pl-filter-collection",
+                                Icon::ScopeCollection,
+                                scope == S::Collection,
+                                hint("This collection: search the items of every playlist in it"),
+                                S::Collection,
+                            ),
+                            (
+                                "pl-filter-collections",
+                                Icon::ScopeCollections,
+                                scope == S::AllCollections,
+                                hint("All collections: search the items of every playlist in every collection"),
+                                S::AllCollections,
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(id, icon, on, tip, this)| {
+                            self.sequence_icon_chip(id, icon, on, &tip, cx, move |v, cx| v.set_filter_scope(this, cx))
+                        })
+                        .collect(),
+                    ),
+                )
+                .child(self.sequence_icon_chip(
+                    "pl-filter-compact",
+                    Icon::CompactRows,
+                    compact,
+                    "Compact: the items found as titles alone, without thumbnails",
+                    cx,
+                    |this, cx| this.toggle_all_search_compact(cx),
+                ))
                 .into_any_element()
         });
         let current = self.playlist.current;
@@ -3073,7 +3091,7 @@ impl PlayerView {
                     badge_entries.push(entry);
                 }
                 this.cache_badges.retain_visible(badge_entries);
-                let audio_playlist = if this.settings.playlist_thumbnails != crate::settings::PlaylistThumbnails::None {
+                let audio_playlist = if this.playlist_rows_mode() != crate::settings::PlaylistThumbnails::None {
                     this.playlist_library.active_playlist_id()
                 } else {
                     None
@@ -3094,7 +3112,7 @@ impl PlayerView {
                 }
                 // Rows' own pictures: shown in them, or (side preview on hover)
                 // beside them for an item without filmstrip pictures.
-                let mode = super::playlist_thumbnails::PlaylistPreviews::mode(&this.settings);
+                let mode = this.playlist_rows_mode();
                 if mode.reads_row_pictures() {
                     use super::playlist_thumbnails::{PREFETCH_ROWS, RepresentativeRow};
                     let row = |i| {
@@ -3132,7 +3150,7 @@ impl PlayerView {
                         let i = filtered[display_index];
                         let it = &this.playlist.items[i];
                         let is_cur = current == Some(i);
-                        let mode = super::playlist_thumbnails::PlaylistPreviews::mode(&this.settings);
+                        let mode = this.playlist_rows_mode();
                         let labels = if mode.inline() {
                             this.settings.playlist_inline_labels
                         } else if this.settings.playlist_compact_prefer_title {
@@ -5619,7 +5637,7 @@ impl PlayerView {
             || cx.has_active_drag()
             || self.playlist_pan.is_some()
             || (!detached && !window.is_window_hovered())
-            || (!super::playlist_thumbnails::PlaylistPreviews::mode(&self.settings).scrubbing()
+            || (!self.playlist_rows_mode().scrubbing()
                 && self.menu.as_ref().and_then(|m| m.playlist_item).is_none())
             // Its bounds are in the playlist's window when that is apart:
             // this window's pointer says nothing about them (that window
@@ -6060,8 +6078,9 @@ fn video_cache_label(spec: crate::engine::thumbnails::ThumbnailSpec) -> String {
     format!("Cached filmstrip: {} x {} px, {} requested samples", spec.width, spec.height, spec.count)
 }
 
-/// A cell's camera, name, records, waiting, LUT label and stream shown.
-type GridLabel = (usize, String, bool, bool, (Option<String>, Option<&'static str>));
+/// A cell's camera, name, records, waiting, and badges (LUT label, stream
+/// shown, extended info).
+type GridLabel = (usize, String, bool, bool, super::sequence_view::CellBadges);
 
 /// What a sequence's grid shows over its cameras' pictures (see `grid_labels`).
 struct GridLabels {
@@ -6071,6 +6090,9 @@ struct GridLabels {
     inset: super::picture::Corner,
     chosen: Option<usize>,
     heard: Option<usize>,
+    /// One camera shown alone, labelled for its extended info: the label
+    /// only, no clicks (the picture's own go on).
+    single: bool,
 }
 
 impl PlayerView {
@@ -6078,14 +6100,15 @@ impl PlayerView {
     /// `whole` (the video area, at the origin).
     fn grid_labels(&mut self, whole: Bounds<Pixels>, labels: GridLabels, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let GridLabels { labels: grid_labels, n: grid_n, focus: grid_focus, inset: grid_inset, chosen, heard } = labels;
+        let GridLabels { labels: grid_labels, n: grid_n, focus: grid_focus, inset: grid_inset, chosen, heard, single } =
+            labels;
         let mut cells_root = div().relative().size_full();
         let mut cells: Vec<_> = grid_labels.into_iter().enumerate().collect();
         // The large cell beneath, so the small ones over it take their clicks.
         cells.sort_by_key(|(i, _)| Some(*i) != grid_focus);
-        for (i, (camera, name, records, waiting, (lut, stream))) in cells {
-            let cell = super::picture::grid_cell(whole, grid_n, grid_focus, grid_inset, i);
-            let picked = chosen == Some(camera);
+        for (i, (camera, name, records, waiting, (lut, stream, info))) in cells {
+            let cell = if single { whole } else { super::picture::grid_cell(whole, grid_n, grid_focus, grid_inset, i) };
+            let picked = chosen == Some(camera) && !single;
             let small = grid_focus.is_some_and(|f| f != i);
             cells_root = cells_root.child(
                 div()
@@ -6099,68 +6122,94 @@ impl PlayerView {
                     .flex_col()
                     .justify_between()
                     .child(
-                        div().flex().child(
-                            div()
-                                .m_1()
-                                .px(px(if small { 4. } else { 8. }))
-                                .py(px(1.))
-                                .rounded(px(3.))
-                                .flex()
-                                .items_center()
-                                .gap(px(if small { 3. } else { 5. }))
-                                .min_w_0()
-                                .bg(gpui::rgba(if picked { 0xe8803acc } else { 0x000000a0 }))
-                                .text_size(px(if small { 10. } else { 12. }))
-                                .text_color(gpui::white())
-                                // The camera heard now.
-                                .when(heard == Some(camera), |d| {
-                                    d.child(super::widgets::icon(
-                                        crate::icons::Icon::VolumeHigh,
-                                        px(if small { 10. } else { 12. }),
-                                        gpui::white(),
-                                    ))
-                                })
-                                .child(div().truncate().child(format!("{} · {name}", camera + 1)))
-                                // A color transform (LUT) applied to its picture.
-                                .when_some(lut, |d, label| {
-                                    d.child(
-                                        div()
-                                            .id(("grid-lut", i))
-                                            .flex_none()
-                                            .px(px(3.))
-                                            .rounded(px(2.))
-                                            .border_1()
-                                            .border_color(gpui::rgba(0xffffffb0))
-                                            .text_size(px(if small { 8. } else { 9. }))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child("LUT")
-                                            .tooltip(tooltip(format!("Color transform: {label}"), t)),
-                                    )
-                                })
-                                // A surveillance camera's stream shown.
-                                .when_some(stream, |d, label| {
-                                    d.child(
-                                        div()
-                                            .id(("grid-stream", i))
-                                            .flex_none()
-                                            .px(px(3.))
-                                            .rounded(px(2.))
-                                            .border_1()
-                                            .border_color(gpui::rgba(0xffffffb0))
-                                            .text_size(px(if small { 8. } else { 9. }))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(label)
-                                            .tooltip(tooltip(
-                                                if label == "LQ" {
-                                                    "Shown from the camera's smaller stream"
-                                                } else {
-                                                    "Shown from the camera's main stream"
-                                                },
-                                                t,
-                                            )),
-                                    )
-                                }),
-                        ),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .child(
+                                div()
+                                    .m_1()
+                                    .px(px(if small { 4. } else { 8. }))
+                                    .py(px(1.))
+                                    .rounded(px(3.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(if small { 3. } else { 5. }))
+                                    .min_w_0()
+                                    .bg(gpui::rgba(if picked { 0xe8803acc } else { 0x000000a0 }))
+                                    .text_size(px(if small { 10. } else { 12. }))
+                                    .text_color(gpui::white())
+                                    // The camera heard now.
+                                    .when(heard == Some(camera), |d| {
+                                        d.child(super::widgets::icon(
+                                            crate::icons::Icon::VolumeHigh,
+                                            px(if small { 10. } else { 12. }),
+                                            gpui::white(),
+                                        ))
+                                    })
+                                    .child(div().truncate().child(format!("{} · {name}", camera + 1)))
+                                    // A color transform (LUT) applied to its picture.
+                                    .when_some(lut, |d, label| {
+                                        d.child(
+                                            div()
+                                                .id(("grid-lut", i))
+                                                .flex_none()
+                                                .px(px(3.))
+                                                .rounded(px(2.))
+                                                .border_1()
+                                                .border_color(gpui::rgba(0xffffffb0))
+                                                .text_size(px(if small { 8. } else { 9. }))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .child("LUT")
+                                                .tooltip(tooltip(format!("Color transform: {label}"), t)),
+                                        )
+                                    })
+                                    // A surveillance camera's stream shown.
+                                    .when_some(stream, |d, label| {
+                                        d.child(
+                                            div()
+                                                .id(("grid-stream", i))
+                                                .flex_none()
+                                                .px(px(3.))
+                                                .rounded(px(2.))
+                                                .border_1()
+                                                .border_color(gpui::rgba(0xffffffb0))
+                                                .text_size(px(if small { 8. } else { 9. }))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .child(label)
+                                                .tooltip(tooltip(
+                                                    if label == "LQ" {
+                                                        "Shown from the camera's smaller stream"
+                                                    } else {
+                                                        "Shown from the camera's main stream"
+                                                    },
+                                                    t,
+                                                )),
+                                        )
+                                    }),
+                            )
+                            // "Show extended info": what the file playing is.
+                            .when_some(info, |d, (video, audio)| {
+                                d.child(
+                                    div()
+                                        .mx_1()
+                                        .px(px(if small { 4. } else { 8. }))
+                                        .py(px(2.))
+                                        .rounded(px(3.))
+                                        .max_w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .bg(gpui::rgba(0x000000a0))
+                                        .text_size(px(if small { 9. } else { 11. }))
+                                        .text_color(gpui::rgba(0xffffffd8))
+                                        .children(
+                                            [video, audio]
+                                                .into_iter()
+                                                .flatten()
+                                                .map(|line| div().truncate().child(line)),
+                                        ),
+                                )
+                            }),
                     )
                     .when(records && waiting, |d| {
                         d.child(
@@ -6186,25 +6235,27 @@ impl PlayerView {
                                 .child("No recording"),
                         )
                     })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            // Keys go to the player, not a playlist focused before.
-                            window.focus(&this.focus);
+                    .when(!single, |d| {
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                // Keys go to the player, not a playlist focused before.
+                                window.focus(&this.focus);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                        }),
-                    )
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        if ev.click_count() > 1 {
-                            // A double click goes to and from fullscreen, as on any picture.
-                            if this.settings.double_click_fullscreen {
-                                window.toggle_fullscreen();
+                            if ev.click_count() > 1 {
+                                // A double click goes to and from fullscreen, as on any picture.
+                                if this.settings.double_click_fullscreen {
+                                    window.toggle_fullscreen();
+                                }
+                            } else {
+                                this.sequence_set_camera(camera, cx);
                             }
-                        } else {
-                            this.sequence_set_camera(camera, cx);
-                        }
-                    })),
+                        }))
+                    }),
             );
         }
         cells_root.into_any_element()

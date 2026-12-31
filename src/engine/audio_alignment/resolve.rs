@@ -94,14 +94,50 @@ pub(crate) struct Colors {
     pub synced: Option<ClipColor>,
     pub approximate: Option<ClipColor>,
     pub unmatched: Option<ClipColor>,
+    /// Placed by its device's clock, with others found by sound from it.
+    pub clock_anchor: Option<ClipColor>,
+    /// Found by sound from a clip placed by its clock.
+    pub via_clock: Option<ClipColor>,
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self {
+            synced: None,
+            approximate: Some(ClipColor::Orange),
+            unmatched: Some(ClipColor::Violet),
+            clock_anchor: Some(ClipColor::Teal),
+            via_clock: Some(ClipColor::Purple),
+        }
+    }
 }
 
 impl Colors {
+    /// The color a clip of a synchronized sequence has with these colors,
+    /// from how it was placed; `None` for a clip NAVP didn't place (its own
+    /// color stands). The viewer draws with this, so a change of colors in
+    /// Preferences shows at once in sequences already made.
+    pub(crate) fn now(&self, clip: &crate::sequence::Clip) -> Option<Option<ClipColor>> {
+        Some(match clip.timing.as_deref()? {
+            "unmatched" | "camera_clock" => self.unmatched,
+            "recording_timestamp" if clip.clock_anchor => self.clock_anchor,
+            "recording_timestamp" => self.approximate,
+            "audio" | "island" if clip.edited => self.approximate,
+            "audio" | "island" if clip.via_clock => self.via_clock,
+            "audio" | "island" | "file_name_time" => self.synced,
+            _ => return None,
+        })
+    }
+
     pub(super) fn of(&self, clip: &SequenceClip) -> Option<ClipColor> {
         if !clip.placed() {
             self.unmatched
+        } else if clip.timestamp_aligned && clip.clock_anchor {
+            self.clock_anchor
         } else if clip.approximate() {
             self.approximate
+        } else if clip.via_clock {
+            self.via_clock
         } else {
             self.synced
         }
@@ -144,8 +180,10 @@ mod tests {
             clock_only: false,
             location: None,
             location_reference: false,
+            clock_anchor: false,
+            via_clock: false,
         };
-        let colors = Colors { synced: None, approximate: Some(ClipColor::Orange), unmatched: Some(ClipColor::Violet) };
+        let colors = Colors::default();
         assert_eq!(colors.of(&clip), None);
         clip.edited = true;
         assert_eq!(colors.of(&clip), Some(ClipColor::Orange));

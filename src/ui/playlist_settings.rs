@@ -915,6 +915,19 @@ impl PlayerView {
         if menu.playlist_settings && !menu.playlist_properties {
             body = body
                 .child(self.timeline_panel_toggle(
+                    "playlist-panel-stream-info",
+                    "Stream info on hover",
+                    self.settings.playlist_hover_stream_info,
+                    true,
+                    "The video's and sound's formats under the picture on hover (codec, size, frame rate, bits, channels).",
+                    |this, _, _, cx| {
+                        this.settings.playlist_hover_stream_info = !this.settings.playlist_hover_stream_info;
+                        this.settings.save();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(self.timeline_panel_toggle(
                     "playlist-panel-scrub-bitrate",
                     "Bitrate while scrubbing",
                     self.settings.playlist_scrub_bitrate,

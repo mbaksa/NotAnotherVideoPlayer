@@ -65,10 +65,14 @@ fn status(clip: &SequenceClip) -> &'static str {
         "audio, only with its island"
     } else if clip.file_name_time {
         "file-name time"
+    } else if clip.timestamp_aligned && clip.clock_anchor {
+        "approximate: recording time, anchor"
     } else if clip.timestamp_aligned {
         "approximate: recording time"
     } else if clip.edited {
         "approximate: edited clip"
+    } else if clip.via_clock {
+        "audio, from a clip placed by its clock"
     } else {
         "audio"
     }
@@ -242,6 +246,8 @@ mod tests {
             clock_only: false,
             location: None,
             location_reference: false,
+            clock_anchor: false,
+            via_clock: false,
         }
     }
 

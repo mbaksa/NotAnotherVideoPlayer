@@ -217,7 +217,7 @@ impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             report: true,
-            colors: Colors { synced: None, approximate: Some(ClipColor::Orange), unmatched: Some(ClipColor::Violet) },
+            colors: Colors::default(),
             mark_names: true,
             tracks: HashMap::new(),
             stop: None,
@@ -301,6 +301,12 @@ struct SequenceClip {
     location: Option<String>,
     /// Its location's reference: the clip its synchronization started from.
     location_reference: bool,
+    /// Placed by its device's clock, and others were found by sound from it.
+    clock_anchor: bool,
+    /// Synchronized by sound to a clip placed by its clock (`clock_anchor`),
+    /// or to one so synchronized: in step with it, but where it is on the
+    /// timeline is only as good as that clock.
+    via_clock: bool,
 }
 
 impl SequenceClip {
@@ -705,6 +711,8 @@ pub(crate) fn synchronize_to_target(
         let c = &mut source.clip;
         c.start = (clip.start * waveform::SYNC_RATE as f64).round() as i64;
         c.drift_ppm = clip.drift.map(|(ppm, _)| ppm);
+        c.clock_anchor = clip.clock_anchor;
+        c.via_clock = clip.via_clock;
         let timing = clip.timing.as_deref();
         match timing {
             Some("audio") => c.confidence = Some(clip.confidence.unwrap_or(1.0) as f32),
@@ -1154,6 +1162,8 @@ pub(crate) fn sequence_from_names_to_otio(
                 clock_only: false,
                 location: None,
                 location_reference: false,
+                clock_anchor: false,
+                via_clock: false,
             },
             time,
             fps,
@@ -1354,6 +1364,8 @@ fn probe_source(path: PathBuf, cfg: &EngineConfig) -> anyhow::Result<Source> {
             clock_only: false,
             location: None,
             location_reference: false,
+            clock_anchor: false,
+            via_clock: false,
         },
         group,
         camera,
@@ -1725,6 +1737,21 @@ fn same_clock(a: &Source, b: &Source) -> bool {
     a.camera == b.camera && a.clock_run == b.clock_run
 }
 
+/// Whether the clock that placed recording `i` is tied to the timeline by
+/// a sure match: another recording on it found by sound (`ISLAND_MATCH` or
+/// more, not cut together). A clock tied by a weak match (BFS: a desk's
+/// 18 s "edited" match at 0.14) would carry its error to all it anchors.
+fn clock_is_tied(sources: &[Source], i: usize) -> bool {
+    sources.iter().enumerate().any(|(j, other)| {
+        j != i
+            && same_clock(&sources[i], other)
+            && !other.clip.timestamp_aligned
+            && !other.clip.edited
+            && other.clip.island.is_none()
+            && other.clip.confidence.is_some_and(|c| c >= ISLAND_MATCH)
+    })
+}
+
 /// The number a camera gave a file (C0213, MVI_2299, 00042): the digits
 /// its name ends with.
 fn file_number(path: &Path) -> Option<u64> {
@@ -1734,8 +1761,8 @@ fn file_number(path: &Path) -> Option<u64> {
 }
 
 /// A camera numbers its files on whatever its clock says: when, among one
-/// camera's files in one folder (a card), a later number is dated earlier
-/// than the one before it (beyond `CLOCK_SLACK`), the clock was lost there
+/// camera's files in one folder (a card), a later number is dated before
+/// the one before it ended (beyond `CLOCK_SLACK`), the clock was lost there
 /// (a flat or unplugged battery: an A6500 on an external one goes back to
 /// its first date); a jump of more than `CLOCK_SET_AGAIN` forward is the
 /// clock set right again. The files from there on are on another run of
@@ -1759,8 +1786,13 @@ fn clock_resets(sources: &mut [Source]) {
         let mut run = 0;
         for pair in files.windows(2) {
             let (before, after) = (&sources[pair[0].1], &sources[pair[1].1]);
+            // One body records one file at a time: a later file starting
+            // before the one before it ended means the clock started over
+            // (an A6500 on an external battery is back at 2016-01-01 each
+            // time). Split files of one recording carry its start alike.
+            let ended = |a: i64| a + before.clip.duration;
             if let (Some(a), Some(b)) = (before.recording_start, after.recording_start)
-                && (b + CLOCK_SLACK < a || b > a + CLOCK_SET_AGAIN)
+                && (b + CLOCK_SLACK < ended(a) && b != a || b > a + CLOCK_SET_AGAIN)
             {
                 run = next;
                 next += 1;
@@ -1810,12 +1842,19 @@ fn on_timeline(_: usize, source: &Source) -> Option<i64> {
 fn place(sources: &mut [Source], anchor: usize, index: usize, found: &Pairing) {
     let start = sources[anchor].clip.start + found.offset;
     let anchor_drift = sources[anchor].clip.drift_ppm;
+    let by_clock = sources[anchor].clip.timestamp_aligned;
+    let via_clock = by_clock || sources[anchor].clip.via_clock;
+    if by_clock {
+        sources[anchor].clip.clock_anchor = true;
+    }
     let clip = &mut sources[index].clip;
     clip.start = start;
     clip.confidence = Some(found.confidence);
     clip.edited = found.edited;
     clip.timestamp_aligned = false;
     clip.clock_only = false;
+    clip.clock_anchor = false;
+    clip.via_clock = via_clock;
     clip.drift_ppm = match (anchor_drift, found.drift_ppm) {
         (None, None) => None,
         (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
@@ -1855,10 +1894,22 @@ fn camera_group(path: &Path, media: &MediaInfo, has_video: bool) -> (String, Str
         return (format!("audio:{}", parent.display()), label.to_owned());
     }
     let (key, label) = camera_only(path, parent, media);
+    if !TRACKS_BY_LOOK.load(Ordering::Relaxed) {
+        return (key, label);
+    }
     match picture_look(media) {
         Some(look) => (format!("{key}:look:{}", look.to_ascii_lowercase()), format!("{label} · {look}")),
         None => (key, label),
     }
+}
+
+/// Whether a camera's recordings in another gamma or gamut go on tracks of
+/// their own (`Settings::sync_tracks_by_look`).
+static TRACKS_BY_LOOK: AtomicBool = AtomicBool::new(true);
+
+/// Sets `TRACKS_BY_LOOK`; whether it changed.
+pub(crate) fn set_tracks_by_look(on: bool) -> bool {
+    TRACKS_BY_LOOK.swap(on, Ordering::Relaxed) != on
 }
 
 /// When a recording started by its own device's clock, as the clock showed
@@ -1913,7 +1964,7 @@ fn bwf_start(media: &MediaInfo) -> Option<i64> {
 
 /// The gamma and gamut the camera says it recorded in (Sony's metadata),
 /// short as cameras show them: `S-Log3 / S-Gamut3.Cine`, `S-Cinetone / Rec709`.
-fn picture_look(media: &MediaInfo) -> Option<String> {
+pub(crate) fn picture_look(media: &MediaInfo) -> Option<String> {
     let camera = media.camera.as_ref()?;
     let name = |value: &Option<String>| {
         let value = value.as_deref().map(str::trim).filter(|v| !v.is_empty())?;
@@ -2601,11 +2652,28 @@ fn assemble(
     sources[reference].clip.confidence = Some(1.0);
     // Exhaust matching by audio before the camera clock narrows the search,
     // then let every clip that confirmed it serve as an anchor in turn.
+    let mut clock_anchors: HashSet<usize> = HashSet::new();
     loop {
         let Some(anchor) = aligned.pop_front() else {
             let confirmed = verify_recording_times(sources, directory);
             if confirmed.is_empty() {
-                break;
+                // Sound alone reaches no further: recordings placed by their
+                // own device's clock from a clip found by sound (a recorder's
+                // later takes, a camera's later clips) anchor those no clock
+                // places (a camera whose clock was lost). Idea Knockout: the
+                // Zoom's takes after the first found the A6500's clips.
+                place_by_recording_times(sources);
+                let waiting = sources.iter().any(|s| !s.clip.placed() && s.features.is_some());
+                let more: Vec<usize> = (0..sources.len())
+                    .filter(|&i| sources[i].clip.timestamp_aligned && !clock_anchors.contains(&i))
+                    .filter(|&i| clock_is_tied(sources, i))
+                    .collect();
+                if !waiting || more.is_empty() {
+                    break;
+                }
+                clock_anchors.extend(&more);
+                aligned.extend(more);
+                continue;
             }
             order.extend(&confirmed);
             aligned.extend(confirmed);
@@ -2823,6 +2891,9 @@ pub fn surveillance_sequence(path: &Path, duration: Option<f64>) -> Option<crate
         confidence: None,
         drift: None,
         channel: None,
+        edited: false,
+        clock_anchor: false,
+        via_clock: false,
     };
     let track = |video: bool| crate::sequence::Track {
         name: name.camera.label.clone(),
@@ -3019,6 +3090,8 @@ mod tests {
                 clock_only: false,
                 location: None,
                 location_reference: false,
+                clock_anchor: false,
+                via_clock: false,
             },
             group: camera.into(),
             camera: camera.into(),
@@ -3075,6 +3148,8 @@ mod tests {
                 clock_only: false,
                 location: None,
                 location_reference: false,
+                clock_anchor: false,
+                via_clock: false,
             },
             group: group.into(),
             camera: group.into(),
@@ -3119,6 +3194,8 @@ mod tests {
                 clock_only: false,
                 location: None,
                 location_reference: false,
+                clock_anchor: false,
+                via_clock: false,
             },
             group: "ILCE-6500".into(),
             camera: "ILCE-6500".into(),
@@ -3142,6 +3219,15 @@ mod tests {
         assert!(runs[2] != 0 && runs[1] == runs[2]);
         assert!(runs[3] != 0 && runs[3] != runs[2]);
         assert!(!same_clock(&sources[0], &sources[3]));
+        // Idea Knockout's A6500: each file starts again at 2016-01-01 00:00,
+        // a second or so after the one before it began, long before it ended.
+        let mut sources = vec![clip("C0001", 4 * rate), clip("C0002", 5 * rate), clip("C0003", 36 * rate)];
+        for source in &mut sources {
+            source.clip.duration = 3600 * rate;
+        }
+        clock_resets(&mut sources);
+        let runs: Vec<u32> = sources.iter().map(|s| s.clock_run).collect();
+        assert!(runs[0] == 0 && runs[1] != 0 && runs[2] != 0 && runs[1] != runs[2], "{runs:?}");
         assert_eq!(file_number(Path::new("/x/MVI_2299.MOV")), Some(2299));
         assert_eq!(file_number(Path::new("/x/clip.wav")), None);
     }

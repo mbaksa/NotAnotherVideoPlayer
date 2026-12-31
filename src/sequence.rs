@@ -76,6 +76,13 @@ pub struct Clip {
     /// Only this channel of the file's sound is the clip's (an applause
     /// track made from one channel, `navp.audio_channel`).
     pub channel: Option<AudioChannel>,
+    /// Only the larger part of it matched (cut together from more than one
+    /// moment).
+    pub edited: bool,
+    /// Placed by its device's clock, with others found by sound from it.
+    pub clock_anchor: bool,
+    /// Found by sound from a clip placed by its clock.
+    pub via_clock: bool,
 }
 
 impl Clip {
@@ -198,6 +205,9 @@ impl Sequence {
                             .as_f64()
                             .map(|ppm| (ppm, navp["drift_error_seconds"].as_f64().unwrap_or(0.0))),
                         channel: serde_json::from_value(navp["audio_channel"].clone()).ok(),
+                        edited: navp["edited"].as_bool().unwrap_or(false),
+                        clock_anchor: navp["clock_anchor"].as_bool().unwrap_or(false),
+                        via_clock: navp["via_clock"].as_bool().unwrap_or(false),
                     });
                 }
                 head += duration;

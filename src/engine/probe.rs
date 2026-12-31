@@ -222,6 +222,172 @@ pub fn cached_summary(path: &Path) -> Option<(Option<String>, Option<String>)> {
     summary
 }
 
+/// Everything that matters of what a file holds, from the probe cache alone
+/// (`None` when it isn't in it): a line on its video (codec, size, rate,
+/// bit depth and chroma, gamma and color space, bitrate) and one on its
+/// sound (codec, bits, rate, channels, bitrate). A sequence's "extended
+/// info" on its cameras.
+pub(crate) fn cached_details(path: &Path) -> Option<(Option<String>, Option<String>)> {
+    type Details = (Option<String>, Option<String>);
+    type Memo = HashMap<PathBuf, (Option<SystemTime>, Details)>;
+    static MEMO: parking_lot::Mutex<Option<Memo>> = parking_lot::Mutex::new(None);
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if let Some((when, found)) = MEMO.lock().as_ref().and_then(|m| m.get(path).cloned())
+        && when == modified
+    {
+        return Some(found);
+    }
+    let Some(m) = cache::snapshot(path, &cache::directory()) else {
+        // Not probed yet (a camera's file only played): probed once in the
+        // background, and shown from the next redraw.
+        static ASKED: parking_lot::Mutex<Option<std::collections::HashSet<PathBuf>>> = parking_lot::Mutex::new(None);
+        if ASKED.lock().get_or_insert_with(Default::default).insert(path.to_path_buf()) {
+            let source = MediaSource::File(path.to_path_buf());
+            let _ = std::thread::Builder::new().name("probe-details".into()).spawn(move || {
+                probe_playlist(&source, &EngineConfig::default());
+            });
+        }
+        return None;
+    };
+    let rate = |bits: i64| {
+        if bits >= 10_000_000 {
+            format!("{:.0} Mb/s", bits as f64 / 1e6)
+        } else if bits >= 1_000_000 {
+            format!("{:.1} Mb/s", bits as f64 / 1e6)
+        } else if bits > 0 {
+            format!("{:.0} kb/s", bits as f64 / 1e3)
+        } else {
+            String::new()
+        }
+    };
+    let video_track = m
+        .video_stream
+        .and_then(|i| m.info.tracks.iter().find(|t| t.id == TrackId::Stream(i)))
+        .filter(|t| !t.is_cover_art);
+    let audio_tracks: Vec<_> = m.info.tracks.iter().filter(|t| t.kind == TrackKind::Audio).collect();
+    let video = video_track.map(|t| {
+        let mut parts = vec![codec_label(&t.codec)];
+        if t.width > 0 && t.height > 0 {
+            parts.push(format!("{}×{}", t.width, t.height));
+        }
+        if t.fps > 0.0 && t.fps < 1000.0 {
+            parts.push(format!("{} fps", (t.fps * 1000.0).round() / 1000.0));
+        }
+        let format = m.video_formats.iter().find(|f| Some(f.stream) == m.video_stream);
+        if let Some(f) = format {
+            let chroma = chroma_of(&f.pixel_format);
+            match (f.bit_depth, chroma) {
+                (Some(bits), Some(chroma)) => parts.push(format!("{bits}-bit {chroma}")),
+                (Some(bits), None) => parts.push(format!("{bits}-bit")),
+                (None, Some(chroma)) => parts.push(chroma.to_owned()),
+                (None, None) => {}
+            }
+        }
+        // The camera's own words for its gamma and gamut (S-Log3 /
+        // S-Gamut3.Cine) say more than the container's tags (BT.709).
+        let look = super::audio_alignment::picture_look(&m.info).or_else(|| {
+            let gamma =
+                format.and_then(|f| f.color_transfer.as_deref()).filter(|t| *t != "unknown").map(transfer_label);
+            let gamut =
+                format.and_then(|f| f.color_primaries.as_deref()).filter(|p| *p != "unknown").map(primaries_label);
+            match (gamma, gamut) {
+                (Some(gamma), Some(gamut)) if gamma == gamut => Some(gamma),
+                (Some(gamma), Some(gamut)) => Some(format!("{gamma} / {gamut}")),
+                (one, other) => one.or(other),
+            }
+        });
+        parts.extend(look);
+        if format.and_then(|f| f.color_range.as_deref()) == Some("pc") {
+            parts.push("full range".into());
+        }
+        // A stream's own bitrate, else the file's less its sound's.
+        let audio_bits: i64 = audio_tracks.iter().map(|a| a.bitrate.max(0)).sum();
+        let bits = if t.bitrate > 0 { t.bitrate } else { (m.info.bitrate - audio_bits).max(0) };
+        let bits = rate(bits);
+        if !bits.is_empty() {
+            parts.push(bits);
+        }
+        parts.join(" · ")
+    });
+    let audio = m
+        .default_audio_stream
+        .and_then(|i| audio_tracks.iter().find(|t| t.id == TrackId::Stream(i)).copied())
+        .or_else(|| audio_tracks.first().copied())
+        .map(|t| {
+            let mut parts = vec![codec_label(&t.codec)];
+            if t.audio_bits > 0 && !t.codec.starts_with("pcm_") {
+                parts.push(format!("{}-bit", t.audio_bits));
+            }
+            if t.sample_rate > 0 {
+                let khz = t.sample_rate as f64 / 1000.0;
+                parts.push(format!("{} kHz", (khz * 10.0).round() / 10.0));
+            }
+            match t.channels {
+                1 => parts.push("mono".into()),
+                2 => parts.push("stereo".into()),
+                n if n > 0 => parts.push(format!("{n} ch")),
+                _ => {}
+            }
+            // Several streams (a PXW-X200's four mono ones): say so.
+            if audio_tracks.len() > 1 {
+                parts.push(format!("{} streams", audio_tracks.len()));
+            }
+            let bits = rate(if m.video_stream.is_none() && t.bitrate <= 0 { m.info.bitrate } else { t.bitrate });
+            if !bits.is_empty() {
+                parts.push(bits);
+            }
+            parts.join(" · ")
+        });
+    let details = (video, audio);
+    MEMO.lock().get_or_insert_with(HashMap::new).insert(path.to_path_buf(), (modified, details.clone()));
+    Some(details)
+}
+
+/// A pixel format's chroma subsampling (`yuv422p10le` → 4:2:2).
+fn chroma_of(pixel_format: &str) -> Option<&'static str> {
+    let f = pixel_format;
+    Some(if f.starts_with("nv12") || f.starts_with("p010") || f.starts_with("p016") || f.contains("420") {
+        "4:2:0"
+    } else if f.starts_with("nv16") || f.starts_with("p210") || f.starts_with("y210") || f.contains("422") {
+        "4:2:2"
+    } else if f.contains("444") || f.starts_with("gbr") || f.starts_with("rgb") || f.starts_with("bgr") {
+        "4:4:4"
+    } else if f.contains("411") {
+        "4:1:1"
+    } else if f.starts_with("gray") {
+        "mono"
+    } else {
+        return None;
+    })
+}
+
+/// FFmpeg's name of a transfer function as people know it.
+fn transfer_label(transfer: &str) -> String {
+    match transfer {
+        "bt709" => "Rec.709".into(),
+        "bt2020-10" | "bt2020-12" => "Rec.2020".into(),
+        "smpte170m" | "bt470bg" => "Rec.601".into(),
+        "smpte2084" => "PQ".into(),
+        "arib-std-b67" => "HLG".into(),
+        "iec61966-2-1" => "sRGB".into(),
+        "iec61966-2-4" => "xvYCC".into(),
+        "linear" => "Linear".into(),
+        other => other.to_owned(),
+    }
+}
+
+/// FFmpeg's name of color primaries as people know them.
+fn primaries_label(primaries: &str) -> String {
+    match primaries {
+        "bt709" => "Rec.709".into(),
+        "bt2020" => "Rec.2020".into(),
+        "smpte170m" | "bt470bg" => "Rec.601".into(),
+        "smpte432" => "Display P3".into(),
+        "smpte431" => "DCI-P3".into(),
+        other => other.to_owned(),
+    }
+}
+
 /// A codec's name as people know it (`h264` → `H.264`, `pcm_s24le` →
 /// `PCM 24-bit`).
 fn codec_label(codec: &str) -> String {

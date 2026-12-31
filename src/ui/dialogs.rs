@@ -5850,6 +5850,14 @@ impl PlayerView {
                     .child(self.section("Side preview size"))
                     .child(self.thumbnail_display_rows(false, false, cx))
                     .child(self.toggle_row(
+                        "playlist-stream-info",
+                        "Stream info on hover",
+                        Some("The video's and sound's formats under the picture on hover (codec, size, frame rate, bits, channels)"),
+                        s.playlist_hover_stream_info,
+                        |t, _| t.settings.playlist_hover_stream_info = !t.settings.playlist_hover_stream_info,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
                         "playlist-scrub-bitrate",
                         "Bitrate while scrubbing",
                         Some("Show video and audio bitrate from saved analysis beside the playlist."),
@@ -5875,6 +5883,14 @@ impl PlayerView {
                         Some("Opened files wait for Play instead of starting right away"),
                         s.start_paused,
                         |t, _| t.settings.start_paused = !t.settings.start_paused,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "keep-speed",
+                        "Keep the speed for the next file",
+                        Some("Off, another file starts at normal speed (1×); a file playing again in a loop keeps its speed"),
+                        s.keep_speed_between_files,
+                        |t, _| t.settings.keep_speed_between_files = !t.settings.keep_speed_between_files,
                         cx,
                     ))
                     .child(self.row(
@@ -6894,6 +6910,22 @@ impl PlayerView {
                     ))
                     .child(self.section("Camera grid"))
                     .child(self.toggle_row(
+                        "sequence-track-info",
+                        "Show extended info: synchronized sequences",
+                        Some("Under each camera's name, what its file playing is: video codec, size, frame rate, bit depth and chroma, gamma and color space, bitrate, and its sound's"),
+                        s.sequence_track_info,
+                        |t, _| t.settings.sequence_track_info = !t.settings.sequence_track_info,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "surveillance-track-info",
+                        "Show extended info: surveillance cameras",
+                        Some("The same for sequences of surveillance cameras, kept apart from the synchronized ones'"),
+                        s.surveillance_track_info,
+                        |t, _| t.settings.surveillance_track_info = !t.settings.surveillance_track_info,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
                         "sequence-wait-jump",
                         "Wait for every camera after a jump",
                         Some("Playback starts once every camera shows its picture there; off, slower cameras (4K decoded in software) join as they catch up"),
@@ -6959,6 +6991,14 @@ impl PlayerView {
                         cx,
                     ))
                     .child(self.toggle_row(
+                        "sync-by-look",
+                        "Separate tracks per gamma and gamut",
+                        Some("A camera's clips in another picture profile (S-Log3, S-Cinetone) on a track of their own; off, each camera on one track in order (Resolve can apply a LUT per clip)"),
+                        s.sync_tracks_by_look,
+                        |t, _| t.settings.sync_tracks_by_look = !t.settings.sync_tracks_by_look,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
                         "sync-names",
                         "Mark clip names",
                         Some("\"* \" for approximately placed clips, \"x \" for clips without a match. Resolve shows file names instead"),
@@ -7020,6 +7060,16 @@ impl PlayerView {
                         "Approximate (*)",
                         Some("Placed by the camera clock, or only part of an edited clip matched"),
                         colors("sync-color-approximate", s.sync_color_approximate, |s, v| s.sync_color_approximate = v, cx),
+                    ))
+                    .child(self.row(
+                        "Anchor placed by its clock",
+                        Some("Placed by its device's clock; other clips were then found by sound from it"),
+                        colors("sync-color-clock-anchor", s.sync_color_clock_anchor, |s, v| s.sync_color_clock_anchor = v, cx),
+                    ))
+                    .child(self.row(
+                        "Synchronized to a clock anchor",
+                        Some("In step by sound with a clip placed by its clock: on the timeline only as right as that clock"),
+                        colors("sync-color-via-clock", s.sync_color_via_clock, |s, v| s.sync_color_via_clock = v, cx),
                     ))
                     .child(self.row(
                         "Not synchronized (x)",
