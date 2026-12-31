@@ -723,6 +723,8 @@ pub struct PlayerView {
     pub(super) hover_waves: super::hover_waves::HoverWaves,
     /// The item panel's content height as last drawn (where it opens).
     pub(super) item_panel_body_h: std::rc::Rc<std::cell::Cell<f32>>,
+    /// A schedule being turned into markers (`schedule.rs`).
+    pub(super) schedule: Option<super::schedule::ScheduleDraft>,
     /// The playlists active before, latest last (Backspace goes back).
     pub(super) playlist_back: Vec<playlist::collections::PlaylistId>,
     going_back: bool,
@@ -1419,6 +1421,7 @@ impl PlayerView {
             cover_arts: Default::default(),
             hover_waves: Default::default(),
             item_panel_body_h: Default::default(),
+            schedule: None,
             playlist_back: Vec::new(),
             going_back: false,
             sub_images: HashMap::new(),
@@ -11060,6 +11063,8 @@ impl PlayerView {
             ShuttleSlower => |this, _w, cx| this.shuttle_fine(false, cx),
             AddMarker => |this, w, cx| this.new_marker(None, w, cx),
             EditMarker => |this, w, cx| this.edit_marker(w, cx),
+            ShowMarkers => |this, w, cx| this.show_dialog(Dialog::Markers, w, cx),
+            MarkersFromSchedule => |this, w, cx| this.open_schedule_markers(w, cx),
             AddRangeMarker => |this, w, cx| this.add_range_marker(w, cx),
             MarkIn => |this, _w, cx| this.mark_in_out(true, cx),
             MarkOut => |this, _w, cx| this.mark_in_out(false, cx),

@@ -81,6 +81,8 @@ impl PlayerView {
             act("Add Marker", AddMarker).enabled(markable),
             act("Add Marker over In–Out", AddRangeMarker).enabled(markable && range),
             act("Marker Settings…", EditMarker).enabled(markable),
+            act("Markers…", ShowMarkers).enabled(markable),
+            act("Add Markers from a Schedule…", MarkersFromSchedule).enabled(markable),
             M::Separator,
             act(
                 if self.settings.ask_names.subclip {

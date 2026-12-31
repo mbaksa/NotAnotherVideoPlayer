@@ -58,6 +58,10 @@ pub enum Dialog {
     JumpTo,
     /// The settings of the marker starting at this time (`marking.rs`).
     MarkerEdit(f64),
+    /// The markers of what plays, as a table (`marker_table_dialog`).
+    Markers,
+    /// Markers from a pasted schedule (`schedule.rs`).
+    ScheduleMarkers,
     /// The title of the subclip just made (`subclipping.rs`).
     SubclipTitle,
     /// The name of a new sequence or multicam (`naming.rs`).
@@ -281,6 +285,19 @@ impl PlayerView {
                 let name = self.input("marker_name", "Marker name", window, cx);
                 name.update(cx, |i, cx| i.set_text(marker.name, cx));
                 window.focus(&name.focus_handle(cx));
+            }
+            Dialog::Markers => window.focus(&self.focus),
+            Dialog::ScheduleMarkers => {
+                let clock = self.timeline_clock();
+                let input = self.input("schedule_clock", "hh:mm:ss", window, cx);
+                if input.read(cx).text().is_empty()
+                    && let Some(clock) = clock
+                {
+                    let text = super::schedule::format_clock(clock.round() as i64, true);
+                    input.update(cx, |i, cx| i.set_text(text, cx));
+                }
+                self.input("schedule_separator", "none", window, cx);
+                window.focus(&self.focus);
             }
             Dialog::JumpTo => {
                 let hint = if self.sequence.is_some() {
@@ -542,6 +559,10 @@ impl PlayerView {
             }
             "shortcut_search" => {
                 self.modal_scroll.set_offset(gpui::Point::default());
+                cx.notify();
+                return;
+            }
+            "schedule_separator" | "schedule_clock" => {
                 cx.notify();
                 return;
             }
@@ -4056,6 +4077,8 @@ impl PlayerView {
                 self.modal("Delete playlist", 420., body, Some(footer), cx)
             }
             Dialog::MarkerEdit(start) => self.marker_dialog(start, cx),
+            Dialog::Markers => self.marker_table_dialog(cx),
+            Dialog::ScheduleMarkers => self.schedule_dialog(cx),
             Dialog::RenameFile(_) => {
                 let body = div()
                     .p_4()
@@ -8449,6 +8472,351 @@ impl PlayerView {
             ))
             .into_any_element();
         self.modal("Marker", 420., body, Some(footer), cx)
+    }
+
+    /// A row of a marker table: fixed columns, the name taking the rest.
+    fn table_row(cells: Vec<(f32, AnyElement)>) -> gpui::Div {
+        let mut row = div().flex().flex_none().items_center().gap_2().px_2().h(px(26.)).text_size(px(12.));
+        for (width, cell) in cells {
+            let cell = div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(cell);
+            row = row.child(if width > 0. { cell.w(px(width)).flex_none() } else { cell.flex_1().min_w_0() });
+        }
+        row
+    }
+
+    fn color_swatches(
+        &self,
+        chosen: &str,
+        on_pick: fn(&mut Self, &str, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = self.theme;
+        let mut colors = div().flex().flex_wrap().gap_1();
+        for (i, name) in crate::markers::COLORS.iter().enumerate() {
+            let rgb = super::sequence_view::clip_color(name).unwrap_or(0x3d7fd6);
+            colors = colors.child(
+                div()
+                    .id(("swatch", i))
+                    .size(px(18.))
+                    .rounded(px(4.))
+                    .bg(gpui::rgb(rgb))
+                    .border_2()
+                    .border_color(if chosen == *name { t.text } else { gpui::transparent_black() })
+                    .cursor_pointer()
+                    .tooltip(super::widgets::tooltip((*name).to_owned(), t))
+                    .on_click(cx.listener(move |this, _, _, cx| on_pick(this, name, cx))),
+            );
+        }
+        colors
+    }
+
+    /// Markers from a schedule: the text pasted, how to read it, and the
+    /// markers to be in a table, added only with the button.
+    fn schedule_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let Some(draft) = self.schedule.clone() else {
+            return self.modal("Markers from a schedule", 720., div().into_any_element(), None, cx);
+        };
+        let rows = self.schedule_rows(cx);
+        let (_, clock) = self.schedule_fields(cx);
+        let label = |text: &str| div().text_size(px(12.)).text_color(t.text_dim).child(text.to_owned());
+        let count =
+            rows.iter().enumerate().filter(|(i, (_, placed))| !draft.left_out.contains(i) && placed.is_some()).count();
+        let mut separators = div().flex().items_center().gap_1();
+        for (i, (sep, shown)) in [("", "None"), ("|", "|"), ("-", "–"), ("/", "/"), (":", ":")].into_iter().enumerate()
+        {
+            separators = separators.child(self.text_button(
+                ("schedule-sep", i),
+                shown,
+                false,
+                move |this, _, _, cx| {
+                    if let Some(input) = this.inputs.get("schedule_separator").cloned() {
+                        input.update(cx, |i, cx| i.set_text(sep, cx));
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        let options = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.text_button(
+                        "schedule-paste",
+                        "Paste schedule",
+                        draft.text.is_empty(),
+                        |this, _, _, cx| this.paste_schedule(cx),
+                        cx,
+                    ))
+                    .child(self.text_button(
+                        "schedule-file",
+                        "From a text file…",
+                        false,
+                        |this, _, w, cx| this.open_schedule_file(w, cx),
+                        cx,
+                    ))
+                    .child(label("One event a line: 14.00 - 14.10 Name (. or : alike)")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(label("Time of day at the timeline's start"))
+                    .child(self.input_box_width("schedule_clock", 110.))
+                    .child(label(if clock.is_some() {
+                        "from the recordings' clock: correct it if the event's clock differs"
+                    } else {
+                        "type it (hh:mm:ss)"
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(label("Note after"))
+                    .child(self.input_box_width("schedule_separator", 70.))
+                    .child(separators)
+                    .child(div().w(px(12.)))
+                    .child(label("Seconds"))
+                    .child(self.toggle(
+                        "schedule-seconds",
+                        draft.seconds,
+                        |this, cx| {
+                            if let Some(d) = this.schedule.as_mut() {
+                                d.seconds = !d.seconds;
+                            }
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            )
+            .child(div().flex().items_center().gap_2().child(label("Color")).child(self.color_swatches(
+                &draft.color,
+                |this, name, cx| {
+                    if let Some(d) = this.schedule.as_mut() {
+                        d.color = name.to_owned();
+                    }
+                    cx.notify();
+                },
+                cx,
+            )));
+        let seconds = draft.seconds;
+        let header = Self::table_row(vec![
+            (18., div().into_any_element()),
+            (62., label("Starts").into_any_element()),
+            (62., label("Ends").into_any_element()),
+            (80., label("On timeline").into_any_element()),
+            (0., label("Name").into_any_element()),
+            (160., label("Note").into_any_element()),
+        ])
+        .border_b_1()
+        .border_color(t.border);
+        let mut table = div().flex().flex_col().child(header);
+        if rows.is_empty() {
+            table =
+                table.child(div().p_3().text_size(px(12.)).text_color(t.text_dim).child(if draft.text.is_empty() {
+                    "Paste the schedule to see its markers here."
+                } else {
+                    "No line starts with a time of day."
+                }));
+        }
+        for (i, (event, placed)) in rows.iter().enumerate() {
+            let placed = *placed;
+            let included = !draft.left_out.contains(&i) && placed.is_some();
+            let dim = if included { t.text } else { t.text_dim };
+            let check = div()
+                .id(("schedule-row", i))
+                .size(px(14.))
+                .rounded(px(3.))
+                .border_1()
+                .border_color(t.border)
+                .when(included, |d| d.bg(t.accent))
+                .when(placed.is_some(), |d| {
+                    d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(d) = this.schedule.as_mut()
+                            && !d.left_out.remove(&i)
+                        {
+                            d.left_out.insert(i);
+                        }
+                        cx.notify();
+                    }))
+                });
+            let end = event.end.map(|e| super::schedule::format_clock(e, seconds)).unwrap_or_default();
+            table = table.child(
+                Self::table_row(vec![
+                    (18., check.into_any_element()),
+                    (62., div().child(super::schedule::format_clock(event.start, seconds)).into_any_element()),
+                    (62., div().when(event.end_guessed, |d| d.text_color(t.text_dim)).child(end).into_any_element()),
+                    (
+                        80.,
+                        div()
+                            .child(match placed {
+                                Some((at, _)) => self.marker_time_label(at),
+                                None if clock.is_some() => "not on it".to_owned(),
+                                None => "–".to_owned(),
+                            })
+                            .into_any_element(),
+                    ),
+                    (0., div().child(event.name.clone()).into_any_element()),
+                    (160., div().text_color(t.text_dim).child(event.note.clone()).into_any_element()),
+                ])
+                .text_color(dim),
+            );
+        }
+        let body = div()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(options)
+            .child(div().rounded(px(6.)).border_1().border_color(t.border).child(table))
+            .into_any_element();
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(self.text_button(
+                "schedule-cancel",
+                "Cancel",
+                false,
+                |this, _, w, cx| {
+                    this.schedule = None;
+                    this.close_dialog(w, cx);
+                },
+                cx,
+            ))
+            .child(self.text_button(
+                "schedule-add",
+                match count {
+                    0 => "Add markers".to_owned(),
+                    1 => "Add 1 marker".to_owned(),
+                    n => format!("Add {n} markers"),
+                },
+                count > 0,
+                |this, _, w, cx| this.apply_schedule(w, cx),
+                cx,
+            ))
+            .into_any_element();
+        self.modal("Markers from a schedule", 760., body, Some(footer), cx)
+    }
+
+    /// The markers of what plays: a click on a row goes there; a range
+    /// marker's In–Out sets In and Out to it.
+    fn marker_table_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let Some((markers, at)) = self.markers_here() else {
+            return self.modal("Markers", 720., div().p_4().child("Nothing is open.").into_any_element(), None, cx);
+        };
+        let label = |text: &str| div().text_size(px(12.)).text_color(t.text_dim).child(text.to_owned());
+        let header = Self::table_row(vec![
+            (14., div().into_any_element()),
+            (70., label("At").into_any_element()),
+            (62., label("Length").into_any_element()),
+            (0., label("Name").into_any_element()),
+            (160., label("Note").into_any_element()),
+            (130., div().into_any_element()),
+        ])
+        .border_b_1()
+        .border_color(t.border);
+        let mut table = div().flex().flex_col().child(header);
+        if markers.is_empty() {
+            table = table.child(
+                div().p_3().text_size(px(12.)).text_color(t.text_dim).child("No markers yet (Ctrl+M adds one)."),
+            );
+        }
+        let here = markers.iter().position(|m| at >= m.start - 0.02 && at <= m.start + m.duration.max(0.5));
+        for (i, m) in markers.iter().enumerate() {
+            let rgb = super::sequence_view::clip_color(&m.color).unwrap_or(0x3d7fd6);
+            let (start, duration) = (m.start, m.duration);
+            let actions = div()
+                .flex()
+                .gap_1()
+                .when(duration > 0., |d| {
+                    d.child(
+                        self.text_button(
+                            ("marker-row-inout", i),
+                            "In–Out",
+                            false,
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.in_out = (Some(start), Some(start + duration));
+                                let label = format!(
+                                    "In {} · Out {}",
+                                    this.marker_time_label(start),
+                                    this.marker_time_label(start + duration)
+                                );
+                                this.osd(label, cx);
+                                cx.notify();
+                            },
+                            cx,
+                        )
+                        .tooltip(super::widgets::tooltip("Set In and Out to this marker", t)),
+                    )
+                })
+                .child(self.text_button(
+                    ("marker-row-edit", i),
+                    "Edit",
+                    false,
+                    move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.show_dialog(Dialog::MarkerEdit(start), w, cx);
+                    },
+                    cx,
+                ));
+            table = table.child(
+                Self::table_row(vec![
+                    (14., div().size(px(12.)).rounded(px(3.)).bg(gpui::rgb(rgb)).into_any_element()),
+                    (70., div().child(self.marker_time_label(start)).into_any_element()),
+                    (
+                        62.,
+                        div()
+                            .text_color(t.text_dim)
+                            .child(if duration > 0. { format_time(duration) } else { String::new() })
+                            .into_any_element(),
+                    ),
+                    (0., div().child(m.name.clone()).into_any_element()),
+                    (160., div().text_color(t.text_dim).child(m.note.clone()).into_any_element()),
+                    (130., actions.into_any_element()),
+                ])
+                .id(("marker-row", i))
+                .cursor_pointer()
+                .rounded(px(4.))
+                .when(here == Some(i), |d| d.bg(t.accent_soft))
+                .hover(|s| s.bg(t.hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shuttle_reset();
+                    if this.sequence.is_some() {
+                        this.sequence_seek_exact(start, cx);
+                    } else {
+                        this.player.seek(start, false, true);
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+        let body =
+            div().p_4().child(div().rounded(px(6.)).border_1().border_color(t.border).child(table)).into_any_element();
+        let footer = div()
+            .flex()
+            .gap_2()
+            .child(self.text_button(
+                "markers-schedule",
+                "Add from a schedule…",
+                false,
+                |this, _, w, cx| this.open_schedule_markers(w, cx),
+                cx,
+            ))
+            .child(self.text_button("markers-close", "Close", true, |this, _, w, cx| this.close_dialog(w, cx), cx))
+            .into_any_element();
+        self.modal(&format!("Markers ({})", markers.len()), 760., body, Some(footer), cx)
     }
 
     /// The typed name and note into the marker the dialog is for.

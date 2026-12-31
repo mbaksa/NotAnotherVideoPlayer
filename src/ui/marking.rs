@@ -171,7 +171,7 @@ impl PlayerView {
     }
 
     /// Keeps `markers` (in time order) for what plays.
-    fn set_markers(&mut self, mut markers: Vec<Marker>, cx: &mut Context<Self>) {
+    pub(super) fn set_markers(&mut self, mut markers: Vec<Marker>, cx: &mut Context<Self>) {
         markers.sort_by(|a, b| a.start.total_cmp(&b.start));
         if self.sequence.is_some() {
             if let Err(err) = self.sequence_set_markers(markers) {

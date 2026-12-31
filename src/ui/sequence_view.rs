@@ -1108,6 +1108,16 @@ pub(super) fn clip_color(name: &str) -> Option<u32> {
         "Magenta" => 0xd84cc8,
         "White" => 0xe8e8e8,
         "Black" => 0x303030,
+        // Resolve's marker colors besides those above.
+        "Fuchsia" => 0xd94fd9,
+        "Rose" => 0xee8aa8,
+        "Lavender" => 0xa79be0,
+        "Sky" => 0x8ccdf0,
+        "Mint" => 0x6fd6ad,
+        "Lemon" => 0xe8e06a,
+        "Sand" => 0xc9a86a,
+        "Cocoa" => 0x8a6a4f,
+        "Cream" => 0xeee2c6,
         _ => return None,
     })
 }
