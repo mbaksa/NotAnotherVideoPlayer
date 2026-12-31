@@ -1024,6 +1024,12 @@ pub struct Settings {
     pub playlist_in_window: bool,
     /// That window's size.
     pub playlist_window_size: Option<(f32, f32)>,
+    /// View › Control Bar in Its Own Window.
+    pub controls_in_window: bool,
+    /// That window's size.
+    pub controls_window_size: Option<(f32, f32)>,
+    /// Its height set by the user: no longer fitted to the bar's.
+    pub controls_window_sized: bool,
     pub playlist_width: f32,
     pub collection_panel_width: f32,
     pub collection_panel_replace: bool,
@@ -1421,6 +1427,9 @@ impl Default for Settings {
             show_playlist: false,
             playlist_in_window: false,
             playlist_window_size: None,
+            controls_in_window: false,
+            controls_window_size: None,
+            controls_window_sized: false,
             playlist_width: 320.,
             collection_panel_width: 280.,
             collection_panel_replace: false,

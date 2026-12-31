@@ -28,6 +28,14 @@ const SETTLED: std::time::Duration = std::time::Duration::from_secs(2);
 pub struct Windows {
     pub main: AnyWindowHandle,
     pub playlist: Option<WindowHandle<PlaylistWindow>>,
+    /// The control bar's own window (`controls_window.rs`).
+    pub controls: Option<WindowHandle<super::controls_window::ControlsWindow>>,
+    pub controls_opening: bool,
+    pub controls_opened_at: Option<std::time::Instant>,
+    pub controls_closing: bool,
+    /// The height the controls' window was last made to fit the bar
+    /// (none once the user sized it).
+    pub controls_fitted: Option<f32>,
     /// Asked to open (it opens after the render that asks).
     opening: bool,
     /// When it opened: its size is kept only once it has settled (see
@@ -51,6 +59,11 @@ impl Windows {
         Self {
             main,
             playlist: None,
+            controls: None,
+            controls_opening: false,
+            controls_opened_at: None,
+            controls_closing: false,
+            controls_fitted: None,
             opening: false,
             opened_at: None,
             requested: None,
@@ -63,6 +76,10 @@ impl Windows {
 
     fn playlist_handle(&self) -> Option<AnyWindowHandle> {
         self.playlist.map(|h| h.into())
+    }
+
+    fn controls_handle(&self) -> Option<AnyWindowHandle> {
+        self.controls.map(|h| h.into())
     }
 }
 
@@ -261,16 +278,27 @@ impl PlayerView {
         });
     }
 
+    /// `overlays_in` for another of the player's windows.
+    pub(super) fn overlays_in_window(&mut self, here: AnyWindowHandle) -> (bool, bool) {
+        self.overlays_in(here)
+    }
+
     /// Whether the menu and the dialog show in `here` (and which of them).
     fn overlays_in(&mut self, here: AnyWindowHandle) -> (bool, bool) {
         let w = &mut self.windows;
         let playlist = w.playlist_handle();
-        // Where they were asked for from, while that window is open.
+        let controls = w.controls_handle();
+        // Where they were asked for from, while that window is open (a
+        // dialog of the controls' window shows in the player's).
         let main = w.main;
         let input = w.input.filter(|i| playlist.is_some_and(|p| p.window_id() == i.window_id())).unwrap_or(main);
+        let menu_input = w
+            .input
+            .filter(|i| [playlist, controls].iter().flatten().any(|p| p.window_id() == i.window_id()))
+            .unwrap_or(main);
         match self.menu {
             None => w.menu = None,
-            Some(_) if w.menu.is_none() => w.menu = Some(input),
+            Some(_) if w.menu.is_none() => w.menu = Some(menu_input),
             _ => {}
         }
         match self.dialog {
@@ -281,7 +309,8 @@ impl PlayerView {
         // A window since closed: back to the player's.
         let open = |h: Option<AnyWindowHandle>| match h {
             Some(h)
-                if h.window_id() != main.window_id() && !playlist.is_some_and(|p| p.window_id() == h.window_id()) =>
+                if h.window_id() != main.window_id()
+                    && ![playlist, controls].iter().flatten().any(|p| p.window_id() == h.window_id()) =>
             {
                 Some(main)
             }

@@ -2178,7 +2178,8 @@ impl PlayerView {
             RepeatMode::All => Icon::RepeatAll,
             RepeatMode::One => Icon::RepeatOne,
         };
-        let fullscreen = window.is_fullscreen();
+        // In the controls' own window: the player window's.
+        let fullscreen = if self.controls_detached() { self.in_fullscreen } else { window.is_fullscreen() };
         let custom =
             self.playlist.current.and_then(|i| self.playlist.items.get(i)).and_then(|it| it.custom_title.clone());
         let title = st
@@ -2513,7 +2514,7 @@ impl PlayerView {
                         if fullscreen { Icon::ExitFullscreen } else { Icon::Fullscreen },
                         &keymap::hint("Fullscreen", &ToggleFullscreen),
                         t,
-                        |_, _, w, _| w.toggle_fullscreen(),
+                        |this, _, w, cx| this.toggle_player_fullscreen(w, cx),
                         cx,
                     )
                     .into_any_element(),
@@ -5622,6 +5623,7 @@ impl PlayerView {
         // Age barcode textures only when the chrome itself is rebuilt.
         self.thumbnails.age_barcode_display();
         self.sync_playlist_window(cx);
+        self.sync_controls_window(cx);
         self.follow_collection_open(window, cx);
         let detached = self.playlist_detached();
         // Too narrow for both side by side: the one in place of the other.
@@ -5977,13 +5979,16 @@ impl PlayerView {
             .when(client_decor, |d| d.child(self.titlebar(window, cx)))
             .when(show_menubar, |d| d.child(self.menubar(cx)))
             .child(main);
-        self.sequence_fit_rows(window, cx);
-        if !fullscreen {
+        let detached = self.controls_detached();
+        if !detached {
+            self.sequence_fit_rows(window, cx);
+        }
+        if !fullscreen && !detached {
             let panel = self.sequence.is_some().then(|| self.sequence_panel(false, cx));
             root = root.child(self.control_bar(t, false, panel, window, cx));
         }
         // In fullscreen the controls float over the picture.
-        if fullscreen && self.controls_visible() {
+        if fullscreen && self.controls_visible() && !detached {
             let ot = overlay_theme(&self.theme);
             let beside = self.controls_beside();
             let sequence_panel = self.sequence.is_some().then(|| self.sequence_panel(true, cx));

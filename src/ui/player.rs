@@ -1349,6 +1349,8 @@ impl PlayerView {
                 // Its playlist's window goes with it (the last window
                 // closing is what ends the app).
                 v.close_playlist_window(cx);
+                v.windows.controls_closing = true;
+                v.close_controls_window(cx);
                 v.close_state();
                 true
             })
@@ -9958,7 +9960,9 @@ impl PlayerView {
         // the rest at the new width.
         let mut base = (f32::from(extra.height) - self.filmstrip_laid_out.get()).max(0.0);
         let mut ramp = None;
-        if self.filmstrip_expected(window.is_fullscreen()) {
+        if self.controls_detached() {
+            base = f32::from(extra.height);
+        } else if self.filmstrip_expected(window.is_fullscreen()) {
             match super::thumbnails::filmstrip_ramp(&self.settings, window, cx) {
                 Some(r) => {
                     base += r.min + 2.0;
@@ -9972,7 +9976,8 @@ impl PlayerView {
         // would be narrower than the bottom bar needs keeps bars beside it.
         let max_h = f32::from(screen_size(window, cx).height) * 0.95;
         let widest = f32::from(extra.width) + (max_h - f32::from(extra.height)) * ratio;
-        if need_room && widest < super::bar::min_window_width(&self.settings.bar_controls) {
+        if need_room && !self.controls_detached() && widest < super::bar::min_window_width(&self.settings.bar_controls)
+        {
             if self.shape_set.is_some() {
                 log::debug!(
                     "window shape: none, the picture at the screen's height ({max_h}) would be narrower ({widest}) than the controls"
@@ -10959,6 +10964,8 @@ impl PlayerView {
         window.set_window_visible(false);
         self.hidden_to_tray = true;
         self.close_playlist_window(cx);
+        self.windows.controls_closing = true;
+        self.close_controls_window(cx);
         self.display_idle.release();
         // Nothing will be drawn: don't convert pictures meanwhile.
         self.video_hidden = true;

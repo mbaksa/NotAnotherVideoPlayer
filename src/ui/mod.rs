@@ -16,6 +16,7 @@ mod bitrate_timeline;
 mod cache_badges;
 mod collection_browse;
 mod collection_panel;
+mod controls_window;
 mod cover_art;
 pub mod dialogs;
 mod display_idle;

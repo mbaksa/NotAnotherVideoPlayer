@@ -2610,7 +2610,14 @@ impl PlayerView {
     /// The lanes' most height: the control bar with them takes up to half
     /// the screen. The rest of the bar is as it was last laid out.
     pub(super) fn sequence_fit_rows(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let screen = f32::from(super::player::screen_size(window, cx).height);
+        // In the controls' own window, the lanes may take all of it.
+        let own_window =
+            self.controls_detached() && window.window_handle().window_id() != self.windows.main.window_id();
+        let screen = if own_window {
+            2. * f32::from(window.viewport_size().height)
+        } else {
+            f32::from(super::player::screen_size(window, cx).height)
+        };
         let lane = self.sequence_lane_h();
         let bar = f32::from(self.control_bounds.get().size.height);
         let Some(seq) = self.sequence.as_mut() else { return };
