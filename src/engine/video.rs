@@ -99,6 +99,10 @@ pub(super) fn tag_hdr(f: &mut Frame) {
 #[derive(PartialEq, Clone)]
 struct Chain {
     desc: String,
+    /// The deinterlacer, in a graph of its own before `desc` when `desc` is
+    /// kept across seeks ([`kept_across_seeks`]): it holds the picture
+    /// before, so it starts again at each seek.
+    front: Option<String>,
     upscale: Option<Plan>,
     /// The color transform runs in libplacebo (on the GPU).
     gpu_lut: bool,
@@ -122,6 +126,7 @@ fn build_chain(
     gpu_lut: bool,
 ) -> Chain {
     let mut f: Vec<String> = Vec::new();
+    let mut deinterlacer = None;
     let mut fits = false;
     // The picture's size and pixel aspect as it leaves each filter, for
     // fitting the upscaled picture to the window.
@@ -136,8 +141,10 @@ fn build_chain(
         mode => {
             let deint = if mode == Deinterlace::On { "all" } else { "interlaced" };
             if av::filter_available("bwdif") {
+                deinterlacer = Some(f.len());
                 f.push(format!("bwdif=mode=send_frame:parity=auto:deint={deint}"));
             } else if av::filter_available("yadif") {
+                deinterlacer = Some(f.len());
                 f.push(format!("yadif=mode=send_frame:parity=auto:deint={deint}"));
             }
         }
@@ -267,7 +274,14 @@ fn build_chain(
         f.push(p.desc.clone());
         fits = true;
     }
-    Chain { desc: f.join(","), upscale, gpu_lut, fits }
+    let mut chain = Chain { desc: f.join(","), front: None, upscale, gpu_lut, fits };
+    if let Some(i) = deinterlacer
+        && (chain.upscale.is_some() || chain.gpu_lut)
+    {
+        chain.front = Some(f.remove(i));
+        chain.desc = f.join(",");
+    }
+    chain
 }
 
 /// Clockwise rotation of the picture, in degrees: the container's and the
@@ -349,6 +363,9 @@ struct GraphKey {
     serial: i32,
 }
 
+/// The deinterlacer's own graph: its description, serial, picture shape.
+type FrontGraph = (String, i32, (i32, i32, c_int), Graph);
+
 /// A graph kept across seeks (see [`kept_across_seeks`]) sees timestamps
 /// that only go on: each picture gets the next one, and what came out is
 /// mapped back to its own time and seek (serial) here.
@@ -395,6 +412,9 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
     let mut filtered = Frame::new();
     let mut graph: Option<(GraphKey, Graph)> = None;
     let mut retimed: Option<Retimed> = None;
+    // The deinterlacer before a kept graph (`Chain::front`): its
+    // description, serial, picture shape, and graph.
+    let mut front: Option<FrontGraph> = None;
     let mut adj_gen = u64::MAX;
     let mut adj = VideoAdjust::default();
     let frame_dur =
@@ -473,6 +493,22 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                 if let Some((k, g)) = graph.as_mut()
                     && k.serial == dec.pkt_serial
                 {
+                    // The deinterlacer's last picture first.
+                    if let Some((_, s, _, fg)) = front.as_mut()
+                        && *s == k.serial
+                    {
+                        fg.push_eof();
+                        let fotb = fg.out_time_base();
+                        while fg.pull(&mut frame) {
+                            let p = av::ts_to_secs(frame.raw().pts, fotb);
+                            if let Some(r) = retimed.as_mut() {
+                                r.give(&mut frame, p, k.serial);
+                            }
+                            let _ = g.push(&mut frame);
+                            frame.unref();
+                        }
+                    }
+                    front = None;
                     g.push_eof();
                     let otb = g.out_time_base();
                     while g.pull(&mut filtered) {
@@ -556,7 +592,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         let serial = dec.pkt_serial;
         let tb = info.time_base;
         let ts = frame.raw().best_effort_timestamp;
-        let pts = av::ts_to_secs(ts, tb);
+        let mut pts = av::ts_to_secs(ts, tb);
         unsafe { (*frame.0).pts = ts };
 
         // Exact seek: skip frames before the target (not cover art, which is
@@ -769,6 +805,41 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                 continue;
             }
             continue;
+        }
+
+        // The deinterlacer first, in a graph of its own made again at each
+        // seek (cheap): it gives the picture before (one late).
+        if let Some(desc) = &chain.front {
+            let shape = (frame.width(), frame.height(), frame.format());
+            if front.as_ref().is_none_or(|(d, s, sh, _)| d != desc || *s != serial || *sh != shape) {
+                let only = Chain { desc: desc.clone(), front: None, upscale: None, gpu_lut: false, fits: false };
+                front = match make_graph(&frame, &info, &only) {
+                    Ok(g) => Some((desc.clone(), serial, shape, g)),
+                    Err(e) => {
+                        log::warn!("deinterlacing failed: {e}");
+                        None
+                    }
+                };
+            }
+            if let Some((.., g)) = front.as_mut() {
+                if let Err(e) = g.push(&mut frame) {
+                    log::debug!("{e}");
+                    front = None;
+                    frame.unref();
+                    continue;
+                }
+                frame.unref();
+                let otb = g.out_time_base();
+                if !g.pull(&mut frame) {
+                    continue;
+                }
+                let p = av::ts_to_secs(frame.raw().pts, otb);
+                if p.is_finite() {
+                    pts = p;
+                }
+            }
+        } else {
+            front = None;
         }
 
         let key = GraphKey {
