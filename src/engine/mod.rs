@@ -217,6 +217,18 @@ pub(super) struct BackstepTarget {
     pub generation: u64,
 }
 
+/// Reads the output's levels from another thread or view (see
+/// [`Player::level_source`]).
+#[derive(Clone)]
+pub struct LevelSource(Arc<Controls>);
+
+impl LevelSource {
+    /// The left and right peaks (0..1+) of the last `seconds` heard.
+    pub fn peaks(&self, seconds: f64) -> Option<[f32; 2]> {
+        self.0.scope.peaks(seconds, sync::now())
+    }
+}
+
 /// Where an exact seek goes (stream time), and the serial it gave each queue.
 /// They differ once a track was switched, which flushes only that one's queue.
 /// (From MavPlayer: with one serial for both, the higher, the other queue's
@@ -1141,6 +1153,11 @@ impl Player {
     /// Keeps what is heard for the music visualizer (`scope.rs`) or stops.
     pub fn listen(&self, on: bool) {
         self.controls.scope.enabled.store(on, Ordering::Relaxed);
+    }
+    /// What the level meter reads: the loudest sample of the first two
+    /// channels heard lately (while `listen` is on).
+    pub fn level_source(&self) -> LevelSource {
+        LevelSource(self.controls.clone())
     }
     /// The `n` samples heard last (mono), and their rate.
     pub fn heard(&self, n: usize) -> Option<(Vec<f32>, f64)> {

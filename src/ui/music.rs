@@ -49,10 +49,11 @@ impl PlayerView {
 
     /// The visualizer's frame for this render (`None`: it doesn't show),
     /// asking for the next frame while it moves.
-    pub(super) fn music_frame(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> Option<MusicPaint> {
+    pub(super) fn music_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<MusicPaint> {
         if !self.music_wanted() {
             if let Some(music) = self.music.take() {
-                self.player.listen(false);
+                // The level meter may still be listening.
+                self.player.listen(self.level_meter.read(cx).active);
                 for image in music.bars.into_iter().chain(music.backdrop.map(|(b, _)| b)) {
                     self.retired.push_back((image.id, super::player::RETIRE_AFTER));
                 }

@@ -56,6 +56,7 @@ mod timeline_settings;
 mod track_channels;
 mod trash_previews;
 pub mod tray;
+mod vu_meter;
 mod waveform;
 mod web_remote;
 pub mod widgets;

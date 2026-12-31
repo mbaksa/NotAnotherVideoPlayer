@@ -2254,37 +2254,23 @@ impl PlayerView {
                         cx,
                     )
                     .into_any_element(),
-                BarControl::Time => div()
-                    .id("btn-time")
-                    .relative()
+                BarControl::Time if self.level_meter_shown() => div()
                     .flex_none()
-                    .w(px(self.time_readout_width(cx)))
-                    .h(px(super::bar::BUTTON))
-                    .px_3()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.hover))
-                    .child(self.time_readout.clone())
+                    .gap_1()
+                    .child(self.time_control(cx))
                     .child({
-                        let cell = self.time_bounds.clone();
-                        canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+                        // Room for the meter, which paints over the chrome.
+                        let place = self.level_meter.read(cx).place.clone();
+                        div()
+                            .flex_none()
+                            .w(px(super::vu_meter::WIDTH))
+                            .h(px(super::vu_meter::HEIGHT))
+                            .child(canvas(move |b, _, _| place.set(Some(b)), |_, _, _, _| {}).size_full())
                     })
-                    // A click jumps to a time or frame; a right-click opens the
-                    // time's options.
-                    .on_click(cx.listener(|this, _, w, cx| this.show_dialog(super::dialogs::Dialog::JumpTo, w, cx)))
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                            let time = this.time_bounds.get();
-                            this.open_time_menu(time, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
                     .into_any_element(),
+                BarControl::Time => self.time_control(cx),
                 BarControl::Subtitles => {
                     popup_btn(self, "btn-subs", Icon::Subtitles, "Subtitles", |s| s.subtitle_popup(), cx)
                         .into_any_element()
@@ -5394,6 +5380,7 @@ impl Render for PlayerView {
             .bg(self.theme.chrome)
             .child(self.picture.clone())
             .child(AnyView::from(chrome).cached(StyleRefinement::default().size_full()))
+            .child(self.level_meter.clone())
             // Outside the cached chrome, so its listeners are registered
             // every frame: menus asked for here show here, not in the
             // playlist's window that last had a click.
@@ -5430,6 +5417,8 @@ impl PlayerView {
 
     /// Everything in the window but the picture (see [`Chrome`]).
     pub fn render_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // Set again where the meter is laid out this time.
+        self.level_meter.read(cx).place.set(None);
         self.age_sub_images();
         // GPUI can reuse the cached chrome during picture-only renders.
         // Age barcode textures only when the chrome itself is rebuilt.
@@ -6057,5 +6046,43 @@ impl PlayerView {
             );
         }
         cells_root.into_any_element()
+    }
+}
+
+impl PlayerView {
+    /// The control bar's time (a click: Jump to…; right-click: its options).
+    fn time_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        div()
+            .id("btn-time")
+            .relative()
+            .flex_none()
+            .w(px(self.time_readout_width(cx)))
+            .h(px(super::bar::BUTTON))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .hover(|s| s.bg(t.hover))
+            .child(self.time_readout.clone())
+            .child({
+                let cell = self.time_bounds.clone();
+                canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+            })
+            // A click jumps to a time or frame; a right-click opens the
+            // time's options.
+            .on_click(cx.listener(|this, _, w, cx| this.show_dialog(super::dialogs::Dialog::JumpTo, w, cx)))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+                    let time = this.time_bounds.get();
+                    this.open_time_menu(time, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .into_any_element()
     }
 }

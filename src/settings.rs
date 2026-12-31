@@ -982,6 +982,8 @@ pub struct Settings {
     /// The picture beside a playlist (collection panel) or an item (the
     /// playlist) under the pointer, by the side thumbnail modes.
     pub collection_hover_picture: HoverPicture,
+    /// Stereo level meter beside the control bar's time.
+    pub show_level_meter: bool,
     /// The playlist's filter searches every playlist's items.
     pub playlist_filter_all: bool,
     pub playlist_hover_picture: HoverPicture,
@@ -1336,6 +1338,7 @@ impl Default for Settings {
             collection_compact_rows: false,
             collection_hover_picture: HoverPicture::default(),
             playlist_filter_all: false,
+            show_level_meter: true,
             playlist_hover_picture: HoverPicture::default(),
             collection_order_locked: false,
             collection_collapsed: Vec::new(),

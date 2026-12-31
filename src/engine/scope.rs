@@ -20,6 +20,9 @@ pub struct Scope {
 #[derive(Default)]
 struct Ring {
     samples: Vec<f32>,
+    /// The first two channels (the first twice for mono), for the level meter.
+    left: Vec<f32>,
+    right: Vec<f32>,
     /// Where the next sample goes.
     at: usize,
     /// Samples written in all (to tell how far it has filled).
@@ -40,13 +43,21 @@ impl Scope {
         }
         let Some(mut ring) = self.ring.try_lock() else { return };
         if ring.samples.len() != KEPT || ring.rate != rate {
-            *ring = Ring { samples: vec![0.0; KEPT], rate, ..Ring::default() };
+            *ring = Ring {
+                samples: vec![0.0; KEPT],
+                left: vec![0.0; KEPT],
+                right: vec![0.0; KEPT],
+                rate,
+                ..Ring::default()
+            };
         }
         let frames = out.len() / channels;
         for frame in out.chunks_exact(channels) {
             let mono = frame.iter().sum::<f32>() / channels as f32;
             let at = ring.at;
             ring.samples[at] = mono;
+            ring.left[at] = frame[0];
+            ring.right[at] = frame[if channels > 1 { 1 } else { 0 }];
             ring.at = (at + 1) % KEPT;
         }
         ring.total += frames as u64;
@@ -69,6 +80,30 @@ impl Scope {
         let start = (end + KEPT - n) % KEPT;
         let samples = (0..n).map(|i| ring.samples[(start + i) % KEPT]).collect();
         Some((samples, ring.rate))
+    }
+
+    /// The loudest sample (absolute) of each of the first two channels over
+    /// the last `seconds` heard at time `now`.
+    pub fn peaks(&self, seconds: f64, now: f64) -> Option<[f32; 2]> {
+        let ring = self.ring.lock();
+        if ring.rate <= 0. || ring.left.len() != KEPT {
+            return None;
+        }
+        let n = ((seconds * ring.rate) as usize).clamp(1, KEPT / 2);
+        if ring.total < n as u64 {
+            return None;
+        }
+        let behind = ((ring.heard_after - (now - ring.written)).max(0.) * ring.rate) as usize;
+        let behind = behind.min(KEPT - n);
+        let end = (ring.at + KEPT - behind) % KEPT;
+        let start = (end + KEPT - n) % KEPT;
+        let mut peak = [0f32; 2];
+        for i in 0..n {
+            let at = (start + i) % KEPT;
+            peak[0] = peak[0].max(ring.left[at].abs());
+            peak[1] = peak[1].max(ring.right[at].abs());
+        }
+        Some(peak)
     }
 }
 

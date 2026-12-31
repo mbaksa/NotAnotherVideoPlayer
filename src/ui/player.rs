@@ -752,6 +752,8 @@ pub struct PlayerView {
     /// Draws the picture; a new frame notifies only it (see `picture`).
     pub picture: Entity<super::picture::Picture>,
     pub time_readout: Entity<super::time_readout::TimeReadout>,
+    /// The stereo level meter beside the time.
+    pub level_meter: Entity<super::vu_meter::VuMeter>,
     /// Everything else, made on the first render.
     pub chrome: Option<Entity<super::picture::Chrome>>,
     /// The subtitles last shown, to redraw the chrome when they change.
@@ -1368,6 +1370,11 @@ impl PlayerView {
             theme: crate::ui::theme::Theme::dark(),
         });
         let picture = cx.new(|_| super::picture::Picture::new(video_bounds.clone()));
+        let level_meter = {
+            let source = player.level_source();
+            let t = crate::ui::theme::Theme::dark();
+            cx.new(|_| super::vu_meter::VuMeter::new(source, super::vu_meter::meter_colors(&t)))
+        };
         let mut v = Self {
             playlist: Playlist::new(settings.repeat, settings.shuffle),
             parked_playlist_history: VecDeque::new(),
@@ -1418,6 +1425,7 @@ impl PlayerView {
             menubar_bounds: Default::default(),
             picture,
             time_readout,
+            level_meter,
             chrome: None,
             subs_signature: 0,
             click_pause: None,
@@ -1972,6 +1980,7 @@ impl PlayerView {
 
     pub fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sample_frame_rate();
+        self.level_meter_tick(cx);
         self.channel_waves_task();
         // The pointer left the window over the fullscreen controls (onto
         // another screen below): the hover-exit may never come, or come
@@ -4790,6 +4799,11 @@ impl PlayerView {
                 this.update_time_readout(None, cx);
             })
             .checked(self.settings.show_frame_rate),
+            M::action("Level meter", |this, _, cx| {
+                this.settings.show_level_meter = !this.settings.show_level_meter;
+                this.apply_settings(cx);
+            })
+            .checked(self.settings.show_level_meter),
             M::action("Precise time (to the frame)", |this, _, cx| {
                 this.settings.precise_time = !this.settings.precise_time;
                 this.apply_settings(cx);
