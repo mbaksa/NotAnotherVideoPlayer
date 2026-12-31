@@ -24,6 +24,7 @@ pub(crate) mod audio_alignment;
 pub mod av;
 mod camera_metadata;
 pub mod cdda;
+pub mod clip_metadata;
 pub mod color;
 mod decoder;
 mod demux;

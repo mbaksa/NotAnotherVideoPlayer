@@ -519,12 +519,15 @@ pub struct LosslessCopy {
     pub source: PathBuf,
     pub from: f64,
     pub to: f64,
+    /// Subtitle files added.
+    #[serde(default)]
+    pub subtitles: Vec<PathBuf>,
 }
 
 impl ExportSpec {
     /// A copy of `source` from `from` to `to` into `out`, without
     /// recompression ([`super::lossless::remux`]).
-    pub fn lossless(source: PathBuf, out: PathBuf, from: f64, to: f64) -> Self {
+    pub fn lossless(source: PathBuf, out: PathBuf, from: f64, to: f64, subtitles: Vec<PathBuf>) -> Self {
         Self {
             video: Vec::new(),
             audio: Vec::new(),
@@ -541,7 +544,7 @@ impl ExportSpec {
             alpha: false,
             backdrop: super::Backdrop::Black,
             matte: false,
-            copy: Some(LosslessCopy { source, from, to }),
+            copy: Some(LosslessCopy { source, from, to, subtitles }),
         }
     }
 }
@@ -574,7 +577,8 @@ const RATE: i32 = 48_000;
 /// deleted then, as after a failure).
 pub fn run(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &dyn Fn(f64)) -> anyhow::Result<()> {
     if let Some(copy) = &spec.copy {
-        return super::lossless::remux(&copy.source, &spec.out, copy.from, copy.to, stop, progress).map(|_| ());
+        return super::lossless::remux(&copy.source, &spec.out, copy.from, copy.to, &copy.subtitles, stop, progress)
+            .map(|_| ());
     }
     let result = render(spec, cfg, stop, progress);
     if result.is_err() {

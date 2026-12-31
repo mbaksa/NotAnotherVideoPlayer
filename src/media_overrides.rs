@@ -196,6 +196,31 @@ impl Store {
         out
     }
 
+    /// A copy of `from` (a cut) gets what `from` and its folders set,
+    /// at its own file level, leaving out what its own folders give alike.
+    pub fn carry_over(&mut self, from: &Path, to: &Path) {
+        let mut carry = self.get(&Level::File(from.to_path_buf()));
+        for folder in from.ancestors().skip(1).filter_map(|f| self.folders.get(f)) {
+            carry.inherit(folder);
+        }
+        let mut there = Overrides::default();
+        for folder in to.ancestors().skip(1).filter_map(|f| self.folders.get(f)) {
+            there.inherit(folder);
+        }
+        if carry.deinterlace == there.deinterlace {
+            carry.deinterlace = None;
+        }
+        if carry.exposure == there.exposure {
+            carry.exposure = None;
+        }
+        if carry.color == there.color {
+            carry.color = None;
+        }
+        let mut own = self.get(&Level::File(to.to_path_buf()));
+        own.inherit(&carry);
+        self.set(&Level::File(to.to_path_buf()), own);
+    }
+
     /// What applies to `file`, down the whole chain.
     pub fn effective(&self, file: &Path) -> Overrides {
         let mut out = self.get(&Level::File(file.to_path_buf()));

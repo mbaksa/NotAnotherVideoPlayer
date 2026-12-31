@@ -20,7 +20,9 @@ pub(super) struct SidecarStamp {
 /// The exact clip stem avoids picking up metadata from neighboring clips.
 /// Prefer Sony's M01 naming convention over a plain XML sidecar.
 pub(super) fn candidates(path: &Path) -> Vec<SidecarStamp> {
-    if !path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("mp4")) {
+    // Sony's own files, and copies of them cut into other containers.
+    let kinds = ["mp4", "mov", "mxf", "mkv"];
+    if !path.extension().and_then(|s| s.to_str()).is_some_and(|s| kinds.iter().any(|k| s.eq_ignore_ascii_case(k))) {
         return Vec::new();
     }
     let Some(stem) = path.file_stem() else { return Vec::new() };
@@ -93,12 +95,7 @@ fn read_box(reader: &mut (impl Read + Seek), start: u64, limit: u64, budget: &mu
     Ok(Mp4Box { kind, payload: start + header_size, end })
 }
 
-fn inspect_meta(
-    reader: &mut (impl Read + Seek),
-    meta: Mp4Box,
-    path: &Path,
-    budget: &mut usize,
-) -> io::Result<Option<CameraMetadata>> {
+fn inspect_meta(reader: &mut (impl Read + Seek), meta: Mp4Box, budget: &mut usize) -> io::Result<Option<String>> {
     if meta.end - meta.payload < 4 {
         return Err(invalid_box());
     }
@@ -126,10 +123,7 @@ fn inspect_meta(
         let mut bytes = vec![0; (xml.end - xml.payload - 4) as usize];
         reader.read_exact(&mut bytes)?;
         if let Ok(text) = std::str::from_utf8(&bytes) {
-            return Ok(parse(text.trim_start_matches('\u{feff}').trim_end_matches('\0'), path).map(|mut camera| {
-                camera.embedded = true;
-                camera
-            }));
+            return Ok(Some(text.trim_start_matches('\u{feff}').trim_end_matches('\0').to_owned()));
         }
     }
     Ok(None)
@@ -140,18 +134,17 @@ fn scan_boxes(
     mut offset: u64,
     end: u64,
     depth: usize,
-    path: &Path,
     budget: &mut usize,
-) -> io::Result<Option<CameraMetadata>> {
+) -> io::Result<Option<String>> {
     if depth >= MAX_DEPTH {
         return Ok(None);
     }
     while offset < end {
         let child = read_box(reader, offset, end, budget)?;
         let found = match &child.kind {
-            b"meta" => inspect_meta(reader, child, path, budget)?,
+            b"meta" => inspect_meta(reader, child, budget)?,
             b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"udta" | b"moof" | b"traf" => {
-                scan_boxes(reader, child.payload, child.end, depth + 1, path, budget)?
+                scan_boxes(reader, child.payload, child.end, depth + 1, budget)?
             }
             _ => None,
         };
@@ -163,15 +156,41 @@ fn scan_boxes(
     Ok(None)
 }
 
-/// Read Sony's embedded NonRealTimeMeta without decoding or reading mdat.
-pub(super) fn read_sony_metadata(path: &Path) -> io::Result<Option<CameraMetadata>> {
-    if !path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("mp4")) {
+/// Sony's NonRealTimeMeta XML embedded in an MP4/MOV, as it is.
+pub(super) fn embedded_xml(path: &Path) -> io::Result<Option<String>> {
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("mp4") || s.eq_ignore_ascii_case("mov"))
+    {
         return Ok(None);
     }
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     let mut budget = MAX_BOXES;
-    scan_boxes(&mut file, 0, len, 0, path, &mut budget)
+    scan_boxes(&mut file, 0, len, 0, &mut budget)
+}
+
+/// Sony's NonRealTimeMeta XML of `path`: embedded (`true`) or its sidecar.
+pub(super) fn sony_xml(path: &Path) -> Option<(String, bool)> {
+    if let Ok(Some(xml)) = embedded_xml(path) {
+        return Some((xml, true));
+    }
+    candidates(path).iter().find_map(|stamp| {
+        let bytes = fs::read(&stamp.path).ok()?;
+        let text = String::from_utf8(bytes).ok()?;
+        text.contains("NonRealTimeMeta").then(|| (text.trim_start_matches('\u{feff}').to_owned(), false))
+    })
+}
+
+/// Read Sony's embedded NonRealTimeMeta without decoding or reading mdat.
+pub(super) fn read_sony_metadata(path: &Path) -> io::Result<Option<CameraMetadata>> {
+    Ok(embedded_xml(path)?.and_then(|xml| {
+        parse(&xml, path).map(|mut camera| {
+            camera.embedded = true;
+            camera
+        })
+    }))
 }
 
 pub(super) fn read_for_media(path: &Path, stamps: &[SidecarStamp]) -> Option<CameraMetadata> {
@@ -280,7 +299,13 @@ mod tests {
 
     fn scan(bytes: &[u8]) -> io::Result<Option<CameraMetadata>> {
         let mut budget = MAX_BOXES;
-        scan_boxes(&mut io::Cursor::new(bytes), 0, bytes.len() as u64, 0, Path::new("clip.mp4"), &mut budget)
+        let xml = scan_boxes(&mut io::Cursor::new(bytes), 0, bytes.len() as u64, 0, &mut budget)?;
+        Ok(xml.and_then(|xml| {
+            parse(&xml, Path::new("clip.mp4")).map(|mut camera| {
+                camera.embedded = true;
+                camera
+            })
+        }))
     }
 
     #[test]

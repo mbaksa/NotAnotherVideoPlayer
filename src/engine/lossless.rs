@@ -118,34 +118,232 @@ fn muxer_for(path: &Path) -> Option<*const ff::AVOutputFormat> {
     (!f.is_null()).then_some(f)
 }
 
-/// Whether `path` can be cut without recompression: a container FFmpeg
-/// writes too, with a video stream it takes as it is. The reason if not.
-pub fn can_copy(path: &Path) -> Result<(), String> {
-    let format = muxer_for(path).ok_or("NAVP can't write this kind of file")?;
-    let ic = super::demux::open_packet_input(path).map_err(|e| format!("{e:#}"))?;
-    let stream = video_stream(&ic).ok_or("it has no video")?;
-    let id = unsafe { (*(*ic.stream(stream)).codecpar).codec_id };
-    if unsafe { ff::avformat_query_codec(format, id, ff::FF_COMPLIANCE_NORMAL as c_int) } == 0 {
-        return Err("its video can't go into a file of its own kind".into());
+/// Whether `path` carries a camera's XML (Sony's NonRealTimeMeta), which a
+/// copy takes along.
+pub fn has_camera_xml(path: &Path) -> bool {
+    super::camera_metadata::sony_xml(path).is_some()
+}
+
+/// What happens to a stream in a copy.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fate {
+    Copied,
+    /// Text subtitles the container doesn't take as they are, rewritten
+    /// in one it does (FFmpeg's codec name).
+    Converted(&'static str),
+    LeftOut,
+}
+
+/// A stream of a copy, as the dialog lists it.
+#[derive(Clone, Debug)]
+pub struct Planned {
+    pub label: String,
+    pub fate: Fate,
+}
+
+/// Text subtitle codecs a container may take, best first.
+const TEXT_CODECS: [(&str, ff::AVCodecID); 4] = [
+    ("subrip", ff::AVCodecID::AV_CODEC_ID_SUBRIP),
+    ("ass", ff::AVCodecID::AV_CODEC_ID_ASS),
+    ("webvtt", ff::AVCodecID::AV_CODEC_ID_WEBVTT),
+    ("mov_text", ff::AVCodecID::AV_CODEC_ID_MOV_TEXT),
+];
+
+fn takes(format: *const ff::AVOutputFormat, id: ff::AVCodecID) -> bool {
+    unsafe { ff::avformat_query_codec(format, id, ff::FF_COMPLIANCE_NORMAL as c_int) == 1 }
+}
+
+fn is_matroska(format: *const ff::AVOutputFormat) -> bool {
+    unsafe { std::ffi::CStr::from_ptr((*format).name) }.to_string_lossy().contains("matroska")
+}
+
+fn is_mov(format: *const ff::AVOutputFormat) -> bool {
+    let name = unsafe { std::ffi::CStr::from_ptr((*format).name) }.to_string_lossy().into_owned();
+    name == "mp4" || name == "mov"
+}
+
+/// The text codec `format` takes that this FFmpeg can write.
+fn text_target(format: *const ff::AVOutputFormat) -> Option<(&'static str, ff::AVCodecID)> {
+    TEXT_CODECS.into_iter().find(|&(name, id)| {
+        let n = av::cstr(name);
+        takes(format, id) && !unsafe { ff::avcodec_find_encoder_by_name(n.as_ptr()) }.is_null()
+    })
+}
+
+/// What becomes of a stream with `par` in `format`.
+fn fate(format: *const ff::AVOutputFormat, par: &ff::AVCodecParameters, disposition: c_int) -> Fate {
+    use ff::AVMediaType::*;
+    let id = par.codec_id;
+    match par.codec_type {
+        AVMEDIA_TYPE_VIDEO if disposition & ff::AV_DISPOSITION_ATTACHED_PIC as c_int != 0 => Fate::LeftOut,
+        AVMEDIA_TYPE_VIDEO | AVMEDIA_TYPE_AUDIO if takes(format, id) => Fate::Copied,
+        AVMEDIA_TYPE_SUBTITLE if takes(format, id) => Fate::Copied,
+        AVMEDIA_TYPE_SUBTITLE => {
+            let text = unsafe {
+                let d = ff::avcodec_descriptor_get(id);
+                !d.is_null() && (*d).props & ff::AV_CODEC_PROP_TEXT_SUB as c_int != 0
+            };
+            match text_target(format) {
+                Some((name, _)) if text => Fate::Converted(name),
+                _ => Fate::LeftOut,
+            }
+        }
+        // Fonts and the like: Matroska keeps them.
+        AVMEDIA_TYPE_ATTACHMENT if is_matroska(format) => Fate::Copied,
+        _ => Fate::LeftOut,
     }
-    Ok(())
+}
+
+fn describe(par: &ff::AVCodecParameters, metadata: *const ff::AVDictionary) -> String {
+    use ff::AVMediaType::*;
+    let kind = match par.codec_type {
+        AVMEDIA_TYPE_VIDEO => "Video",
+        AVMEDIA_TYPE_AUDIO => "Sound",
+        AVMEDIA_TYPE_SUBTITLE => "Subtitles",
+        AVMEDIA_TYPE_ATTACHMENT => "Attachment",
+        _ => "Data",
+    };
+    let codec = unsafe {
+        let d = ff::avcodec_descriptor_get(par.codec_id);
+        if d.is_null() {
+            let tag = par.codec_tag.to_le_bytes();
+            String::from_utf8_lossy(&tag).trim_matches('\0').to_owned()
+        } else {
+            std::ffi::CStr::from_ptr((*d).name).to_string_lossy().into_owned()
+        }
+    };
+    let dict = unsafe { av::dict_all(metadata) };
+    let lang =
+        dict.iter().find(|(k, _)| k == "language").map(|(_, v)| format!(" · {}", super::types::language_name(v)));
+    let lang = lang.filter(|l| !l.ends_with("Undetermined")).unwrap_or_default();
+    format!("{kind} · {codec}{lang}")
+}
+
+/// What a copy of `src` into a file ending in `ext` holds, the subtitle
+/// files `subtitles` added; an error when its video can't go there.
+pub fn plan(src: &Path, ext: &str, subtitles: &[PathBuf]) -> Result<Vec<Planned>, String> {
+    let format = muxer_for(Path::new(&format!("x.{ext}"))).ok_or("NAVP can't write this kind of file")?;
+    let ic = super::demux::open_packet_input(src).map_err(|e| format!("{e:#}"))?;
+    let video = video_stream(&ic).ok_or("it has no video")?;
+    let mut list = Vec::new();
+    for i in 0..ic.nb_streams() {
+        let st = unsafe { &*ic.stream(i) };
+        let par = unsafe { &*st.codecpar };
+        let fate = fate(format, par, st.disposition);
+        if i == video && fate != Fate::Copied {
+            return Err(format!("its video can't go into a .{ext} file"));
+        }
+        list.push(Planned { label: describe(par, st.metadata), fate });
+    }
+    for path in subtitles {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let fate = match super::demux::open_packet_input(path) {
+            Ok(sic) if sic.nb_streams() > 0 => {
+                let st = unsafe { &*sic.stream(0) };
+                fate(format, unsafe { &*st.codecpar }, 0)
+            }
+            _ => Fate::LeftOut,
+        };
+        list.push(Planned { label: format!("Subtitles · {name}"), fate });
+    }
+    Ok(list)
+}
+
+/// A subtitle file's language from its name (`Film.hr.srt`, `Film.eng.forced.srt`).
+pub fn language_from_name(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+    let parts: Vec<&str> = stem.split(['.', '_', '-', ' ']).skip(1).collect();
+    parts
+        .into_iter()
+        .rev()
+        .find(|part| part.len() <= 3 && super::types::language_name(part) != *part)
+        .and_then(language_639_2)
+}
+
+/// A language as ISO 639-2/B, which MP4 and Matroska store.
+fn language_639_2(code: &str) -> Option<String> {
+    let code = code.trim().to_ascii_lowercase();
+    if code.len() == 3 {
+        return Some(code);
+    }
+    let three = match code.as_str() {
+        "en" => "eng",
+        "fr" => "fre",
+        "de" => "ger",
+        "es" => "spa",
+        "it" => "ita",
+        "pt" => "por",
+        "ru" => "rus",
+        "ja" => "jpn",
+        "zh" => "chi",
+        "ko" => "kor",
+        "nl" => "dut",
+        "sv" => "swe",
+        "no" => "nor",
+        "da" => "dan",
+        "fi" => "fin",
+        "pl" => "pol",
+        "cs" => "cze",
+        "hu" => "hun",
+        "tr" => "tur",
+        "el" => "gre",
+        "he" => "heb",
+        "ar" => "ara",
+        "hi" => "hin",
+        "th" => "tha",
+        "uk" => "ukr",
+        "ro" => "rum",
+        "bg" => "bul",
+        "hr" => "hrv",
+        "sr" => "srp",
+        "vi" => "vie",
+        "id" => "ind",
+        "sl" => "slv",
+        "bs" => "bos",
+        "mk" => "mac",
+        "sk" => "slo",
+        _ => return None,
+    };
+    Some(three.to_owned())
+}
+
+/// How a copy's times of day move: where its stretch starts and ends in
+/// the source, and whether the source's `creation_time` is its end
+/// (surveillance cameras) rather than its start.
+#[derive(Clone, Copy)]
+struct Moved {
+    from: f64,
+    to: f64,
+    length: f64,
+    stamp_is_end: bool,
+}
+
+impl Moved {
+    /// By how much a `creation_time` moves.
+    fn shift(self) -> f64 {
+        if self.stamp_is_end { -(self.length - self.to).max(0.0) } else { self.from }
+    }
 }
 
 /// Copies `src` from `in_t` (a keyframe: see [`Keyframes::snap`]) to `out_t`
-/// (player times) into `out`, a file of the same kind; every stream FFmpeg
-/// can write there goes along (data streams, such as timecode, don't).
-/// The video ends at the first picture at or after `out_t` before which
-/// every earlier picture is complete (exact without B-frames). Returns the
-/// stretch copied (player times).
+/// (player times) into `out`, whose extension decides the container. Every
+/// stream it takes goes along (data streams, such as Sony's real-time
+/// metadata, don't); text subtitles it doesn't take are rewritten in one
+/// it does; `subtitles` (SRT, ASS, WebVTT files) are added, their language
+/// from their names. Chapters, tags and the camera's XML go along, made
+/// true of the stretch. The video ends at the first picture at or after
+/// `out_t` before which every earlier picture is complete (exact without
+/// B-frames). Returns the stretch copied (player times).
 pub fn remux(
     src: &Path,
     out: &Path,
     in_t: f64,
     out_t: f64,
+    subtitles: &[PathBuf],
     stop: &AtomicBool,
     progress: &dyn Fn(f64),
 ) -> anyhow::Result<(f64, f64)> {
-    let result = copy(src, out, in_t, out_t, stop, progress);
+    let result = copy(src, out, in_t, out_t, subtitles, stop, progress);
     if result.is_err() {
         let _ = std::fs::remove_file(out);
     }
@@ -165,44 +363,106 @@ impl Drop for Output {
     }
 }
 
-fn copy(
-    src: &Path,
-    out_path: &Path,
-    in_t: f64,
-    out_t: f64,
-    stop: &AtomicBool,
-    progress: &dyn Fn(f64),
-) -> anyhow::Result<(f64, f64)> {
-    anyhow::ensure!(out_t > in_t, "nothing to copy");
-    let ic = super::demux::open_packet_input(src)?;
-    let video = video_stream(&ic).ok_or_else(|| anyhow::anyhow!("no video"))?;
-    let start = start_of(&ic);
-    let format = muxer_for(out_path).ok_or_else(|| anyhow::anyhow!("no muxer for {}", out_path.display()))?;
-    let cpath = av::cstr(&out_path.to_string_lossy());
-    let mut octx = ptr::null_mut();
-    av::check(unsafe { ff::avformat_alloc_output_context2(&mut octx, format, ptr::null(), cpath.as_ptr()) }, "output")?;
-    let mut out = Output(octx, false);
-    // Input stream → output stream.
-    let mut map: Vec<Option<usize>> = vec![None; ic.nb_streams()];
-    let same_kind =
-        src.extension().map(|e| e.to_ascii_lowercase()) == out_path.extension().map(|e| e.to_ascii_lowercase());
-    unsafe {
-        av::check(ff::av_dict_copy(&mut (*out.0).metadata, ic.get().metadata, 0), "metadata")?;
-        for (i, slot) in map.iter_mut().enumerate() {
-            let st = &*ic.stream(i);
-            let par = &*st.codecpar;
-            let kind = par.codec_type;
-            let wanted = matches!(
-                kind,
-                ff::AVMediaType::AVMEDIA_TYPE_VIDEO
-                    | ff::AVMediaType::AVMEDIA_TYPE_AUDIO
-                    | ff::AVMediaType::AVMEDIA_TYPE_SUBTITLE
-            ) && st.disposition & ff::AV_DISPOSITION_ATTACHED_PIC as c_int == 0;
-            if !wanted || ff::avformat_query_codec(format, par.codec_id, ff::FF_COMPLIANCE_NORMAL as c_int) == 0 {
-                continue;
+/// Text subtitles decoded and written again in another text codec.
+struct TextConvert {
+    dec: *mut ff::AVCodecContext,
+    enc: *mut ff::AVCodecContext,
+}
+
+impl Drop for TextConvert {
+    fn drop(&mut self) {
+        unsafe {
+            ff::avcodec_free_context(&mut self.dec);
+            ff::avcodec_free_context(&mut self.enc);
+        }
+    }
+}
+
+impl TextConvert {
+    fn new(par: *const ff::AVCodecParameters, tb: ff::AVRational, target: &str) -> anyhow::Result<Self> {
+        unsafe {
+            let decoder = ff::avcodec_find_decoder((*par).codec_id);
+            anyhow::ensure!(!decoder.is_null(), "no subtitle decoder");
+            let name = av::cstr(target);
+            let encoder = ff::avcodec_find_encoder_by_name(name.as_ptr());
+            anyhow::ensure!(!encoder.is_null(), "no {target} encoder");
+            let this =
+                TextConvert { dec: ff::avcodec_alloc_context3(decoder), enc: ff::avcodec_alloc_context3(encoder) };
+            av::check(ff::avcodec_parameters_to_context(this.dec, par), "subtitle decoder")?;
+            (*this.dec).pkt_timebase = tb;
+            av::check(ff::avcodec_open2(this.dec, decoder, ptr::null_mut()), "subtitle decoder")?;
+            // The encoder takes the decoder's styles (its ASS header).
+            let header = (*this.dec).subtitle_header;
+            let size = (*this.dec).subtitle_header_size;
+            if !header.is_null() && size > 0 {
+                let copy = ff::av_mallocz(size as usize + 1) as *mut u8;
+                ptr::copy_nonoverlapping(header, copy, size as usize);
+                (*this.enc).subtitle_header = copy;
+                (*this.enc).subtitle_header_size = size;
             }
-            let os = ff::avformat_new_stream(out.0, ptr::null());
-            anyhow::ensure!(!os.is_null(), "stream");
+            (*this.enc).time_base = tb;
+            av::check(ff::avcodec_open2(this.enc, encoder, ptr::null_mut()), "subtitle encoder")?;
+            Ok(this)
+        }
+    }
+
+    /// `p` in the target codec (times kept); `None` for nothing to show.
+    fn convert(&mut self, p: &Packet) -> Option<Packet> {
+        unsafe {
+            let mut sub: ff::AVSubtitle = std::mem::zeroed();
+            let mut got = 0;
+            let r = ff::avcodec_decode_subtitle2(self.dec, &mut sub, &mut got, p.0);
+            if r < 0 || got == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; 1 << 16];
+            let n = ff::avcodec_encode_subtitle(self.enc, buf.as_mut_ptr(), buf.len() as c_int, &sub);
+            ff::avsubtitle_free(&mut sub);
+            if n <= 0 {
+                return None;
+            }
+            let out = Packet::new();
+            if ff::av_new_packet(out.0, n) < 0 {
+                return None;
+            }
+            ptr::copy_nonoverlapping(buf.as_ptr(), (*out.0).data, n as usize);
+            (*out.0).pts = (*p.0).pts;
+            (*out.0).dts = (*p.0).dts;
+            (*out.0).duration = (*p.0).duration;
+            (*out.0).flags = ff::AV_PKT_FLAG_KEY as c_int;
+            Some(out)
+        }
+    }
+}
+
+/// A subtitle file added to a copy: its cues in order (seconds) and how
+/// they are written.
+struct Added {
+    ic: av::FormatCtx,
+    cues: std::collections::VecDeque<(Packet, f64)>,
+    stream: usize,
+    convert: Option<TextConvert>,
+}
+
+/// Adds the output stream for `par` (copied or converted): its index and
+/// converter.
+unsafe fn add_stream(
+    out: *mut ff::AVFormatContext,
+    format: *const ff::AVOutputFormat,
+    st: &ff::AVStream,
+    fate: &Fate,
+    same_kind: bool,
+) -> anyhow::Result<(usize, Option<TextConvert>)> {
+    unsafe {
+        let par = &*st.codecpar;
+        let os = ff::avformat_new_stream(out, ptr::null());
+        anyhow::ensure!(!os.is_null(), "stream");
+        let mut convert = None;
+        if let Fate::Converted(target) = fate {
+            let c = TextConvert::new(st.codecpar, st.time_base, target)?;
+            av::check(ff::avcodec_parameters_from_context((*os).codecpar, c.enc), "subtitle parameters")?;
+            convert = Some(c);
+        } else {
             av::check(ff::avcodec_parameters_copy((*os).codecpar, st.codecpar), "stream parameters")?;
             // The tag goes along only where the muxer knows it for this codec
             // (as FFmpeg's own tool decides: MP4 has no `twos` for PCM).
@@ -215,30 +475,168 @@ fn copy(
             {
                 (*(*os).codecpar).codec_tag = 0;
             }
-            // Channels without a layout get the usual one for their count, as
-            // FFmpeg's tool does (MP4 refuses PCM without one).
-            let layout = &mut (*(*os).codecpar).ch_layout;
-            if kind == ff::AVMediaType::AVMEDIA_TYPE_AUDIO
-                && layout.order == ff::AVChannelOrder::AV_CHANNEL_ORDER_UNSPEC
-                && layout.nb_channels > 0
-            {
-                let n = layout.nb_channels;
-                ff::av_channel_layout_uninit(layout);
-                ff::av_channel_layout_default(layout, n);
+        }
+        // Channels without a layout get the usual one for their count, as
+        // FFmpeg's tool does (MP4 refuses PCM without one).
+        let layout = &mut (*(*os).codecpar).ch_layout;
+        if par.codec_type == ff::AVMediaType::AVMEDIA_TYPE_AUDIO
+            && layout.order == ff::AVChannelOrder::AV_CHANNEL_ORDER_UNSPEC
+            && layout.nb_channels > 0
+        {
+            let n = layout.nb_channels;
+            ff::av_channel_layout_uninit(layout);
+            ff::av_channel_layout_default(layout, n);
+        }
+        (*os).time_base = st.time_base;
+        (*os).disposition = st.disposition;
+        (*os).avg_frame_rate = st.avg_frame_rate;
+        (*os).sample_aspect_ratio = st.sample_aspect_ratio;
+        av::check(ff::av_dict_copy(&mut (*os).metadata, st.metadata, 0), "metadata")?;
+        Ok(((*os).index as usize, convert))
+    }
+}
+
+/// `creation_time` in `dict` moved by `secs`.
+unsafe fn move_creation_time(dict: *mut *mut ff::AVDictionary, secs: f64) {
+    let key = av::cstr("creation_time");
+    unsafe {
+        let e = ff::av_dict_get(*dict, key.as_ptr(), ptr::null(), 0);
+        if e.is_null() {
+            return;
+        }
+        let value = std::ffi::CStr::from_ptr((*e).value).to_string_lossy().into_owned();
+        if let Some(moved) = super::clip_metadata::shift_iso(&value, secs) {
+            let v = av::cstr(&moved);
+            ff::av_dict_set(dict, key.as_ptr(), v.as_ptr(), 0);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy(
+    src: &Path,
+    out_path: &Path,
+    in_t: f64,
+    out_t: f64,
+    subtitles: &[PathBuf],
+    stop: &AtomicBool,
+    progress: &dyn Fn(f64),
+) -> anyhow::Result<(f64, f64)> {
+    anyhow::ensure!(out_t > in_t, "nothing to copy");
+    let ic = super::demux::open_packet_input(src)?;
+    let video = video_stream(&ic).ok_or_else(|| anyhow::anyhow!("no video"))?;
+    let start = start_of(&ic);
+    let length = {
+        let d = ic.get().duration;
+        if d > 0 { d as f64 / f64::from(ff::AV_TIME_BASE) } else { 0.0 }
+    };
+    let format = muxer_for(out_path).ok_or_else(|| anyhow::anyhow!("no muxer for {}", out_path.display()))?;
+    let cpath = av::cstr(&out_path.to_string_lossy());
+    let mut octx = ptr::null_mut();
+    av::check(unsafe { ff::avformat_alloc_output_context2(&mut octx, format, ptr::null(), cpath.as_ptr()) }, "output")?;
+    let mut out = Output(octx, false);
+    // Where the stretch is, for the times of day (the end as it will be).
+    let end_guess = end_at(src, out_t).unwrap_or(out_t);
+    let moved =
+        Moved { from: in_t, to: end_guess, length, stamp_is_end: super::audio_alignment::is_low_stream(src).is_some() };
+    // Input stream → output stream, and converters.
+    let mut map: Vec<Option<usize>> = vec![None; ic.nb_streams()];
+    let mut converts: Vec<Option<TextConvert>> = (0..ic.nb_streams()).map(|_| None).collect();
+    let same_kind =
+        src.extension().map(|e| e.to_ascii_lowercase()) == out_path.extension().map(|e| e.to_ascii_lowercase());
+    let mut added: Vec<Added> = Vec::new();
+    unsafe {
+        let o = out.0;
+        av::check(ff::av_dict_copy(&mut (*o).metadata, ic.get().metadata, 0), "metadata")?;
+        move_creation_time(&mut (*o).metadata, moved.shift());
+        // MP4's brand tags describe the source's file, not tags to keep;
+        // the same brand (Sony's XAVC) is asked of the muxer instead.
+        let brand = av::dict_all(ic.get().metadata).into_iter().find(|(k, _)| k == "major_brand").map(|(_, v)| v);
+        for key in ["major_brand", "minor_version", "compatible_brands", "encoder"] {
+            let k = av::cstr(key);
+            ff::av_dict_set(&mut (*o).metadata, k.as_ptr(), ptr::null(), 0);
+        }
+        if is_mov(format)
+            && let Some(brand) = brand.filter(|b| b.len() == 4 && same_kind)
+        {
+            let (k, v) = (av::cstr("brand"), av::cstr(&brand));
+            ff::av_opt_set((*o).priv_data, k.as_ptr(), v.as_ptr(), 0);
+        }
+        for (i, slot) in map.iter_mut().enumerate() {
+            let st = &*ic.stream(i);
+            let fate = fate(format, &*st.codecpar, st.disposition);
+            if fate == Fate::LeftOut {
+                continue;
             }
-            (*os).time_base = st.time_base;
-            (*os).disposition = st.disposition;
-            (*os).avg_frame_rate = st.avg_frame_rate;
-            (*os).sample_aspect_ratio = st.sample_aspect_ratio;
-            av::check(ff::av_dict_copy(&mut (*os).metadata, st.metadata, 0), "metadata")?;
-            *slot = Some((*os).index as usize);
+            let (index, convert) = add_stream(o, format, st, &fate, same_kind)?;
+            let os = *(*o).streams.add(index);
+            move_creation_time(&mut (*os).metadata, moved.shift());
+            *slot = Some(index);
+            converts[i] = convert;
         }
         anyhow::ensure!(map[video].is_some(), "the video can't be copied into this kind of file");
+        // Subtitle files added.
+        for path in subtitles {
+            let sic = match super::demux::open_packet_input(path) {
+                Ok(sic) if sic.nb_streams() > 0 => sic,
+                _ => anyhow::bail!("can't read {}", path.display()),
+            };
+            let st = &*sic.stream(0);
+            let fate = fate(format, &*st.codecpar, 0);
+            anyhow::ensure!(fate != Fate::LeftOut, "{} can't go into this kind of file", path.display());
+            let (index, convert) = add_stream(o, format, st, &fate, false)?;
+            let os = *(*o).streams.add(index);
+            if let Some(lang) = language_from_name(path) {
+                let (k, v) = (av::cstr("language"), av::cstr(&lang));
+                ff::av_dict_set(&mut (*os).metadata, k.as_ptr(), v.as_ptr(), 0);
+            }
+            (*os).disposition = 0;
+            let tb = st.time_base;
+            let mut cues = std::collections::VecDeque::new();
+            let mut p = Packet::new();
+            while ff::av_read_frame(sic.0, p.0) >= 0 {
+                let ts = if p.pts() != ff::AV_NOPTS_VALUE { p.pts() } else { p.dts() };
+                if ts != ff::AV_NOPTS_VALUE {
+                    cues.push_back((p.take(), av::ts_to_secs(ts, tb)));
+                }
+                p.unref();
+            }
+            added.push(Added { ic: sic, cues, stream: index, convert });
+        }
+        // Chapters within the stretch, moved to its start.
+        let chapters = std::slice::from_raw_parts(ic.get().chapters, ic.get().nb_chapters as usize);
+        let mut kept: Vec<*mut ff::AVChapter> = Vec::new();
+        for &ch in chapters {
+            let tb = (*ch).time_base;
+            let (a, b) = (av::ts_to_secs((*ch).start, tb) - start, av::ts_to_secs((*ch).end, tb) - start);
+            if b <= in_t || a >= end_guess {
+                continue;
+            }
+            let c = ff::av_mallocz(std::mem::size_of::<ff::AVChapter>()) as *mut ff::AVChapter;
+            if c.is_null() {
+                continue;
+            }
+            (*c).id = (*ch).id;
+            (*c).time_base = ff::AVRational { num: 1, den: 1000 };
+            (*c).start = ((a.max(in_t) - in_t) * 1000.0).round() as i64;
+            (*c).end = ((b.min(end_guess) - in_t) * 1000.0).round() as i64;
+            ff::av_dict_copy(&mut (*c).metadata, (*ch).metadata, 0);
+            kept.push(c);
+        }
+        if !kept.is_empty() {
+            let array =
+                ff::av_malloc_array(kept.len(), std::mem::size_of::<*mut ff::AVChapter>()) as *mut *mut ff::AVChapter;
+            if !array.is_null() {
+                ptr::copy_nonoverlapping(kept.as_ptr(), array, kept.len());
+                (*o).chapters = array;
+                (*o).nb_chapters = kept.len() as u32;
+            }
+        }
         if (*format).flags & ff::AVFMT_NOFILE as c_int == 0 {
-            av::check(ff::avio_open(&mut (*out.0).pb, cpath.as_ptr(), ff::AVIO_FLAG_WRITE as c_int), "open output")?;
+            av::check(ff::avio_open(&mut (*o).pb, cpath.as_ptr(), ff::AVIO_FLAG_WRITE as c_int), "open output")?;
             out.1 = true;
         }
-        av::check(ff::avformat_write_header(out.0, ptr::null_mut()), "write header")?;
+        av::check(ff::avformat_write_header(o, ptr::null_mut()), "write header")?;
     }
     let vtb = unsafe { (*ic.stream(video)).time_base };
     let to_ticks = |t: f64, tb: ff::AVRational| ((t + start) * f64::from(tb.den) / f64::from(tb.num)).round() as i64;
@@ -295,22 +693,75 @@ fn copy(
     const AHEAD: usize = 32;
     let mut packet = Packet::new();
     let mut last_progress = -1.0;
-    let write = |p: &mut Packet, stream: usize, origin: f64, ic: &av::FormatCtx| -> anyhow::Result<()> {
+    // Writes `p` of input stream `stream` (`tb` its time base) into output
+    // stream `os`, `origin` becoming 0; a cue begun before it starts there.
+    let put = |p: &mut Packet, tb: ff::AVRational, os: usize, origin: f64| -> anyhow::Result<()> {
         unsafe {
-            let ist = &*ic.stream(stream);
-            let os = map[stream].expect("mapped");
             let ost = *(*out.0).streams.add(os);
-            let shift = ((origin + start) * f64::from(ist.time_base.den) / f64::from(ist.time_base.num)).round() as i64;
-            if (*p.0).pts != ff::AV_NOPTS_VALUE {
-                (*p.0).pts -= shift;
+            let shift = ((origin + start) * f64::from(tb.den) / f64::from(tb.num)).round() as i64;
+            let q = p.0;
+            if (*q).pts != ff::AV_NOPTS_VALUE {
+                (*q).pts -= shift;
             }
-            if (*p.0).dts != ff::AV_NOPTS_VALUE {
-                (*p.0).dts -= shift;
+            if (*q).dts != ff::AV_NOPTS_VALUE {
+                (*q).dts -= shift;
             }
-            ff::av_packet_rescale_ts(p.0, ist.time_base, (*ost).time_base);
-            (*p.0).stream_index = os as c_int;
-            (*p.0).pos = -1;
-            av::check(ff::av_interleaved_write_frame(out.0, p.0), "write")?;
+            if (*ost).codecpar.as_ref().is_some_and(|c| c.codec_type == ff::AVMediaType::AVMEDIA_TYPE_SUBTITLE)
+                && (*q).pts != ff::AV_NOPTS_VALUE
+                && (*q).pts < 0
+            {
+                (*q).duration = ((*q).duration + (*q).pts).max(1);
+                (*q).pts = 0;
+                (*q).dts = 0;
+            }
+            ff::av_packet_rescale_ts(q, tb, (*ost).time_base);
+            (*q).stream_index = os as c_int;
+            (*q).pos = -1;
+            av::check(ff::av_interleaved_write_frame(out.0, q), "write")?;
+        }
+        Ok(())
+    };
+    let mut write = |p: &mut Packet, stream: usize, origin: f64, ic: &av::FormatCtx| -> anyhow::Result<()> {
+        let tb = unsafe { (*ic.stream(stream)).time_base };
+        let os = map[stream].expect("mapped");
+        match converts[stream].as_mut() {
+            Some(c) => match c.convert(p) {
+                Some(mut q) => put(&mut q, tb, os, origin),
+                None => Ok(()),
+            },
+            None => put(p, tb, os, origin),
+        }
+    };
+    // Added subtitles' cues up to `until` (player seconds; their files
+    // count from 0, as the player shows them).
+    let mut flush_added = |until: f64, origin: f64, end: f64| -> anyhow::Result<()> {
+        for a in added.iter_mut() {
+            let tb = unsafe { (*a.ic.stream(0)).time_base };
+            while a.cues.front().is_some_and(|(_, t)| *t <= until) {
+                let (mut p, t) = a.cues.pop_front().expect("cue");
+                let dur = av::ts_to_secs(unsafe { (*p.0).duration }, tb);
+                if t + dur <= origin || t >= end {
+                    continue;
+                }
+                // Their times are the player's; the packets' are the file's (from 0).
+                let shift = (start * f64::from(tb.den) / f64::from(tb.num)).round() as i64;
+                unsafe {
+                    if (*p.0).pts != ff::AV_NOPTS_VALUE {
+                        (*p.0).pts += shift;
+                    }
+                    if (*p.0).dts != ff::AV_NOPTS_VALUE {
+                        (*p.0).dts += shift;
+                    }
+                }
+                match a.convert.as_mut() {
+                    Some(c) => {
+                        if let Some(mut q) = c.convert(&p) {
+                            put(&mut q, tb, a.stream, origin)?;
+                        }
+                    }
+                    None => put(&mut p, tb, a.stream, origin)?,
+                }
+            }
         }
         Ok(())
     };
@@ -347,6 +798,7 @@ fn copy(
             }
         }
         let origin = first.expect("start");
+        flush_added(t.min(end_guess), origin, end_guess)?;
         if !is_video {
             if t >= origin - 1e-6 && t < out_t - 1e-6 {
                 write(&mut packet, stream, origin, &ic)?;
@@ -383,9 +835,29 @@ fn copy(
         })?;
     }
     let origin = first.ok_or_else(|| anyhow::anyhow!("no keyframe in the stretch"))?;
+    let end = written_max + frame;
+    flush_added(f64::INFINITY, origin, end)?;
     av::check(unsafe { ff::av_write_trailer(out.0) }, "write trailer")?;
+    drop(out);
+    // The camera's XML, made true of the stretch.
+    if let Some((xml, embedded)) = super::camera_metadata::sony_xml(src) {
+        let fps = 1.0 / frame;
+        let first_picture = (origin * fps).round() as i64;
+        let pictures = ((end - origin) * fps).round() as i64;
+        let shift = Moved { from: origin, to: end, ..moved }.shift();
+        if let Some(cut) = super::clip_metadata::cut_sony_xml(&xml, first_picture, pictures, shift) {
+            let result = if embedded && is_mov(format) {
+                super::clip_metadata::append_sony_box(out_path, &cut)
+            } else {
+                std::fs::write(super::clip_metadata::sidecar_path(out_path), cut)
+            };
+            if let Err(e) = result {
+                log::warn!("lossless copy: camera metadata not written: {e}");
+            }
+        }
+    }
     progress(1.0);
-    Ok((origin, written_max + frame))
+    Ok((origin, end))
 }
 
 /// Where a copy cut at `out_t` really ends (see [`remux`]): the end of the
@@ -504,8 +976,13 @@ mod tests {
         let (i, o) = fast.snap(a, b);
         eprintln!("asked {a}–{b}, snapped {i:.4}–{o:.4}");
         let t0 = std::time::Instant::now();
-        let got = remux(&src, &out, i, o, &stop, &|_| {})?;
+        let subs: Vec<PathBuf> =
+            std::env::var("NAVP_LOSSLESS_SUBS").map(|s| vec![PathBuf::from(s)]).unwrap_or_default();
+        let got = remux(&src, &out, i, o, &subs, &stop, &|_| {})?;
         eprintln!("copied {:.4}–{:.4} in {:?}", got.0, got.1, t0.elapsed());
+        let camera =
+            super::super::camera_metadata::read_for_media(&out, &super::super::camera_metadata::candidates(&out));
+        eprintln!("camera: {:?}", camera.map(|c| (c.capture_gamma, c.capture_gamut, c.timecode, c.embedded)));
         Ok(())
     }
 }

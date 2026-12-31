@@ -296,6 +296,8 @@ fn default_media_icon(it: &crate::playlist::PlaylistItem) -> Icon {
 }
 
 const TITLEBAR_H: f32 = 34.0;
+/// The keyframes' strip above the seek bar (Edit › Show Keyframes).
+pub(super) const KEYFRAME_STRIP: f32 = 7.0;
 /// Fullscreen control bar height: seek row (18) + gap (4) + buttons row (38)
 /// + vertical padding (6 + 8). The extra 40 px above it is only a gradient.
 pub(super) const FULLSCREEN_CONTROL_BAR_H: f32 = 74.0;
@@ -1339,6 +1341,7 @@ impl PlayerView {
                     } else {
                         0.0
                     }
+                    + self.keyframe_strip_h()
             } else {
                 0.0
             },
@@ -1863,12 +1866,20 @@ impl PlayerView {
             )
         });
         let filmstrip = seekable && mode != TimelineVisualization::None;
-        // Keyframes: on the filmstrip, or under the track without one.
-        let keyframes = |h: f32| self.keyframe_ticks(&at, h, gpui::rgba(0xffffffc8));
-        let filmstrip_keyframes = if filmstrip { keyframes(6.) } else { None };
-        if !filmstrip && let Some(ticks) = keyframes(4.) {
-            track = track.child(div().absolute().top(px(8.)).left_0().w_full().h(px(4.)).child(ticks));
-        }
+        // Keyframes: a strip of their own just above the track, there from
+        // the moment they are asked for (the bar keeps its height while
+        // they are read).
+        let keyframe_strip = self.keyframe_strip_shown().then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .bottom(px(18.))
+                .w_full()
+                .h(px(KEYFRAME_STRIP))
+                .rounded(px(2.))
+                .bg(t.track)
+                .children(self.keyframe_ticks(&at, KEYFRAME_STRIP, gpui::rgba(0xffffffd8)))
+        });
         // The filmstrip's room stays while its pictures are still to come
         // (in a window, so the bar keeps its height and the window its
         // size; in full screen while they are being made), with a spinning
@@ -1903,6 +1914,7 @@ impl PlayerView {
         let height = super::thumbnails::filmstrip_height(&self.settings, window, cx);
         let extra = if filmstrip || waiting { height + 2.0 } else { 0.0 };
         self.filmstrip_laid_out.set(extra);
+        let extra = extra + if keyframe_strip.is_some() { KEYFRAME_STRIP + 2.0 } else { 0.0 };
         let resizing = self.drag.is_some()
             && (self.timeline_edge_drag
                 || matches!(self.dialog, Some(super::dialogs::Dialog::Settings(1)))
@@ -1952,8 +1964,7 @@ impl PlayerView {
                         .w_full()
                         .h(px(height))
                         .opacity(strip_opacity * self.thumbnails.finished_fade(window))
-                        .child(element)
-                        .children(filmstrip_keyframes),
+                        .child(element),
                 )
             })
             .when(waiting, |d| {
@@ -1992,6 +2003,7 @@ impl PlayerView {
                     )
                 })
             })
+            .children(keyframe_strip)
             .child(
                 div().absolute().bottom_0().left_0().w_full().h(px(18.)).flex().items_center().child(track).child(
                     div()

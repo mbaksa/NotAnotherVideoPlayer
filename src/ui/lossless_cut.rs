@@ -35,6 +35,21 @@ pub(super) struct KeyframeMarks {
     /// being found.
     end: Option<(PathBuf, f64, f64)>,
     finding_end: Option<(PathBuf, f64, EndSlot)>,
+    /// The dialog's choices.
+    pub(super) draft: Option<CutDraft>,
+}
+
+/// Export without Recompression's choices.
+pub(super) struct CutDraft {
+    /// The output's extension, and those the file can go into.
+    ext: String,
+    kinds: Vec<String>,
+    /// Subtitle files added.
+    subtitles: Vec<PathBuf>,
+    /// What the copy holds, for `ext` and `subtitles`.
+    plan: Result<Vec<lossless::Planned>, String>,
+    /// Sony's XML goes along.
+    camera_xml: bool,
 }
 
 impl Drop for KeyframeMarks {
@@ -208,6 +223,17 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Whether the seek bar has the keyframes' strip: Show Keyframes, and a
+    /// video file playing that can be sought.
+    pub(super) fn keyframe_strip_shown(&self) -> bool {
+        self.settings.show_keyframes && self.cut_file().is_some()
+    }
+
+    /// The room the keyframes' strip takes above the seek bar.
+    pub(super) fn keyframe_strip_h(&self) -> f32 {
+        if self.keyframe_strip_shown() { super::render::KEYFRAME_STRIP + 2.0 } else { 0.0 }
+    }
+
     /// Marks for the keyframes, `at` placing a time across the bar (0..1),
     /// in a strip `height` high: a short line each, lines closer than a
     /// pixel drawn once.
@@ -224,7 +250,6 @@ impl PlayerView {
                     let scale = window.scale_factor();
                     let width = f32::from(bounds.size.width);
                     let mut last = i64::MIN;
-                    let shade = gpui::rgba(0x00000070);
                     for f in &fractions {
                         let column = (f.clamp(0.0, 1.0) * width * scale).round() as i64;
                         if column == last {
@@ -232,12 +257,11 @@ impl PlayerView {
                         }
                         last = column;
                         let x = bounds.origin.x + px(column as f32 / scale);
-                        // A dark edge each side, so it shows on light pictures too.
                         let one = px(1.0 / scale);
-                        let h = bounds.size.height;
-                        window
-                            .paint_quad(fill(Bounds::new(point(x - one, bounds.origin.y), size(one * 3.0, h)), shade));
-                        window.paint_quad(fill(Bounds::new(point(x, bounds.origin.y), size(one, h)), color));
+                        window.paint_quad(fill(
+                            Bounds::new(point(x, bounds.origin.y), size(one, bounds.size.height)),
+                            color,
+                        ));
                     }
                 },
             )
@@ -260,12 +284,62 @@ impl PlayerView {
             self.osd("Set In and Out first", cx);
             return;
         }
-        if let Err(why) = lossless::can_copy(&file) {
+        let own = file.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        // Its own kind first, then the others its video can go into.
+        let mut kinds = vec![own.clone()];
+        for k in ["mkv", "mp4", "mov"] {
+            if !kinds.iter().any(|e| e.eq_ignore_ascii_case(k)) {
+                kinds.push(k.to_owned());
+            }
+        }
+        kinds.retain(|k| lossless::plan(&file, k, &[]).is_ok());
+        let Some(ext) = kinds.first().cloned() else {
+            let why = lossless::plan(&file, &own, &[]).err().unwrap_or_default();
             self.osd(format!("Can't be cut without recompression: {why}"), cx);
             return;
-        }
+        };
+        // Subtitle files the player has loaded for it go along.
+        let subtitles: Vec<PathBuf> = self.player.with_state(|s| {
+            s.media.as_ref().map_or_else(Vec::new, |m| {
+                m.tracks_of(crate::engine::TrackKind::Subtitle).filter_map(|t| t.external_path.clone()).collect()
+            })
+        });
+        let camera_xml = lossless::has_camera_xml(&file);
+        let plan = lossless::plan(&file, &ext, &subtitles);
+        self.keyframe_marks.draft = Some(CutDraft { ext, kinds, subtitles, plan, camera_xml });
         self.show_dialog(Dialog::LosslessCut, window, cx);
         self.keyframes_tick(cx);
+    }
+
+    fn refresh_cut_plan(&mut self) {
+        let Some(file) = self.cut_file() else { return };
+        if let Some(d) = self.keyframe_marks.draft.as_mut() {
+            d.plan = lossless::plan(&file, &d.ext, &d.subtitles);
+        }
+    }
+
+    fn add_cut_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Add subtitles (SRT, ASS, WebVTT)".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let _ = this.update(cx, |v, cx| {
+                if let Some(d) = v.keyframe_marks.draft.as_mut() {
+                    for p in paths {
+                        if !d.subtitles.contains(&p) {
+                            d.subtitles.push(p);
+                        }
+                    }
+                }
+                v.refresh_cut_plan();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Where the copy starts and ends (In and Out snapped, and where it
@@ -286,7 +360,10 @@ impl PlayerView {
         let t = self.theme;
         let line = |text: String| div().text_size(px(13.)).child(text);
         let note = |text: String| div().text_size(px(12.)).text_color(t.text_dim).child(text);
-        let mut body = div().p_4().flex().flex_col().gap_2();
+        let label =
+            |text: &str| div().w(px(90.)).flex_none().text_size(px(13.)).text_color(t.text_dim).child(text.to_owned());
+        let row = || div().flex().items_center().gap_2();
+        let mut body = div().p_4().flex().flex_col().gap_2().w(px(560.));
         let file = self.cut_file();
         let name =
             file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -315,25 +392,115 @@ impl PlayerView {
                             .to_owned(),
                     ));
                 }
-                body = body.child(note(
-                    "Every picture and sound is copied as it is: a file of the same kind, no loss.".to_owned(),
-                ));
             }
             (None, Some(err)) => body = body.child(note(format!("Its keyframes can't be read: {err}"))),
             (None, None) => body = body.child(note("Finding the keyframes…".to_owned())),
         }
+        let Some(draft) = self.keyframe_marks.draft.as_ref() else {
+            return self.modal("Export without recompression", 600., body.into_any_element(), None, cx);
+        };
+        // The container.
+        let mut kinds = row().pt_2().child(label("Container"));
+        for (i, kind) in draft.kinds.iter().enumerate() {
+            let k = kind.clone();
+            let mut text = kind.to_ascii_uppercase();
+            if i == 0 {
+                text.push_str(" (as it is)");
+            }
+            kinds = kinds.child(self.text_button(
+                ("cut-kind", i),
+                &text,
+                draft.ext == *kind,
+                move |this, _, _, cx| {
+                    if let Some(d) = this.keyframe_marks.draft.as_mut() {
+                        d.ext = k.clone();
+                    }
+                    this.refresh_cut_plan();
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        body = body.child(kinds);
+        // What goes in.
+        let sources = draft.plan.as_ref().map_or(0, |p| p.len() - draft.subtitles.len());
+        match &draft.plan {
+            Ok(plan) => {
+                let mut list = div().flex().flex_col().gap_1();
+                for (i, p) in plan.iter().enumerate() {
+                    let (fate, dim) = match &p.fate {
+                        lossless::Fate::Copied => ("copied".to_owned(), false),
+                        lossless::Fate::Converted(to) => (format!("rewritten as {to}"), false),
+                        lossless::Fate::LeftOut => ("left out: this kind of file can't take it".to_owned(), true),
+                    };
+                    let mut r = row()
+                        .text_size(px(12.))
+                        .child(div().flex_1().text_color(if dim { t.text_dim } else { t.text }).child(p.label.clone()));
+                    r = r.child(div().text_color(t.text_dim).child(fate));
+                    if let Some(k) = i.checked_sub(sources) {
+                        r = r.child(
+                            self.icon_button(
+                                ("cut-sub-remove", k),
+                                crate::icons::Icon::Delete,
+                                "Leave these subtitles out",
+                                t,
+                                move |this, _, _, cx| {
+                                    if let Some(d) = this.keyframe_marks.draft.as_mut()
+                                        && k < d.subtitles.len()
+                                    {
+                                        d.subtitles.remove(k);
+                                    }
+                                    this.refresh_cut_plan();
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                            .size(px(22.)),
+                        );
+                    }
+                    list = list.child(r);
+                }
+                body = body.child(row().items_start().child(label("Streams")).child(list.flex_1()));
+            }
+            Err(e) => body = body.child(note(format!("Can't be cut into this kind of file: {e}"))),
+        }
+        body = body.child(row().child(label("")).child(self.text_button(
+            "cut-add-subs",
+            "Add subtitles…",
+            false,
+            |this, _, w, cx| this.add_cut_subtitles(w, cx),
+            cx,
+        )));
+        let mut notes = vec![
+            "Pictures and sound are copied as they are: no loss.".to_owned(),
+            "Times of day (creation time) move to the copy's start; chapters, tags and markers inside it go along, \
+             as do this file's settings in NAVP (color transform, deinterlacing)."
+                .to_owned(),
+        ];
+        if draft.camera_xml {
+            notes.push(if matches!(draft.ext.to_ascii_lowercase().as_str(), "mp4" | "mov") {
+                "The camera's metadata (gamma, color space, timecode) goes in, made true of the copy.".to_owned()
+            } else {
+                "The camera's metadata (gamma, color space, timecode) goes beside it, as <name>M01.XML.".to_owned()
+            });
+        }
+        for n in notes {
+            body = body.child(note(n));
+        }
         if self.export_queue.busy() {
             body = body.child(note("An export is running: this one waits for it (Background Tasks).".to_owned()));
         }
-        let ready = range.is_some();
+        let ready = range.is_some() && draft.plan.is_ok();
         let footer = self
             .text_button("lossless-go", "Export…", ready, |this, _, w, cx| this.lossless_cut_choose_file(w, cx), cx)
             .into_any_element();
-        self.modal("Export without recompression", 520., body.into_any_element(), Some(footer), cx)
+        self.modal("Export without recompression", 600., body.into_any_element(), Some(footer), cx)
     }
 
     fn lossless_cut_choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(file), Some((from, to, end))) = (self.cut_file(), self.lossless_range()) else { return };
+        let Some(draft) = self.keyframe_marks.draft.as_ref() else { return };
+        let (ext, subtitles) = (draft.ext.clone(), draft.subtitles.clone());
         let directory = self
             .settings
             .export_dir
@@ -341,13 +508,12 @@ impl PlayerView {
             .filter(|d| d.is_dir())
             .or_else(|| file.parent().map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
-        let name = lossless::suggested_name(&file, from, end);
+        let name = lossless::suggested_name(&file, from, end).with_extension(&ext);
         let picker = cx.prompt_for_new_path(&directory, name.to_str());
         self.close_dialog(window, cx);
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut out))) = picker.await else { return };
-            // The same kind of file as the source, whatever was typed.
-            let ext = file.extension().map(|e| e.to_owned()).unwrap_or_default();
+            // The kind chosen, whatever was typed.
             if out.extension().is_none_or(|e| !e.eq_ignore_ascii_case(&ext)) {
                 let mut name = out.into_os_string();
                 name.push(".");
@@ -361,13 +527,40 @@ impl PlayerView {
                 }
                 view.settings.export_dir = out.parent().map(PathBuf::from);
                 view.settings.save();
+                view.carry_over_to_cut(&file, &out, from, end);
                 let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                view.queue_export_spec(ExportSpec::lossless(file, out, from, to));
+                view.queue_export_spec(ExportSpec::lossless(file, out, from, to, subtitles));
                 view.osd(format!("Export queued: {name}"), cx);
                 view.export_tick(cx);
             });
         })
         .detach();
+    }
+
+    /// What NAVP keeps about `file` (its settings, its markers within
+    /// `from`–`end`, moved to the copy's start) for the copy `out`.
+    fn carry_over_to_cut(&mut self, file: &std::path::Path, out: &std::path::Path, from: f64, end: f64) {
+        {
+            let mut store = self.media_overrides.write();
+            store.carry_over(file, out);
+            store.save();
+        }
+        let markers: Vec<_> = self
+            .marker_store
+            .get(file)
+            .iter()
+            .filter(|m| m.start + m.duration >= from && m.start < end)
+            .map(|m| {
+                let mut m = m.clone();
+                let start = m.start.max(from);
+                m.duration = ((m.start + m.duration).min(end) - start).max(0.0);
+                m.start = start - from;
+                m
+            })
+            .collect();
+        if !markers.is_empty() {
+            self.marker_store.set(out, markers);
+        }
     }
 }
 
