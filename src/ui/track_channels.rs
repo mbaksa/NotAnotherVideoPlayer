@@ -66,7 +66,7 @@ pub(super) fn channels_of(path: &Path, cfg: &crate::engine::EngineConfig) -> Vec
     rows
 }
 
-type Wave = (Arc<Peaks>, f64);
+pub(super) type Wave = (Arc<Peaks>, f64);
 /// A file's envelope: of one channel or of the sound it plays (none), and
 /// fine (from the 8 kHz copy the synchronization keeps, for a timeline
 /// zoomed in: the cache's 4096 points a file are far apart there) or not.
@@ -139,7 +139,7 @@ impl ChannelWaves {
         for (key, read) in self.inbox.lock().drain(..) {
             self.files.insert(key, read.map_or(WaveFile::Failed(Instant::now()), WaveFile::Ready));
         }
-        // Fine envelopes are large (1.4 MB an hour): those not drawn for a
+        // Fine envelopes are large (2.9 MB an hour): those not drawn for a
         // while go.
         if self.files.len() > 200 {
             self.files.retain(|(_, _, fine), file| !*fine || !matches!(file, WaveFile::Ready(_)));
@@ -213,7 +213,7 @@ fn wave_of(path: &Path, channel: AudioChannel, cfg: &crate::engine::EngineConfig
 }
 
 /// Envelope points a second in a fine envelope.
-const FINE_PER_SECOND: usize = 100;
+const FINE_PER_SECOND: usize = 200;
 
 /// A fine envelope of `path`'s sound (one channel, or the sound it plays),
 /// from the 8 kHz copy the synchronization keeps, made first if missing.
@@ -223,8 +223,7 @@ fn fine_wave_of(
     cfg: &crate::engine::EngineConfig,
     directory: &Path,
 ) -> Option<Wave> {
-    use crate::engine::waveform::{self, SYNC_RATE};
-    use std::io::Read;
+    use crate::engine::waveform;
     let (stream, ch) = match channel {
         Some(c) => (c.stream, Some(c.channel)),
         None => (
@@ -240,6 +239,19 @@ fn fine_wave_of(
             .ok()?;
         open().ok()
     })?;
+    envelope(&mut file, count)
+}
+
+/// A fine envelope from the 8 kHz copy the synchronization keeps, only if
+/// it is there (nothing is made for a hover's sake).
+pub(super) fn fine_wave_cached(path: &Path, stream: usize, directory: &Path) -> Option<Wave> {
+    let (mut file, count) = crate::engine::waveform::open_sync_cached(path, stream, directory).ok()?;
+    envelope(&mut file, count)
+}
+
+fn envelope(file: &mut std::fs::File, count: u64) -> Option<Wave> {
+    use crate::engine::waveform::SYNC_RATE;
+    use std::io::Read;
     let mut bytes = Vec::with_capacity(count as usize * 2);
     file.read_to_end(&mut bytes).ok()?;
     let per = SYNC_RATE / FINE_PER_SECOND;
@@ -551,7 +563,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fine_envelope_has_a_hundred_points_a_second() -> anyhow::Result<()> {
+    fn a_fine_envelope_has_two_hundred_points_a_second() -> anyhow::Result<()> {
         let root = std::env::temp_dir().join(format!("navp-fine-wave-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root)?;
         let result = (|| -> anyhow::Result<()> {
@@ -584,10 +596,10 @@ mod tests {
             let channel = Some(AudioChannel { stream: 0, channel: 0 });
             let (peaks, duration) = fine_wave_of(&media, channel, &crate::engine::EngineConfig::default(), &root)
                 .ok_or_else(|| anyhow::anyhow!("no fine envelope"))?;
-            assert_eq!(peaks.len(), 300);
+            assert_eq!(peaks.len(), 600);
             assert!((duration - 3.0).abs() < 0.01);
-            assert!(peaks[..140].iter().all(|[lo, hi]| *lo == 0 && *hi == 0));
-            assert!(peaks[160..].iter().all(|[_, hi]| *hi > 10_000));
+            assert!(peaks[..280].iter().all(|[lo, hi]| *lo == 0 && *hi == 0));
+            assert!(peaks[320..].iter().all(|[_, hi]| *hi > 10_000));
             Ok(())
         })();
         let _ = std::fs::remove_dir_all(&root);

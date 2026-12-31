@@ -178,6 +178,12 @@ impl PlayerView {
                 return None;
             }
             let peaks = self.cache_badges.audio_peaks(&h.entry)?;
+            // Finer from the synchronization's copy, if kept.
+            let peaks = h
+                .entry
+                .sound()
+                .and_then(|(path, stream)| self.hover_wave(path, Some(stream), cx))
+                .map_or(peaks, |w| w.0);
             Some((
                 None,
                 Some((peaks, h.duration, h.fraction)),

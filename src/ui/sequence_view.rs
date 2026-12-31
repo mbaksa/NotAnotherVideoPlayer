@@ -4324,7 +4324,7 @@ impl PlayerView {
             })
             .child(self.sequence_icon_chip(
                 "seq-track-info",
-                Icon::Info,
+                Icon::TrackInfo,
                 self.sequence_track_info(),
                 if seq.surveillance() {
                     "Show extended info: under each camera's name, its file's video (codec, size, frame rate, bit depth, chroma, gamma and color space, bitrate) and sound (for surveillance cameras' sequences)"
@@ -5016,11 +5016,17 @@ impl PlayerView {
         let channel_waves = self.sequence_channel_waves((a, b), seconds_per_pixel, cx);
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         // The sound around the moment under the pointer, closer than the lane shows it.
-        let hover_wave = hover_sound.and_then(|(at, row)| {
+        let hover_clip = hover_sound.and_then(|(at, row)| {
             let track = seq.cameras.get(row)?.audio?;
             let clip = seq.model.tracks[track].clips.iter().find(|c| c.start <= at && at < c.end())?;
-            Some((waves.get(&clip.path)?.clone(), clip.file_time(at)))
+            Some((clip.path.clone(), clip.file_time(at)))
         });
+        // Finer from the synchronization's copy, if kept, else the lane's.
+        let hover_wave = hover_clip.and_then(|(path, now)| {
+            let fine = self.hover_wave(&path, None, cx);
+            Some((fine.or_else(|| waves.get(&path).cloned())?, now))
+        });
+        let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         let model = seq.model.clone();
         // The time under the pointer goes above the timeline, at the bottom of
         // the card with the picture when there is one (so it stays in about
@@ -5426,7 +5432,11 @@ impl PlayerView {
                 } else {
                     let anchor = ((f32::from(ev.position.x - bounds.left()) / w).clamp(0., 1.)) as f64;
                     let factor = (1.0015f64).powf(-dy as f64);
-                    let new_span = span * factor;
+                    // Held within the zoom's limits here, around the pointer:
+                    // `clamp_view` would widen it from its start, so at the
+                    // limit each notch moved the view sideways.
+                    let (lo, hi) = seq.bounds();
+                    let new_span = (span * factor).clamp(5.0_f64.min(hi - lo), hi - lo);
                     let at = a + anchor * span;
                     seq.view = seq.clamp_view((at - anchor * new_span, at + (1.0 - anchor) * new_span));
                 }

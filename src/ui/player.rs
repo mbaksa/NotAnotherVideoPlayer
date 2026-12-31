@@ -720,6 +720,7 @@ pub struct PlayerView {
     pub(super) retired: VecDeque<(ImageId, u8)>,
     /// Sound files' cover art the user gave them.
     pub(super) cover_arts: super::cover_art::CoverArts,
+    pub(super) hover_waves: super::hover_waves::HoverWaves,
     /// The playlists active before, latest last (Backspace goes back).
     pub(super) playlist_back: Vec<playlist::collections::PlaylistId>,
     going_back: bool,
@@ -1414,6 +1415,7 @@ impl PlayerView {
             frame_shape: 0.0,
             retired: VecDeque::new(),
             cover_arts: Default::default(),
+            hover_waves: Default::default(),
             playlist_back: Vec::new(),
             going_back: false,
             sub_images: HashMap::new(),

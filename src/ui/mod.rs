@@ -21,6 +21,7 @@ pub mod dialogs;
 mod display_idle;
 mod exporting;
 pub(crate) mod glass;
+mod hover_waves;
 mod image_sequences;
 mod joining;
 pub mod keymap;

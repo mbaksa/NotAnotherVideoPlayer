@@ -1147,6 +1147,10 @@ impl PlayerView {
                         h.entry == entry && h.bounds.contains(&window.mouse_position()) && window.is_window_hovered()
                     }) && let Some(peaks) = self.cache_badges.audio_peaks(&entry)
                     {
+                        let peaks = entry
+                            .sound()
+                            .and_then(|(path, stream)| self.hover_wave(path, Some(stream), cx))
+                            .map_or(peaks, |w| w.0);
                         Some(super::render::audio_zoom_preview(
                             peaks,
                             hover.duration,

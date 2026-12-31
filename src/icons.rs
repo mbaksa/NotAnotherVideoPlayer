@@ -99,6 +99,7 @@ pub enum Icon {
     /// own: a clock in a target's ticks).
     ClockTarget,
     TimeWindow,
+    TrackInfo,
     /// The grid of only the cameras recording (NAVP's own: a grid with one
     /// cell empty, dashed).
     GridRecording,
@@ -194,6 +195,7 @@ impl Icon {
             SyncTarget => "navp-sync-target",
             ClockTarget => "navp-clock-target",
             TimeWindow => "navp-time-window",
+            TrackInfo => "navp-track-info",
             GridRecording => "navp-grid-recording",
             ContentOnly => "navp-content-only",
             ScopePlaylist => "navp-scope-playlist",
@@ -339,6 +341,7 @@ const ALL: &[Icon] = &[
     Icon::SyncTarget,
     Icon::ClockTarget,
     Icon::TimeWindow,
+    Icon::TrackInfo,
     Icon::GridRecording,
     Icon::ContentOnly,
     Icon::ScopePlaylist,
@@ -579,6 +582,10 @@ impl AssetSource for Assets {
             if name == "navp-time-window" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4H2.5v16H5M19 4h2.5v16H19"/><circle cx="12" cy="12" r="5.5"/><path d="M12 9v3l2 1.5"/></svg>"#)));
             }
+            // A camera's picture with its name and two lines of what it plays.
+            if name == "navp-track-info" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="17" rx="1.5"/><rect x="5.5" y="6.5" width="7.5" height="3.5" rx="0.8" fill="currentColor" stroke="none"/><path d="M5.5 13.5h11M5.5 17h7.5" stroke-width="1.4"/></svg>"#)));
+            }
             // The timeline held between its first and last recording.
             if name == "navp-content-only" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4v16M20.5 4v16"/><rect x="6.5" y="7" width="7" height="3.5" rx="0.8" fill="currentColor" stroke="none"/><rect x="10" y="13.5" width="7.5" height="3.5" rx="0.8" fill="currentColor" stroke="none"/></svg>"#)));
@@ -654,6 +661,7 @@ impl AssetSource for Assets {
             "navp-autohide-controls",
             "navp-content-only",
             "navp-time-window",
+            "navp-track-info",
             "navp-scope-playlist",
             "navp-scope-collection",
             "navp-scope-collections",

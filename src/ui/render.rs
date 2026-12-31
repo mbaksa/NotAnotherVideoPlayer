@@ -1186,12 +1186,20 @@ impl PlayerView {
             );
         }
 
-        // OSD message (below a camera grid's top labels).
+        // OSD message (below a camera grid's top labels, and below their
+        // extended info when it shows).
         if let Some((msg, _)) = &self.osd {
+            let info = self.sequence_track_info() && (grid_n > 0 || self.sequence_single_label().is_some());
             root = root.child(
                 div()
                     .absolute()
-                    .top(px(if grid_n > 0 { 40. } else { 16. }))
+                    .top(px(if info {
+                        84.
+                    } else if grid_n > 0 {
+                        40.
+                    } else {
+                        16.
+                    }))
                     .left(px(16.))
                     .max_w(relative(0.8))
                     .px_3()
@@ -3229,6 +3237,12 @@ impl PlayerView {
                                 .filter(|_| mode == PlaylistThumbnails::Inline && panel_item.is_none())
                             {
                                 dur = format_time(duration * f64::from(fraction));
+                                // Finer from the synchronization's copy, if kept.
+                                let peaks = entry
+                                    .as_ref()
+                                    .and_then(|e| e.sound())
+                                    .and_then(|(path, stream)| this.hover_wave(path, Some(stream), cx))
+                                    .map_or(peaks, |w| w.0);
                                 Some(audio_zoom_preview(peaks, duration, fraction, t.accent, 72.0, 44.0))
                             } else {
                                 // The user's cover art, else the file's own, else

@@ -259,6 +259,11 @@ impl Entry {
         self.id
     }
 
+    /// Its file and sound stream.
+    pub(super) fn sound(&self) -> Option<(&std::path::Path, usize)> {
+        Some((&self.path, self.audio?))
+    }
+
     pub(super) fn new(item: &PlaylistItem, settings: &Settings) -> Option<Self> {
         let MediaSource::File(path) = &item.source else {
             return None;
