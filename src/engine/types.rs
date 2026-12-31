@@ -900,6 +900,8 @@ pub struct EngineConfig {
     /// Exposure compensation (stops) for log footage (`color::resolve`).
     pub log_exposure: f32,
     pub lut_dir: std::path::PathBuf,
+    /// A creative look after the transform (`color::with_style`).
+    pub creative_style: super::color::Style,
 }
 
 impl Default for EngineConfig {
@@ -934,6 +936,7 @@ impl Default for EngineConfig {
             keyframe_cache_dir: None,
             color_transform: Default::default(),
             log_exposure: 0.0,
+            creative_style: Default::default(),
             lut_dir: std::env::temp_dir().join("navp-luts"),
         }
     }

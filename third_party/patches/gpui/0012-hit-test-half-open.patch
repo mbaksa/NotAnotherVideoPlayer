@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NAVP patch inventory <patches@localhost>
+Date: Thu, 31 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Hit testing: half-open bounds, so neighbouring hitboxes
+ don't both take a point on their shared edge
+
+---
+diff --git a/NAVP-PATCH.md b/NAVP-PATCH.md
+index 936d357..fca9d4d 100644
+--- a/NAVP-PATCH.md
++++ b/NAVP-PATCH.md
+@@ -155,3 +155,10 @@ From MavPlayer 0.5.1 (`0011-wayland-first-configure.patch`):
+ - Wayland: a window fullscreen from the start gets its normal size back when
+   it leaves fullscreen and the compositor leaves the size to it (it stayed
+   screen-sized).
++
++NAVP (`0012-hit-test-half-open.patch`):
++
++- Hit testing takes a hitbox's bounds as half-open (right and bottom edges
++  outside). `Bounds::contains` includes both edges, so with the pointer
++  exactly on the line between two menu rows both counted as hovered and
++  both were highlighted.
+diff --git a/src/window.rs b/src/window.rs
+index e4f3cd6..64869a4 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -800,7 +800,13 @@ impl Frame {
+         let mut hit_test = HitTest::default();
+         for hitbox in self.hitboxes.iter().rev() {
+             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+-            if bounds.contains(&position) {
++            // Half-open (NAVP patch 0012): two hitboxes side by side don't
++            // both take a point on the edge they share.
++            let inside = position.x >= bounds.origin.x
++                && position.x < bounds.origin.x + bounds.size.width
++                && position.y >= bounds.origin.y
++                && position.y < bounds.origin.y + bounds.size.height;
++            if inside {
+                 hit_test.ids.push(hitbox.id);
+                 if !set_hover_hitbox_count
+                     && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
+-- 
+2.47.0
+

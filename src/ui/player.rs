@@ -11134,6 +11134,8 @@ impl PlayerView {
             ExportWithoutRecompression => |this, w, cx| this.open_lossless_cut(w, cx),
             LimitInOutToKeyframes => |this, _w, cx| this.toggle_limit_in_out_to_keyframes(cx),
             ShowKeyframes => |this, _w, cx| this.toggle_show_keyframes(cx),
+            NextKeyframe => |this, _w, cx| this.jump_to_keyframe(true, cx),
+            PreviousKeyframe => |this, _w, cx| this.jump_to_keyframe(false, cx),
             AddRangeMarker => |this, w, cx| this.add_range_marker(w, cx),
             MarkIn => |this, _w, cx| this.mark_in_out(true, cx),
             MarkOut => |this, _w, cx| this.mark_in_out(false, cx),

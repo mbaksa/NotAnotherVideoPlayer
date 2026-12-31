@@ -155,3 +155,10 @@ From MavPlayer 0.5.1 (`0011-wayland-first-configure.patch`):
 - Wayland: a window fullscreen from the start gets its normal size back when
   it leaves fullscreen and the compositor leaves the size to it (it stayed
   screen-sized).
+
+NAVP (`0012-hit-test-half-open.patch`):
+
+- Hit testing takes a hitbox's bounds as half-open (right and bottom edges
+  outside). `Bounds::contains` includes both edges, so with the pointer
+  exactly on the line between two menu rows both counted as hovered and
+  both were highlighted.

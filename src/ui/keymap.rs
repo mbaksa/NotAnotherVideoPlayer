@@ -65,7 +65,9 @@ commands! {
         ExportVideo, "Export the sequence or file as a video file", [];
         ExportWithoutRecompression, "Export In–Out of the file without recompression (from a keyframe)", [];
         LimitInOutToKeyframes, "Limit In and Out to keyframes", [];
-        ShowKeyframes, "Show the file's keyframes on the filmstrip or seek bar", [];
+        ShowKeyframes, "Show the file's keyframes in a strip above the seek bar", [];
+        NextKeyframe, "Next keyframe (where a cut without recompression can start)", ["alt-."];
+        PreviousKeyframe, "Previous keyframe", ["alt-,"];
         AddRangeMarker, "Add a marker over In–Out (Shift: the other way of naming it)", ["alt-m", "alt-shift-m"];
         MarkIn, "Set In", ["i"];
         MarkOut, "Set Out", ["o"];

@@ -1211,6 +1211,9 @@ pub struct Settings {
     /// shooting S-Log3 +1.7 EV over; −1.7 brings it back). Levels can set
     /// their own, like the transform.
     pub log_exposure: f32,
+    /// A creative look (a .cube LUT for Rec.709 pictures) after the color
+    /// transform, for everything; levels can set their own.
+    pub creative_style: crate::engine::color::Style,
     /// The Resolve script puts the color transform on the first node, or
     /// on the last one (after the grade, where it belongs).
     pub resolve_transform_last_node: bool,
@@ -1533,6 +1536,7 @@ impl Default for Settings {
             applause_fade: 1.5,
             color_transform: Default::default(),
             log_exposure: 0.0,
+            creative_style: Default::default(),
             resolve_transform_last_node: true,
             resolve_color_managed: false,
             applause_min: 3.0,
@@ -1842,6 +1846,7 @@ impl Settings {
             keyframe_cache_dir: Some(self.thumbnail_cache_dir()),
             color_transform: self.color_transform.clone(),
             log_exposure: self.log_exposure,
+            creative_style: self.creative_style.clone(),
             lut_dir: lut_dir(),
             ..EngineConfig::default()
         }

@@ -14,6 +14,8 @@ use std::sync::Arc;
 pub struct MediaSettings {
     pub deinterlace: Option<Deinterlace>,
     pub color: Option<super::color::ColorTransform>,
+    /// A creative look after the transform.
+    pub style: Option<super::color::Style>,
     /// Exposure compensation for log footage, in stops.
     pub exposure: Option<f32>,
 }
@@ -26,6 +28,9 @@ impl MediaSettings {
         }
         if let Some(c) = &self.color {
             cfg.color_transform = c.clone();
+        }
+        if let Some(s) = &self.style {
+            cfg.creative_style = s.clone();
         }
         if let Some(ev) = self.exposure {
             cfg.log_exposure = ev;

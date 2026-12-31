@@ -6361,6 +6361,17 @@ impl PlayerView {
                         ),
                     ))
                     .child(self.row(
+                        "Creative look (LUT)",
+                        Some("A .cube LUT made for Rec.709 pictures (film looks), applied after the color transform. Chosen in Video › Creative Look (LUT), for everything or for a file, folder, camera, sequence or playlist"),
+                        {
+                            let mut options = vec![("Off".to_owned(), crate::engine::color::Style::Off)];
+                            if s.creative_style != crate::engine::color::Style::Off {
+                                options.push((s.creative_style.label(), s.creative_style.clone()));
+                            }
+                            self.choice("creative-look", options, s.creative_style.clone(), |t, v, _| t.settings.creative_style = v, cx)
+                        },
+                    ))
+                    .child(self.row(
                         "Resolve: log footage through",
                         Some("What NAVP's Resolve script does with log clips of NAVP's timelines: NAVP's LUT on a node, or the clip's Input Color Space in a color managed project (DaVinci YRGB Color Managed; the script offers to switch the project), so the grade works in Resolve's own color space"),
                         self.choice(

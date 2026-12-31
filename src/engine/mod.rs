@@ -829,7 +829,7 @@ fn advance(ctx: &SessionCtx) -> bool {
 impl Player {
     pub fn new(config: EngineConfig, wake: impl Fn() + Send + Sync + 'static) -> Self {
         decoder::set_hw_choice(config.hw_api, config.hw_gpu.clone());
-        color::set_defaults(&config.color_transform, config.log_exposure, &config.lut_dir);
+        color::set_defaults(&config.color_transform, &config.creative_style, config.log_exposure, &config.lut_dir);
         let (tx, rx) = crossbeam_channel::unbounded();
         Player {
             controls: Arc::new(Controls {
@@ -1344,7 +1344,7 @@ impl Player {
 
     pub fn set_config(&self, cfg: EngineConfig) {
         decoder::set_hw_choice(cfg.hw_api, cfg.hw_gpu.clone());
-        color::set_defaults(&cfg.color_transform, cfg.log_exposure, &cfg.lut_dir);
+        color::set_defaults(&cfg.color_transform, &cfg.creative_style, cfg.log_exposure, &cfg.lut_dir);
         // GPU upscaling just turned on for the video playing.
         if self.session.as_ref().is_some_and(|s| s.ctx.video_active.load(Ordering::Acquire)) {
             upscale::prewarm(&cfg);

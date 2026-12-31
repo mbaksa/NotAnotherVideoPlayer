@@ -800,7 +800,13 @@ impl Frame {
         let mut hit_test = HitTest::default();
         for hitbox in self.hitboxes.iter().rev() {
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
-            if bounds.contains(&position) {
+            // Half-open (NAVP patch 0012): two hitboxes side by side don't
+            // both take a point on the edge they share.
+            let inside = position.x >= bounds.origin.x
+                && position.x < bounds.origin.x + bounds.size.width
+                && position.y >= bounds.origin.y
+                && position.y < bounds.origin.y + bounds.size.height;
+            if inside {
                 hit_test.ids.push(hitbox.id);
                 if !set_hover_hitbox_count
                     && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll

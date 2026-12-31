@@ -81,6 +81,8 @@ impl PlayerView {
                 .checked(self.settings.limit_in_out_to_keyframes)
                 .enabled(!in_sequence),
             act("Show Keyframes", ShowKeyframes).checked(self.settings.show_keyframes).enabled(!in_sequence),
+            act("Next Keyframe", NextKeyframe).enabled(!in_sequence && self.player.is_active()),
+            act("Previous Keyframe", PreviousKeyframe).enabled(!in_sequence && self.player.is_active()),
             M::Separator,
             act("Add Marker", AddMarker).enabled(markable),
             act("Add Marker over In–Out", AddRangeMarker).enabled(markable && range),
@@ -793,6 +795,7 @@ impl PlayerView {
             M::Separator,
             M::submenu("Deinterlacing", self.deinterlace_items()),
             M::submenu("Color Transform", self.color_transform_items()),
+            M::submenu("Creative Look (LUT)", self.creative_look_items()),
             M::submenu("Upscaling", self.upscaling_items()),
             M::action("Extended Info", |this, _, cx| {
                 this.settings.video_track_info = !this.settings.video_track_info;
@@ -1012,6 +1015,123 @@ impl PlayerView {
         }
         items.push(M::Separator);
         items.push(M::action("Color Settings…", |this, w, cx| this.show_dialog(Dialog::Settings(4), w, cx)));
+        items
+    }
+
+    /// The creative look (a .cube LUT for Rec.709 pictures, after the color
+    /// transform) for the file playing, each level above it, and everything:
+    /// inherited, off, or a LUT, with the other LUTs beside the one chosen
+    /// listed, so a downloaded pack can be gone through.
+    pub(crate) fn creative_look_items(&self) -> Vec<M> {
+        use crate::engine::color::Style;
+        use crate::media_overrides::Level;
+        let file = self.player.with_state(|s| match &s.source {
+            Some(MediaSource::File(p)) => Some(p.clone()),
+            _ => None,
+        });
+        let general = self.settings.creative_style.clone();
+        let store = self.media_overrides.read();
+        // Where a level's look is set: a level of the chain, or everything.
+        #[derive(Clone)]
+        enum At {
+            Level(Level),
+            Everything,
+        }
+        let set = |at: At, value: Option<Style>| {
+            move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                match &at {
+                    At::Level(level) => {
+                        let mut store = this.media_overrides.write();
+                        let mut o = store.get(level);
+                        o.style = value.clone();
+                        store.set(level, o);
+                        store.save();
+                    }
+                    At::Everything => {
+                        this.settings.creative_style = value.clone().unwrap_or_default();
+                        this.apply_settings(cx);
+                    }
+                }
+                this.media_settings_changed(cx);
+                this.sequence_colors_changed(cx);
+            }
+        };
+        // The .cube files beside `path`, by name.
+        let siblings = |path: &std::path::Path| -> Vec<std::path::PathBuf> {
+            let Some(dir) = path.parent() else { return Vec::new() };
+            let mut found: Vec<_> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")))
+                .collect();
+            found.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+            found.truncate(80);
+            found
+        };
+        let level_menu = |at: At, own: Option<Style>, inherited: Option<Style>| -> Vec<M> {
+            let mut sub = Vec::new();
+            if let Some(inherited) = &inherited {
+                sub.push(
+                    M::action(format!("Inherit ({})", inherited.label()), set(at.clone(), None))
+                        .selected(own.is_none()),
+                );
+            }
+            sub.push(M::action("Off", set(at.clone(), Some(Style::Off))).selected(own == Some(Style::Off)));
+            // The folder of the look this level has (its own, else the one it inherits).
+            let shown = own.clone().or(inherited.clone());
+            if let Some(Style::Lut { path }) = &shown {
+                let folder = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+                sub.push(M::Separator);
+                sub.push(M::Header(folder.unwrap_or_default().into()));
+                for p in siblings(path) {
+                    let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let look = Style::Lut { path: p };
+                    let on = own.as_ref() == Some(&look);
+                    sub.push(M::action(name, set(at.clone(), Some(look))).selected(on));
+                }
+            }
+            sub.push(M::Separator);
+            let pick = at.clone();
+            sub.push(M::action("LUT File (.cube)…", move |_this, w, cx| {
+                let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Use as creative look".into()),
+                });
+                let at = pick.clone();
+                cx.spawn_in(w, async move |this, cx| {
+                    if let Ok(Ok(Some(p))) = rx.await
+                        && let Some(path) = p.into_iter().next()
+                    {
+                        let _ = this.update_in(cx, |v, w, cx| set(at, Some(Style::Lut { path }))(v, w, cx));
+                    }
+                })
+                .detach();
+            }));
+            sub
+        };
+        let now = file.as_ref().map_or(general.clone(), |f| store.effective(f).style.unwrap_or(general.clone()));
+        let mut items = vec![M::Header(format!("Now: {}", now.label()).into())];
+        if let Some(file) = &file {
+            for (label, level) in self.override_levels(file) {
+                let own = store.get(&level).style;
+                let inherited = store.inherited(file, &level).style.unwrap_or(general.clone());
+                let text = match &own {
+                    None => format!("{label}: inherit"),
+                    Some(s) => format!("{label}: {}", s.label()),
+                };
+                items.push(M::submenu(text, level_menu(At::Level(level), own, Some(inherited))));
+            }
+        }
+        items.push(M::submenu(
+            format!("Everything: {}", general.label()),
+            level_menu(At::Everything, Some(general.clone()), None),
+        ));
+        items.push(M::Separator);
+        items.push(M::Header("A look for Rec.709 pictures, after the color transform".into()));
         items
     }
 

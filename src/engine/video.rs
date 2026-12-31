@@ -371,7 +371,8 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
     let mut cfg_check = 0u32;
     // The color transform resolved for the settings and range it was for.
     #[allow(clippy::type_complexity)]
-    let mut color: Option<((super::color::ColorTransform, bool, u32), Option<super::color::Resolved>)> = None;
+    type ColorKey = (super::color::ColorTransform, super::color::Style, bool, u32);
+    let mut color: Option<(ColorKey, Option<super::color::Resolved>)> = None;
     // The window size the chain is built for, and a newer one waiting to
     // settle (see RESIZE_SETTLE).
     let mut target = ctx.controls.decode_size();
@@ -620,11 +621,22 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             source = None;
         }
         let full_range = frame.raw().color_range == ff::AVColorRange::AVCOL_RANGE_JPEG;
-        let wanted = (cfg.color_transform.clone(), full_range, super::color::stops(cfg.log_exposure).to_bits());
+        let wanted = (
+            cfg.color_transform.clone(),
+            cfg.creative_style.clone(),
+            full_range,
+            super::color::stops(cfg.log_exposure).to_bits(),
+        );
         if color.as_ref().is_none_or(|(key, _)| *key != wanted) {
             let camera = ctx.camera.lock().clone();
-            let resolved =
-                super::color::resolve(&wanted.0, camera.as_ref(), full_range, cfg.log_exposure, &cfg.lut_dir);
+            let resolved = super::color::resolve(
+                &wanted.0,
+                &wanted.1,
+                camera.as_ref(),
+                full_range,
+                cfg.log_exposure,
+                &cfg.lut_dir,
+            );
             if let Some(r) = &resolved {
                 log::info!("color transform: {}", r.label);
             }

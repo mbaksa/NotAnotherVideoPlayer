@@ -32,6 +32,11 @@ pub(super) struct KeyframeMarks {
     failed: Option<String>,
     /// In–Out to put on keyframes once they come.
     snap_pending: bool,
+    /// A jump to the next (true) or previous keyframe asked before they
+    /// were read; and where the last jump went (the player may not show
+    /// it yet when the key repeats).
+    jump_pending: Option<bool>,
+    last_jump: Option<(PathBuf, f64)>,
     /// Where a copy cut at an Out really ends (file, Out, end), and the one
     /// being found.
     end: Option<(PathBuf, f64, f64)>,
@@ -85,6 +90,7 @@ impl PlayerView {
     fn keyframes_wanted(&self) -> bool {
         self.settings.show_keyframes
             || self.settings.limit_in_out_to_keyframes
+            || self.keyframe_marks.jump_pending.is_some()
             || matches!(self.dialog, Some(Dialog::LosslessCut))
     }
 
@@ -132,6 +138,9 @@ impl PlayerView {
                 log::info!("keyframes: {e}");
                 marks.failed = Some(e);
             }
+        }
+        if let Some(forward) = self.keyframe_marks.jump_pending.take() {
+            self.jump_to_keyframe(forward, cx);
         }
         if std::mem::take(&mut self.keyframe_marks.snap_pending) && self.settings.limit_in_out_to_keyframes {
             self.snap_in_out_to_keyframes();
@@ -287,6 +296,39 @@ impl PlayerView {
     /// video file playing that can be sought.
     pub(super) fn keyframe_strip_shown(&self) -> bool {
         self.settings.show_keyframes && self.cut_file().is_some()
+    }
+
+    /// Alt+. / Alt+,: to the next or previous keyframe (a place a cut
+    /// without recompression can start), reading them first if need be.
+    pub(super) fn jump_to_keyframe(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(file) = self.cut_file() else { return };
+        let Some(k) = self.keyframes_here() else {
+            if self.keyframe_marks.failed.is_some() && self.keyframe_marks.path.as_ref() == Some(&file) {
+                return self.osd("This file's keyframes can't be read", cx);
+            }
+            self.keyframe_marks.jump_pending = Some(forward);
+            self.keyframes_tick(cx);
+            return;
+        };
+        let mut now = self.player.position();
+        if let Some((p, t)) = &self.keyframe_marks.last_jump
+            && *p == file
+            && (now - t).abs() < 0.25
+        {
+            now = *t;
+        }
+        let target = if forward {
+            k.times.iter().copied().find(|&t| t > now + 1e-3)
+        } else {
+            k.times.iter().rev().copied().find(|&t| t < now - 1e-3)
+        };
+        let Some(target) = target else {
+            return self.osd(if forward { "No keyframe after this" } else { "No keyframe before this" }, cx);
+        };
+        self.shuttle_reset();
+        self.player.seek(target, false, true);
+        self.keyframe_marks.last_jump = Some((file, target));
+        cx.notify();
     }
 
     /// The room the keyframes' strip takes above the seek bar.

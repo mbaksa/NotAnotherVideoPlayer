@@ -57,6 +57,28 @@ pub enum Gamut {
     Rec709,
 }
 
+/// A creative look over the picture after the color transform: a .cube
+/// LUT made for Rec.709 pictures (the free "film look" packs).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum Style {
+    #[default]
+    Off,
+    Lut {
+        path: PathBuf,
+    },
+}
+
+impl Style {
+    /// For menus: "Off", "“name”" (the file's name without .cube).
+    pub fn label(&self) -> String {
+        match self {
+            Style::Off => "Off".into(),
+            Style::Lut { path } => format!("“{}”", path.file_stem().unwrap_or_default().to_string_lossy()),
+        }
+    }
+}
+
 /// What to do with a file's colors.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case")]
@@ -355,7 +377,86 @@ pub struct Resolved {
 /// video is flagged full range (the LUT then reads code values as they are).
 /// `exposure`: compensation in stops for NAVP's own LUTs (log footage is
 /// often shot over, e.g. +1.7 EV on Sony S-Log3; −1.7 undoes it).
+/// `style`: a creative look after it (see [`with_style`]).
 pub fn resolve(
+    choice: &ColorTransform,
+    style: &Style,
+    camera: Option<&super::CameraMetadata>,
+    full_range: bool,
+    exposure: f32,
+    dir: &Path,
+) -> Option<Resolved> {
+    with_style(resolve_transform(choice, camera, full_range, exposure, dir), style, dir)
+}
+
+/// `base` with a creative look after it: the look's LUT alone without a
+/// transform, else one LUT made of both (`composed`), so it costs no more
+/// than the transform and goes wherever the transform goes (GPU or CPU,
+/// thumbnails, exports). A look that can't be read leaves `base`.
+pub fn with_style(base: Option<Resolved>, style: &Style, dir: &Path) -> Option<Resolved> {
+    let Style::Lut { path } = style else { return base };
+    if !path.is_file() {
+        return base;
+    }
+    let look = format!("look {}", style.label());
+    match base {
+        None => Some(Resolved { lut: path.clone(), label: look, log: None }),
+        Some(b) => match composed(&b.lut, path, dir) {
+            Ok(lut) => Some(Resolved { lut, label: format!("{} + {look}", b.label), log: b.log }),
+            Err(e) => {
+                log::warn!("creative look {}: {e:#}", path.display());
+                Some(b)
+            }
+        },
+    }
+}
+
+/// One LUT doing `first` then `then`, written once into `dir` (named by
+/// both files, their sizes and times).
+fn composed(first: &Path, then: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
+    let stamp = |p: &Path| -> String {
+        let m = std::fs::metadata(p).ok();
+        let time =
+            m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        format!("{}\u{1f}{}\u{1f}{}", p.display(), m.map_or(0, |m| m.len()), time.map_or(0, |t| t.as_nanos()))
+    };
+    let key = format!("{}\u{1e}{}", stamp(first), stamp(then));
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let path = dir.join("looks").join(format!("NAVP look {hash:016x}.cube"));
+    if path.is_file() {
+        return Ok(path);
+    }
+    let read = |p: &Path| -> anyhow::Result<CpuLut> {
+        let text = std::fs::read_to_string(p)?;
+        CpuLut::parse(&text).ok_or_else(|| anyhow::anyhow!("not a 3D .cube LUT"))
+    };
+    let (a, b) = (read(first)?, read(then)?);
+    let n = a.size.max(b.size).clamp(17, 65);
+    let mut out = String::with_capacity(n * n * n * 26 + 200);
+    out.push_str(&format!(
+        "TITLE \"NAVP: {} then {}\"\nLUT_3D_SIZE {n}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n",
+        first.file_name().unwrap_or_default().to_string_lossy(),
+        then.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let last = (n - 1) as f32;
+    for bi in 0..n {
+        for gi in 0..n {
+            for ri in 0..n {
+                let v = a.sample([ri as f32 / last, gi as f32 / last, bi as f32 / last]);
+                let o = b.sample(v.map(|c| c.clamp(0.0, 1.0)));
+                out.push_str(&format!("{:.6} {:.6} {:.6}\n", o[0], o[1], o[2]));
+            }
+        }
+    }
+    std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
+/// The transform alone.
+fn resolve_transform(
     choice: &ColorTransform,
     camera: Option<&super::CameraMetadata>,
     full_range: bool,
@@ -731,7 +832,7 @@ pub fn for_file(path: &Path, choice: &ColorTransform, exposure: f32, dir: &Path)
     // The probe cache holds both (read when the file was added to a
     // playlist); only a file missing from it is read here.
     if let Some((camera, full_range)) = super::probe::cached_color(path) {
-        return resolve(choice, camera.as_ref(), full_range, exposure, dir);
+        return resolve_transform(choice, camera.as_ref(), full_range, exposure, dir);
     }
     let camera = matches!(choice, ColorTransform::Auto)
         .then(|| super::camera_metadata::read_for_media(path, &super::camera_metadata::candidates(path)))
@@ -746,15 +847,16 @@ pub fn for_file(path: &Path, choice: &ColorTransform, exposure: f32, dir: &Path)
                 && par.color_range == ffmpeg_sys_next::AVColorRange::AVCOL_RANGE_JPEG
         })
     });
-    resolve(choice, camera.as_ref(), full_range, exposure, dir)
+    resolve_transform(choice, camera.as_ref(), full_range, exposure, dir)
 }
 
 /// The player's own choice, for pictures made without a player (thumbnails):
 /// set with each engine configuration (`Player::set_config`).
-static DEFAULTS: parking_lot::Mutex<Option<(ColorTransform, f32, PathBuf)>> = parking_lot::Mutex::new(None);
+type Defaults = (ColorTransform, Style, f32, PathBuf);
+static DEFAULTS: parking_lot::Mutex<Option<Defaults>> = parking_lot::Mutex::new(None);
 
-pub fn set_defaults(choice: &ColorTransform, exposure: f32, dir: &Path) {
-    *DEFAULTS.lock() = Some((choice.clone(), exposure, dir.to_path_buf()));
+pub fn set_defaults(choice: &ColorTransform, style: &Style, exposure: f32, dir: &Path) {
+    *DEFAULTS.lock() = Some((choice.clone(), style.clone(), exposure, dir.to_path_buf()));
 }
 
 /// A .cube LUT applied on the CPU, for small pictures (thumbnails).
@@ -790,6 +892,34 @@ impl CpuLut {
             }
         }
         ((2..=256).contains(&size) && data.len() == size * size * size).then_some(Self { size, data })
+    }
+
+    /// The table at `rgb` (0..1, trilinear).
+    pub fn sample(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let n = self.size;
+        let last = (n - 1) as f32;
+        let split = |v: f32| {
+            let x = v.clamp(0.0, 1.0) * last;
+            let i = (x.floor() as usize).min(n - 2);
+            (i, x - i as f32)
+        };
+        let ((r, fr), (g, fg), (b, fb)) = (split(rgb[0]), split(rgb[1]), split(rgb[2]));
+        let at = |r: usize, g: usize, b: usize| self.data[(b * n + g) * n + r];
+        let mut out = [0f32; 3];
+        for (db, wb) in [(0, 1.0 - fb), (1, fb)] {
+            for (dg, wg) in [(0, 1.0 - fg), (1, fg)] {
+                for (dr, wr) in [(0, 1.0 - fr), (1, fr)] {
+                    let w = wb * wg * wr;
+                    if w > 0.0 {
+                        let c = at(r + dr, g + dg, b + db);
+                        for k in 0..3 {
+                            out[k] += w * c[k];
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Applies the table to 8-bit RGBA pixels (trilinear).
@@ -838,24 +968,35 @@ pub fn thumbnail_lut_file(path: &Path) -> Option<PathBuf> {
     use std::collections::HashMap;
     type Key = (PathBuf, String);
     static FILES: parking_lot::Mutex<Option<HashMap<Key, Option<PathBuf>>>> = parking_lot::Mutex::new(None);
-    let (mut choice, mut exposure, dir) = DEFAULTS.lock().clone()?;
+    let (mut choice, mut style, mut exposure, dir) = DEFAULTS.lock().clone()?;
     let own = super::media_settings::resolve(path);
     if let Some(c) = own.color {
         choice = c;
     }
+    if let Some(s) = own.style {
+        style = s;
+    }
     if let Some(ev) = own.exposure {
         exposure = ev;
     }
-    if choice == ColorTransform::Off {
+    if choice == ColorTransform::Off && style == Style::Off {
         return None;
     }
-    let key =
-        (path.to_path_buf(), format!("{} {}", serde_json::to_string(&choice).unwrap_or_default(), stops(exposure)));
+    let key = (
+        path.to_path_buf(),
+        format!(
+            "{} {} {}",
+            serde_json::to_string(&choice).unwrap_or_default(),
+            serde_json::to_string(&style).unwrap_or_default(),
+            stops(exposure)
+        ),
+    );
     let cached = FILES.lock().get_or_insert_with(HashMap::new).get(&key).cloned();
     match cached {
         Some(lut) => lut,
         None => {
-            let lut = for_file(path, &choice, exposure, &dir).map(|r| r.lut);
+            let base = if choice == ColorTransform::Off { None } else { for_file(path, &choice, exposure, &dir) };
+            let lut = with_style(base, &style, &dir).map(|r| r.lut);
             FILES.lock().get_or_insert_with(HashMap::new).insert(key, lut.clone());
             lut
         }
@@ -892,6 +1033,61 @@ pub fn thumbnail_to_bgra(path: &Path, pixels: &mut [u8]) {
 #[cfg(test)]
 mod cpu_tests {
     use super::*;
+
+    /// A .cube of `n` points per side doing `f`.
+    fn table(n: usize, f: impl Fn([f32; 3]) -> [f32; 3]) -> String {
+        let mut out = format!("TITLE \"test\"\nLUT_3D_SIZE {n}\n");
+        let last = (n - 1) as f32;
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    let o = f([r as f32 / last, g as f32 / last, b as f32 / last]);
+                    out.push_str(&format!("{} {} {}\n", o[0], o[1], o[2]));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_look_after_the_transform_is_one_lut_of_both() {
+        let dir = std::env::temp_dir().join(format!("navp-look-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("base.cube");
+        std::fs::write(&base, cube(LogCurve::SLog3, Gamut::SGamut3Cine, false, 0.0)).unwrap();
+        // A look: warmer (red up, blue down), on its own 17-point grid.
+        let look = dir.join("Warm.cube");
+        std::fs::write(&look, table(17, |[r, g, b]| [(r * 1.1).min(1.0), g, b * 0.9])).unwrap();
+        let style = Style::Lut { path: look.clone() };
+        // Without a transform: the look's own file.
+        let alone = with_style(None, &style, &dir).unwrap();
+        assert_eq!(alone.lut, look);
+        assert_eq!(alone.label, "look “Warm”");
+        // With one: a LUT of both, made once.
+        let b = Resolved { lut: base.clone(), label: "S-Log3".into(), log: None };
+        let both = with_style(Some(b.clone()), &style, &dir).unwrap();
+        assert_ne!(both.lut, base);
+        assert_eq!(both.label, "S-Log3 + look “Warm”");
+        assert_eq!(with_style(Some(b.clone()), &style, &dir).unwrap().lut, both.lut);
+        let (t, w, l) = (
+            CpuLut::parse(&std::fs::read_to_string(&base).unwrap()).unwrap(),
+            CpuLut::parse(&std::fs::read_to_string(&look).unwrap()).unwrap(),
+            CpuLut::parse(&std::fs::read_to_string(&both.lut).unwrap()).unwrap(),
+        );
+        for rgb in [[0.4f32, 0.4, 0.4], [0.6, 0.3, 0.2], [0.2, 0.5, 0.7]] {
+            let want = w.sample(t.sample(rgb).map(|c| c.clamp(0.0, 1.0)));
+            let got = l.sample(rgb);
+            for k in 0..3 {
+                assert!((want[k] - got[k]).abs() < 0.01, "{rgb:?}: {got:?} vs {want:?}");
+            }
+        }
+        // A look that can't be read leaves the transform.
+        std::fs::write(dir.join("bad.cube"), "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n").unwrap();
+        let bad = Style::Lut { path: dir.join("bad.cube") };
+        assert_eq!(with_style(Some(b.clone()), &bad, &dir).unwrap().lut, base);
+        assert_eq!(with_style(Some(b), &Style::Off, &dir).unwrap().lut, base);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn cpu_lut_matches_the_table_at_its_points() {

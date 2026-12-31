@@ -24,6 +24,9 @@ pub struct Overrides {
     pub deinterlace: Option<Deinterlace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<crate::engine::color::ColorTransform>,
+    /// A creative look after the transform.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<crate::engine::color::Style>,
     /// Exposure compensation for log footage (stops).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f32>,
@@ -40,6 +43,9 @@ impl Overrides {
         self.exposure = self.exposure.or(above.exposure);
         if self.color.is_none() {
             self.color = above.color.clone();
+        }
+        if self.style.is_none() {
+            self.style = above.style.clone();
         }
     }
 }
@@ -216,6 +222,9 @@ impl Store {
         if carry.color == there.color {
             carry.color = None;
         }
+        if carry.style == there.style {
+            carry.style = None;
+        }
         let mut own = self.get(&Level::File(to.to_path_buf()));
         own.inherit(&carry);
         self.set(&Level::File(to.to_path_buf()), own);
@@ -234,7 +243,7 @@ pub fn install(store: &Shared) {
     let engine_store = store.clone();
     crate::engine::media_settings::set_resolver(Arc::new(move |path| {
         let o = engine_store.read().effective(path);
-        MediaSettings { deinterlace: o.deinterlace, color: o.color, exposure: o.exposure }
+        MediaSettings { deinterlace: o.deinterlace, color: o.color, style: o.style, exposure: o.exposure }
     }));
 }
 
@@ -250,22 +259,22 @@ mod tests {
         s.set_sequence(HashMap::from([(file.clone(), camera_key("seq", "Side"))]));
         s.set(
             &Level::Sequence("seq".into()),
-            Overrides { deinterlace: Some(Deinterlace::Off), color: None, exposure: None },
+            Overrides { deinterlace: Some(Deinterlace::Off), color: None, style: None, exposure: None },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Off));
         s.set(
             &Level::Camera(camera_key("seq", "Side")),
-            Overrides { deinterlace: Some(Deinterlace::On), color: None, exposure: None },
+            Overrides { deinterlace: Some(Deinterlace::On), color: None, style: None, exposure: None },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::On));
         s.set(
             &Level::Folder("/v/Concert".into()),
-            Overrides { deinterlace: Some(Deinterlace::Off), color: None, exposure: None },
+            Overrides { deinterlace: Some(Deinterlace::Off), color: None, style: None, exposure: None },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Off));
         s.set(
             &Level::Folder("/v/Concert/Side".into()),
-            Overrides { deinterlace: Some(Deinterlace::Auto), color: None, exposure: None },
+            Overrides { deinterlace: Some(Deinterlace::Auto), color: None, style: None, exposure: None },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Auto));
         // What the folder level itself inherits: the folder above, not itself.
@@ -273,7 +282,7 @@ mod tests {
         assert_eq!(s.inherited(&file, &folder).deinterlace, Some(Deinterlace::Off));
         s.set(
             &Level::File(file.clone()),
-            Overrides { deinterlace: Some(Deinterlace::On), color: None, exposure: None },
+            Overrides { deinterlace: Some(Deinterlace::On), color: None, style: None, exposure: None },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::On));
         // Back to inherited: removed from the store.
