@@ -39,11 +39,22 @@ struct LiveRead {
     below: Vec<(PathBuf, FolderScan)>,
 }
 
-fn read_live(folder: &Path, subfolders: bool) -> Option<LiveRead> {
+/// How a folder is linked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Link {
+    /// Its own files.
+    Plain,
+    /// Each subfolder a linked sub-playlist.
+    Subfolders,
+    /// Every file below it in one list.
+    Flat,
+}
+
+fn read_live(folder: &Path, subfolders: bool, flatten: bool) -> Option<LiveRead> {
     let stamp = live::changed_at(folder);
-    let top = live::scan(folder).ok()?;
+    let mut top = live::scan(folder).ok()?;
     let mut below = Vec::new();
-    if subfolders {
+    if subfolders || flatten {
         let mut seen: HashSet<PathBuf> = std::fs::canonicalize(folder).into_iter().collect();
         let mut queue: std::collections::VecDeque<(PathBuf, usize)> =
             top.folders.iter().map(|f| (f.clone(), 1)).collect();
@@ -59,6 +70,11 @@ fn read_live(folder: &Path, subfolders: bool) -> Option<LiveRead> {
             below.push((dir, scan));
         }
     }
+    if flatten {
+        // One list, by path: each folder's files together, in name order.
+        top.files.extend(below.drain(..).flat_map(|(_, scan)| scan.files));
+        top.files.sort_by(|a, b| crate::playlist::natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
+    }
     Some(LiveRead { stamp, top, below })
 }
 
@@ -68,7 +84,7 @@ fn folder_name(path: &Path) -> String {
 
 impl PlayerView {
     /// "New Playlist from Folder…": a live playlist of the chosen folder.
-    pub(super) fn prompt_live_playlist(&mut self, subfolders: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn prompt_live_playlist(&mut self, link: Link, window: &mut Window, cx: &mut Context<Self>) {
         if self.reject_pending_history_edit(cx) {
             return;
         }
@@ -85,7 +101,7 @@ impl PlayerView {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(folder) = paths.into_iter().next() else { return };
             let folder = std::path::absolute(&folder).unwrap_or(folder);
-            let _ = this.update_in(cx, |v, window, cx| v.create_live_playlist(folder, subfolders, true, window, cx));
+            let _ = this.update_in(cx, |v, window, cx| v.create_live_playlist(folder, link, true, window, cx));
         })
         .detach();
     }
@@ -96,7 +112,7 @@ impl PlayerView {
     pub(super) fn create_folder_playlists(
         &mut self,
         paths: &[PathBuf],
-        subfolders: bool,
+        link: Link,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -113,21 +129,26 @@ impl PlayerView {
             return self.osd("Drop a folder to link it", cx);
         }
         for (i, folder) in folders.into_iter().enumerate() {
-            self.create_live_playlist(folder, subfolders, i == 0, window, cx);
+            self.create_live_playlist(folder, link, i == 0, window, cx);
         }
     }
 
     fn create_live_playlist(
         &mut self,
         folder: PathBuf,
-        subfolders: bool,
+        link: Link,
         activate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let name = self.playlist_library.unique_playlist_name(&folder_name(&folder));
         let place = PlaylistPlace {
-            live: Some(LiveFolder { path: folder, subfolders, ..Default::default() }),
+            live: Some(LiveFolder {
+                path: folder,
+                subfolders: link == Link::Subfolders,
+                flatten: link == Link::Flat,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         // Its items come in when it is read, as for any live playlist entered.
@@ -167,7 +188,7 @@ impl PlayerView {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let path = live.path.clone();
-            let read = executor.spawn(async move { read_live(&path, live.subfolders) }).await;
+            let read = executor.spawn(async move { read_live(&path, live.subfolders, live.flatten) }).await;
             let _ = this.update(cx, |v, cx| {
                 let Some(read) = read else { return };
                 let Some(mut place) = v.playlist_library.playlist_place(id).cloned() else { return };
@@ -239,13 +260,16 @@ impl PlayerView {
                     // Watched from before it is read, so nothing in between is missed.
                     let setup = entered.then(|| {
                         let network = live::is_network(&path);
-                        let native = if network { None } else { FolderWatch::new(&path) };
+                        // The watch sees the folder's own entries only: a
+                        // flattened one is looked at every few seconds.
+                        let native = if network || folder.flatten { None } else { FolderWatch::new(&path) };
                         (if network { NETWORK_EVERY } else { LOCAL_EVERY }, native)
                     });
-                    if known.is_some() && live::changed_at(&path) == known {
+                    // Flattened: a change in a subfolder leaves the folder's time.
+                    if known.is_some() && !folder.flatten && live::changed_at(&path) == known {
                         return (None, setup);
                     }
-                    (read_live(&path, folder.subfolders), setup)
+                    (read_live(&path, folder.subfolders, folder.flatten), setup)
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
@@ -355,6 +379,7 @@ impl PlayerView {
                         live: Some(LiveFolder {
                             path: dir.clone(),
                             subfolders: true,
+                            flatten: false,
                             seen: scan.files,
                             generated: true,
                         }),
@@ -413,7 +438,7 @@ impl PlayerView {
         if let Err(err) = self.playlist_library.set_playlist_place(id, |p| *p = place) {
             return self.osd(format!("Could not update the playlist - {err}"), cx);
         }
-        let read = read_live(&path, false);
+        let read = read_live(&path, false, false);
         if let Some(read) = read {
             self.live_watch.stamp = read.stamp;
             self.apply_live_read(id, read, cx);
@@ -429,10 +454,11 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn set_live_subfolders(&mut self, id: PlaylistId, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_live_link(&mut self, id: PlaylistId, link: Link, cx: &mut Context<Self>) {
         let result = self.playlist_library.set_playlist_place(id, |p| {
             if let Some(live) = &mut p.live {
-                live.subfolders = on;
+                live.subfolders = link == Link::Subfolders;
+                live.flatten = link == Link::Flat;
             }
         });
         if let Err(err) = result {
@@ -448,11 +474,17 @@ impl PlayerView {
         use super::menu::MenuItem as M;
         let can = writable && self.playlist_library.collection_id().is_some();
         vec![
-            M::action("New linked folder…", |this, w, cx| this.prompt_live_playlist(false, w, cx))
+            M::action("New linked folder…", |this, w, cx| this.prompt_live_playlist(Link::Plain, w, cx))
                 .icon(super::super::icons::Icon::LinkedFolder)
                 .enabled(can),
-            M::action("New linked folder with subfolders…", |this, w, cx| this.prompt_live_playlist(true, w, cx))
-                .enabled(can),
+            M::action("New linked folder with subfolders…", |this, w, cx| {
+                this.prompt_live_playlist(Link::Subfolders, w, cx)
+            })
+            .enabled(can),
+            M::action("New linked folder with flattened subfolders…", |this, w, cx| {
+                this.prompt_live_playlist(Link::Flat, w, cx)
+            })
+            .enabled(can),
         ]
     }
 
@@ -496,10 +528,20 @@ impl PlayerView {
             .checked(hide),
         );
         let on = live.subfolders;
+        let flat = live.flatten;
         items.push(
-            M::action("Subfolders as sub-playlists", move |this, _, cx| this.set_live_subfolders(id, !on, cx))
-                .checked(on)
-                .enabled(writable),
+            M::action("Subfolders as sub-playlists", move |this, _, cx| {
+                this.set_live_link(id, if on { Link::Plain } else { Link::Subfolders }, cx)
+            })
+            .checked(on)
+            .enabled(writable),
+        );
+        items.push(
+            M::action("Subfolders flattened into this list", move |this, _, cx| {
+                this.set_live_link(id, if flat { Link::Plain } else { Link::Flat }, cx)
+            })
+            .checked(flat)
+            .enabled(writable),
         );
         items.push(
             M::action("Unlink (keep the items)", move |this, _, cx| this.stop_following_folder(id, cx))
@@ -568,7 +610,7 @@ impl PlayerView {
     pub(super) fn folder_drop_header(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         use gpui::{ExternalPaths, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
         let t = self.theme;
-        let target = |id: &'static str, label: &'static str, subfolders: bool| {
+        let target = |id: &'static str, label: &'static str, link: Link| {
             div()
                 .id(id)
                 .flex_1()
@@ -587,7 +629,7 @@ impl PlayerView {
                 .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.accent_soft))
                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
                     let paths = paths.paths().to_vec();
-                    this.create_folder_playlists(&paths, subfolders, window, cx);
+                    this.create_folder_playlists(&paths, link, window, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }))
@@ -600,8 +642,9 @@ impl PlayerView {
             .h(px(40.))
             .border_b_1()
             .border_color(t.chrome_border)
-            .child(target("folder-drop-new", "New linked folder", false))
-            .child(target("folder-drop-subfolders", "… with subfolders", true))
+            .child(target("folder-drop-new", "New linked folder", Link::Plain))
+            .child(target("folder-drop-subfolders", "… with subfolders", Link::Subfolders))
+            .child(target("folder-drop-flat", "… with flattened subfolders", Link::Flat))
             .into_any_element()
     }
 }

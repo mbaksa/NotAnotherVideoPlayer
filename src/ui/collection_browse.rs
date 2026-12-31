@@ -207,25 +207,33 @@ pub(super) fn first_cached_thumbnail(
     }
     let mut pack = Pack::open_for_browse(&settings.thumbnail_cache_dir(), playlist, cancel).ok();
     let config = settings.engine_config();
-    let mut metadata = Vec::with_capacity(rows.len());
-    for row in rows {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
+    let metadata: Vec<_> = rows.iter().map(|row| probe::cached_playlist(&row.source, &config)).collect();
+    // A video's picture first; a sound file's (its waveform) only when no
+    // video has one. Not probed yet: between the two.
+    let rank = |i: usize| match &metadata[i] {
+        Some(info) if info.video_stream.is_some() => 0,
+        None => 1,
+        Some(_) => 2,
+    };
+    for r in 0..3 {
+        let these: Vec<usize> = (0..rows.len()).filter(|&i| rank(i) == r).collect();
+        for &i in &these {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(image) =
+                pack.as_mut().and_then(|pack| packed_thumbnail(pack, &rows[i], metadata[i].as_ref(), settings, color))
+            {
+                return Some(image);
+            }
         }
-        let cached = probe::cached_playlist(&row.source, &config);
-        if let Some(image) =
-            pack.as_mut().and_then(|pack| packed_thumbnail(pack, row, cached.as_ref(), settings, color))
-        {
-            return Some(image);
-        }
-        metadata.push(cached);
-    }
-    for (row, cached) in rows.iter().zip(&metadata) {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        if let Some(image) = media_cached_thumbnail(row, cached.as_ref(), settings, color) {
-            return Some(image);
+        for &i in &these {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(image) = media_cached_thumbnail(&rows[i], metadata[i].as_ref(), settings, color) {
+                return Some(image);
+            }
         }
     }
     None

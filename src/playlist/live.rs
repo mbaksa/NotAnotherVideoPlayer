@@ -60,7 +60,8 @@ fn file_of(source: &MediaSource) -> Option<&Path> {
 pub(crate) fn reconcile(items: &[MediaSource], live: &mut LiveFolder, scan: &FolderScan) -> Option<Vec<MediaSource>> {
     let present: HashSet<&Path> = scan.files.iter().map(PathBuf::as_path).collect();
     let seen: HashSet<PathBuf> = live.seen.iter().cloned().collect();
-    let inside = |path: &Path| path.parent() == Some(live.path.as_path());
+    let flatten = live.flatten;
+    let inside = |path: &Path| belongs(path, &live.path, flatten);
     let mut out: Vec<MediaSource> = items
         .iter()
         .filter(|source| file_of(source).is_none_or(|path| !inside(path) || present.contains(path)))
@@ -77,11 +78,11 @@ pub(crate) fn reconcile(items: &[MediaSource], live: &mut LiveFolder, scan: &Fol
         let source = source_for_path(path);
         // Right after the folder's last item that comes before it by name (or
         // before its first one), so items from elsewhere keep their place.
-        fn own<'a>(item: &'a MediaSource, folder: &Path) -> Option<&'a Path> {
-            file_of(item).filter(|p| p.parent() == Some(folder))
+        fn own<'a>(item: &'a MediaSource, folder: &Path, flatten: bool) -> Option<&'a Path> {
+            file_of(item).filter(|p| belongs(p, folder, flatten))
         }
         let folder = live.path.clone();
-        let own = |item: &MediaSource| own(item, &folder).map(Path::to_path_buf);
+        let own = |item: &MediaSource| own(item, &folder, flatten).map(Path::to_path_buf);
         let before = |p: &Path| natural_cmp(&p.to_string_lossy(), &path.to_string_lossy()).is_lt();
         let at = if ordered {
             match out.iter().rposition(|item| own(item).is_some_and(|p| before(&p))) {
@@ -97,6 +98,12 @@ pub(crate) fn reconcile(items: &[MediaSource], live: &mut LiveFolder, scan: &Fol
     let seen_changed = now_seen.iter().collect::<HashSet<_>>() != live.seen.iter().collect::<HashSet<_>>();
     live.seen = now_seen;
     (out != items || seen_changed).then_some(out).filter(|out| out != items)
+}
+
+/// Whether `path` is one of the linked folder's own files: in it, or with
+/// its subfolders flattened, anywhere below it.
+fn belongs(path: &Path, folder: &Path, flatten: bool) -> bool {
+    if flatten { path.starts_with(folder) && path != folder } else { path.parent() == Some(folder) }
 }
 
 /// The files of the folder the user removed from the playlist (to show again).
@@ -195,6 +202,19 @@ mod tests {
 
     fn sources(paths: &[&PathBuf]) -> Vec<MediaSource> {
         paths.iter().map(|p| MediaSource::File((*p).clone())).collect()
+    }
+
+    #[test]
+    fn a_flattened_folder_takes_its_subfolders_files_in_path_order() {
+        let dir = PathBuf::from("/media/show");
+        let (a, b, c) = (file(&dir, "a.mkv"), dir.join("Day 1/b.mkv"), dir.join("Day 2/c.mkv"));
+        let mut live = LiveFolder { path: dir.clone(), flatten: true, ..Default::default() };
+        let scan = FolderScan { files: vec![a.clone(), b.clone(), c.clone()], folders: Vec::new() };
+        assert_eq!(reconcile(&[], &mut live, &scan), Some(sources(&[&a, &b, &c])));
+        // A file in a subfolder deleted, one added between: kept in order.
+        let new = dir.join("Day 1/b2.mkv");
+        let scan = FolderScan { files: vec![a.clone(), b.clone(), new.clone()], folders: Vec::new() };
+        assert_eq!(reconcile(&sources(&[&a, &b, &c]), &mut live, &scan), Some(sources(&[&a, &b, &new])));
     }
 
     #[test]

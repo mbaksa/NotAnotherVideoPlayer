@@ -192,6 +192,9 @@ pub(crate) struct LiveFolder {
     /// Each subfolder is a live sub-playlist of this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subfolders: bool,
+    /// Every file in its subfolders too, in one list (no sub-playlists).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flatten: bool,
     /// Every media file seen in the folder so far. One that is not in the
     /// playlist was removed from it by the user (hidden), not new: only
     /// files never seen before are added when the folder is read again.
