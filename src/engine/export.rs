@@ -14,7 +14,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A stretch of a file's pictures on the output's timeline.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct VideoPiece {
     pub path: PathBuf,
     /// Where it starts on the output, in seconds from its start.
@@ -27,7 +27,7 @@ pub struct VideoPiece {
 }
 
 /// A stretch of a file's sound on the output's timeline.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AudioPiece {
     pub path: PathBuf,
     pub at: f64,
@@ -478,7 +478,9 @@ impl Quality {
     }
 }
 
-#[derive(Clone, Debug)]
+/// Everything an export needs; kept on disk while it waits (the queue
+/// carries on after a restart).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExportSpec {
     pub video: Vec<VideoPiece>,
     pub audio: Vec<AudioPiece>,
@@ -489,7 +491,8 @@ pub struct ExportSpec {
     pub duration: f64,
     pub codec: VideoCodec,
     /// The encoder's FFmpeg name (one of `VideoCodec::usable`).
-    pub encoder: &'static str,
+    #[serde(deserialize_with = "known_encoder")]
+    pub encoder: EncoderName,
     pub container: Container,
     pub ten_bit: bool,
     pub quality: Quality,
@@ -503,6 +506,21 @@ pub struct ExportSpec {
     /// where opaque) beside the output ([`matte_path`]), with the same
     /// codec.
     pub matte: bool,
+}
+
+/// An encoder's FFmpeg name (an alias, so serde doesn't take the field
+/// for one borrowed from its input).
+pub type EncoderName = &'static str;
+
+/// An encoder name read back: one of those NAVP knows.
+fn known_encoder<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let name = <String as serde::Deserialize>::deserialize(d)?;
+    VideoCodec::ALL
+        .iter()
+        .flat_map(|c| c.encoders().iter())
+        .map(|e| e.name)
+        .find(|n| *n == name)
+        .ok_or_else(|| serde::de::Error::custom(format!("unknown encoder {name}")))
 }
 
 /// Where the matte of `out` goes: `<name> matte.<ext>` beside it.
@@ -1618,6 +1636,40 @@ mod tests {
     /// NAVP_EXPORT_A / NAVP_EXPORT_B: two video files; NAVP_EXPORT_OUT: the
     /// output (its extension picks the codec: .mp4 HEVC, .mkv AV1, .mov ProRes).
     /// 4 s of A, a 1 s gap, 4 s of B from its 10th second; A's sound all along.
+    #[test]
+    fn specs_are_kept_and_read_back() {
+        let spec = ExportSpec {
+            video: vec![VideoPiece { path: "/a.mp4".into(), at: 0.0, from: 1.0, length: 2.0, lut: None }],
+            audio: vec![AudioPiece {
+                path: "/a.mp4".into(),
+                at: 0.0,
+                from: 1.0,
+                length: 2.0,
+                stream: None,
+                channel: Some(1),
+            }],
+            out: "/out.mp4".into(),
+            size: (1920, 1080),
+            fps: (30000, 1001),
+            duration: 2.0,
+            codec: VideoCodec::Hevc,
+            encoder: "hevc_nvenc",
+            container: Container::Mp4,
+            ten_bit: true,
+            quality: Quality::VeryHigh,
+            audio_codec: AudioCodec::Aac,
+            alpha: false,
+            backdrop: crate::engine::Backdrop::White,
+            matte: false,
+        };
+        let json = serde_json::to_string(&spec).unwrap();
+        let back: ExportSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.encoder, "hevc_nvenc");
+        assert_eq!(back.fps, (30000, 1001));
+        assert_eq!(back.audio[0].channel, Some(1));
+        assert!(serde_json::from_str::<ExportSpec>(&json.replace("hevc_nvenc", "evil")).is_err());
+    }
+
     #[test]
     fn audio_codecs_by_container() {
         // What FFmpeg's muxers take (and this FFmpeg can encode).

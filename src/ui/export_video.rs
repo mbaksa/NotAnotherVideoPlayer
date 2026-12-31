@@ -126,6 +126,90 @@ struct Running {
 pub(super) struct ExportQueue {
     waiting: VecDeque<Queued>,
     running: Option<Running>,
+    /// The running one's spec, kept on disk with the waiting ones.
+    running_spec: Option<ExportSpec>,
+    /// This run's file of the queue on disk (made at the first export).
+    store: Option<ExportStore>,
+    /// Exports from earlier runs looked for.
+    recovered: bool,
+    /// Quitting: what is on disk stays as it was, to carry on next time.
+    quitting: bool,
+}
+
+/// The export queue on disk: `<data>/exports/<id>.json`, one a running NAVP,
+/// held open and locked while it runs. A NAVP starting takes over files no
+/// one holds (a run that ended with exports left, or crashed) and carries
+/// on with them; the one running then starts again from its beginning.
+pub(super) struct ExportStore {
+    file: std::fs::File,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredQueue {
+    version: u32,
+    exports: Vec<ExportSpec>,
+}
+
+const STORED_VERSION: u32 = 1;
+
+fn exports_dir() -> PathBuf {
+    crate::data_dir::data_dir().join("exports")
+}
+
+impl ExportStore {
+    fn create() -> std::io::Result<Self> {
+        let dir = exports_dir();
+        std::fs::create_dir_all(&dir)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.join(format!("{}.json", uuid::Uuid::new_v4())))?;
+        file.try_lock().map_err(|e| std::io::Error::other(format!("export queue lock: {e}")))?;
+        Ok(Self { file })
+    }
+
+    /// Writes `exports` in place (the lock is on this file).
+    fn save(&mut self, exports: &[&ExportSpec]) -> std::io::Result<()> {
+        use std::io::{Seek, Write};
+        let bytes = serde_json::to_vec(&serde_json::json!({ "version": STORED_VERSION, "exports": exports }))?;
+        self.file.set_len(0)?;
+        self.file.seek(std::io::SeekFrom::Start(0))?;
+        self.file.write_all(&bytes)?;
+        self.file.sync_data()
+    }
+
+    /// The exports of files no running NAVP holds, taken over: each is
+    /// emptied while locked, then deleted.
+    fn take_abandoned() -> Vec<ExportSpec> {
+        use std::io::Read;
+        let Ok(entries) = std::fs::read_dir(exports_dir()) else { return Vec::new() };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
+            // Held: another NAVP's queue (ours too, which isn't made yet).
+            if file.try_lock().is_err() {
+                continue;
+            }
+            let mut bytes = Vec::new();
+            let _ = (&file).take(16 << 20).read_to_end(&mut bytes);
+            if !bytes.is_empty() {
+                match serde_json::from_slice::<StoredQueue>(&bytes) {
+                    Ok(q) if q.version == STORED_VERSION => found.extend(q.exports),
+                    Ok(_) => log::warn!("export queue {}: another version", path.display()),
+                    Err(e) => log::warn!("export queue {}: {e}", path.display()),
+                }
+            }
+            let _ = file.set_len(0);
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+        }
+        found
+    }
 }
 
 /// A frame rate as the fraction encoders want (29.97 as 30000/1001).
@@ -653,20 +737,79 @@ impl PlayerView {
         self.settings.export_dir = out.parent().map(PathBuf::from);
         self.settings.save();
         let file = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.enqueue_export(spec);
+        self.save_export_queue();
+        self.osd(format!("Export queued: {file}"), cx);
+        self.export_tick(cx);
+    }
+
+    fn enqueue_export(&mut self, spec: ExportSpec) {
+        let file = spec.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let id = self.background_tasks.insert(TaskInfo {
             kind: TaskKind::Export,
-            path: out,
+            path: spec.out.clone(),
             stream: None,
             cache_directory: self.settings.thumbnail_cache_dir(),
             description: format!("Export · {file}"),
         });
         self.export_queue.waiting.push_back(Queued { id, spec });
-        self.osd(format!("Export queued: {file}"), cx);
-        self.export_tick(cx);
+    }
+
+    /// The queue (running first, then waiting) onto disk; nothing to keep
+    /// deletes this run's file.
+    fn save_export_queue(&mut self) {
+        let q = &mut self.export_queue;
+        if q.quitting {
+            return;
+        }
+        let exports: Vec<&ExportSpec> = q.running_spec.iter().chain(q.waiting.iter().map(|w| &w.spec)).collect();
+        if exports.is_empty() && q.store.is_none() {
+            return;
+        }
+        if q.store.is_none() {
+            match ExportStore::create() {
+                Ok(store) => q.store = Some(store),
+                Err(e) => {
+                    log::warn!("export queue not kept: {e}");
+                    return;
+                }
+            }
+        }
+        if let Some(store) = q.store.as_mut()
+            && let Err(e) = store.save(&exports)
+        {
+            log::warn!("export queue not kept: {e}");
+        }
+    }
+
+    /// Exports an earlier run left (closed or crashed with them waiting or
+    /// running) carry on here, once, at the first tick.
+    fn recover_exports(&mut self, cx: &mut Context<Self>) {
+        self.export_queue.recovered = true;
+        let found = ExportStore::take_abandoned();
+        if found.is_empty() {
+            return;
+        }
+        let n = found.len();
+        for spec in found {
+            self.enqueue_export(spec);
+        }
+        self.save_export_queue();
+        self.osd(
+            if n == 1 {
+                "An export from the last run carries on".to_owned()
+            } else {
+                format!("{n} exports from the last run carry on")
+            },
+            cx,
+        );
     }
 
     /// From `tick`: the running export's progress and end, and the next one started.
     pub(super) fn export_tick(&mut self, cx: &mut Context<Self>) {
+        if !self.export_queue.recovered {
+            self.recover_exports(cx);
+        }
         if let Some(running) = &self.export_queue.running {
             let result = running.result.lock().take();
             match result {
@@ -690,11 +833,13 @@ impl PlayerView {
                             self.osd(format!("Export of {file} failed · {err}"), cx);
                         }
                     }
+                    self.export_queue.running_spec = None;
+                    self.save_export_queue();
                     cx.notify();
                 }
             }
         }
-        if self.export_queue.running.is_some() {
+        if self.export_queue.running.is_some() || self.export_queue.quitting {
             return;
         }
         let Some(next) = self.export_queue.waiting.pop_front() else { return };
@@ -705,6 +850,7 @@ impl PlayerView {
         let cfg = self.settings.engine_config();
         let (s, p, r) = (stop.clone(), progress.clone(), result.clone());
         let out = next.spec.out.clone();
+        self.export_queue.running_spec = Some(next.spec.clone());
         let spawned = std::thread::Builder::new().name("export".into()).spawn(move || {
             let done = crate::engine::export::run(&next.spec, &cfg, &s, &|f| {
                 p.store((f * 1000.0) as u32, Ordering::Relaxed);
@@ -729,11 +875,14 @@ impl PlayerView {
             return false;
         }
         self.background_tasks.transition(id, TaskState::Cancelled, None);
+        self.save_export_queue();
         true
     }
 
     /// Stops every export (quitting): the one running deletes its file.
+    /// The queue on disk stays, so the next run carries on with it.
     pub(super) fn stop_exports(&mut self) {
+        self.export_queue.quitting = true;
         for q in self.export_queue.waiting.drain(..) {
             self.background_tasks.transition(q.id, TaskState::Cancelled, None);
         }
