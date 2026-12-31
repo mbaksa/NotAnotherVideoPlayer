@@ -1269,6 +1269,11 @@ struct LaneLook {
     /// kind's place in the legend (lower drawn over higher).
     hidden: Vec<String>,
     ranks: std::collections::HashMap<String, usize>,
+    /// The location shown: its markers and the whole sequence's are drawn.
+    marker_location: Option<String>,
+    /// Every location shown: the locations with markers, each a row of the
+    /// marker strip (the whole sequence's markers across all of them).
+    marker_rows: Vec<String>,
     /// "Set sync target": the clip that a click would choose, and the one
     /// chosen, while its synchronization goes on.
     hovered: Option<PathBuf>,
@@ -3683,8 +3688,13 @@ impl PlayerView {
         let Some(t) = self.sequence_position() else { return };
         let Some(seq) = self.sequence.as_ref() else { return };
         let hidden = &self.settings.hidden_event_kinds;
-        let markers: Vec<&crate::sequence::Marker> =
-            seq.model.markers.iter().filter(|m| !hidden.contains(&m.kind())).collect();
+        let location = seq.location.as_deref();
+        let markers: Vec<&crate::sequence::Marker> = seq
+            .model
+            .markers
+            .iter()
+            .filter(|m| !hidden.contains(&m.kind()) && super::marking::marker_shown(m, location))
+            .collect();
         // Without events, the cuts between recordings.
         if markers.is_empty() {
             return self.sequence_step_recording(forward, cx);
@@ -5089,6 +5099,7 @@ impl PlayerView {
                 .markers
                 .iter()
                 .filter(|m| !self.settings.hidden_event_kinds.contains(&m.kind()))
+                .filter(|m| super::marking::marker_shown(m, seq.location.as_deref()))
                 .filter(|m| {
                     m.start < marker.start + marker.duration.max(1.0) && m.start + m.duration.max(1.0) > marker.start
                 })
@@ -5111,8 +5122,13 @@ impl PlayerView {
             } else {
                 String::new()
             };
+            // Every location shown: whose program it is.
+            let whose = match (&seq.location, &marker.location) {
+                (None, Some(location)) if same.len() == 1 => format!("{location} · "),
+                _ => String::new(),
+            };
             let text = format!(
-                "{} · {} · {}{}",
+                "{whose}{} · {} · {}{}",
                 same.join(" + "),
                 model.clock_label(marker.start),
                 if marker.duration >= 60. {
@@ -5346,6 +5362,16 @@ impl PlayerView {
             breaks: seq.location_breaks(),
             hidden: self.settings.hidden_event_kinds.clone(),
             ranks: self.event_ranks(&model),
+            marker_location: seq.location.clone(),
+            marker_rows: if seq.location.is_some() {
+                Vec::new()
+            } else {
+                model
+                    .location_names()
+                    .into_iter()
+                    .filter(|l| model.markers.iter().any(|m| m.location.as_ref() == Some(l)))
+                    .collect()
+            },
             tiles,
             waves,
             slides: Self::sequence_slide_positions(seq),
@@ -5991,6 +6017,7 @@ impl PlayerView {
                 x >= x_of(m.start) - 3.
                     && x <= x_of(m.start + m.duration).max(x_of(m.start) + 2.) + 3.
                     && !hidden.contains(&m.kind())
+                    && super::marking::marker_shown(m, seq.location.as_deref())
             })
             .min_by_key(|(_, m)| ranks.get(&m.kind()).copied().unwrap_or(usize::MAX))
             .map(|(i, _)| (i, x))
@@ -6295,20 +6322,28 @@ fn paint_lanes(
         .markers
         .iter()
         .filter(|m| m.start <= b && m.start + m.duration >= a)
+        .filter(|m| super::marking::marker_shown(m, look.marker_location.as_deref()))
         .map(|m| (m, m.kind()))
         .filter(|(_, kind)| !look.hidden.contains(kind))
         .map(|(m, kind)| (look.ranks.get(&kind).copied().unwrap_or(usize::MAX), m))
         .collect();
     events.sort_by_key(|e| std::cmp::Reverse(e.0));
+    // Every location shown: a row of the strip per location with markers.
+    let strip_h = MARKER_H - 3.;
+    let rows_n = look.marker_rows.len().max(1) as f32;
     for (_, marker) in events {
         let color: Hsla = rgb(clip_color(&marker.color).unwrap_or(0x3d7fd6)).into();
         let x = x_of(marker.start);
         let w = (x_of(marker.start + marker.duration) - x).max(2.);
-        rect(x, RULER_H + 1., w, MARKER_H - 3., color);
+        let (y, h) = match marker.location.as_ref().and_then(|l| look.marker_rows.iter().position(|r| r == l)) {
+            Some(row) => (RULER_H + 1. + row as f32 * strip_h / rows_n, strip_h / rows_n),
+            None => (RULER_H + 1., strip_h),
+        };
+        rect(x, y, w, h, color);
         // A dark line where it starts, so markers end to end (a schedule)
         // don't read as one band.
         if w > 4. {
-            rect(x, RULER_H + 1., 1., MARKER_H - 3., rgb(0x101010).into());
+            rect(x, y, 1., h, rgb(0x101010).into());
         }
     }
     // The program: each part in its camera's color, a dark line at each cut.

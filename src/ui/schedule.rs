@@ -32,6 +32,9 @@ pub(super) struct ScheduleDraft {
     /// Every other marker in this color instead (zebra), so markers end to
     /// end are told apart.
     pub zebra: Option<String>,
+    /// The location the markers are for (a sequence synchronized by
+    /// locations; each has its own program), or none: the whole sequence.
+    pub location: Option<String>,
     /// Lines left out by the user, by their place among those read.
     pub left_out: std::collections::HashSet<usize>,
 }
@@ -178,8 +181,16 @@ impl PlayerView {
         if self.markers_here().is_none() {
             return self.osd("Open a sequence or a file first", cx);
         }
-        let draft =
-            self.schedule.take().unwrap_or_else(|| ScheduleDraft { color: "Blue".into(), ..Default::default() });
+        let location = self.marker_location();
+        let mut draft = self.schedule.take().unwrap_or_else(|| ScheduleDraft {
+            color: "Blue".into(),
+            location: location.clone(),
+            ..Default::default()
+        });
+        // The location shown, when a draft is taken up again elsewhere.
+        if location.is_some() {
+            draft.location = location;
+        }
         self.schedule = Some(draft);
         self.show_dialog(super::dialogs::Dialog::ScheduleMarkers, window, cx);
     }
@@ -262,7 +273,14 @@ impl PlayerView {
                 Some(other) if added % 2 == 1 => other.clone(),
                 _ => draft.color.clone(),
             };
-            markers.push(Marker { start, duration, name: event.name, color, note: event.note });
+            markers.push(Marker {
+                start,
+                duration,
+                name: event.name,
+                color,
+                note: event.note,
+                location: draft.location.clone(),
+            });
             added += 1;
         }
         if added == 0 {

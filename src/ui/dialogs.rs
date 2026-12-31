@@ -8454,6 +8454,33 @@ impl PlayerView {
         };
         let row =
             |name: &str, control: AnyElement| div().flex().items_center().gap_2().child(label(name)).child(control);
+        // A sequence synchronized by locations: whose program it marks.
+        let locations = self.sequence.as_ref().map(|seq| seq.model.location_names()).unwrap_or_default();
+        let whose = (!locations.is_empty()).then(|| {
+            let mut chips = div().flex().flex_wrap().items_center().gap_1().w(px(300.));
+            for (i, location) in std::iter::once(None).chain(locations.into_iter().map(Some)).enumerate() {
+                let chosen = marker.location == location;
+                let label = location.clone().unwrap_or_else(|| "Whole sequence".to_owned());
+                chips = chips.child(self.text_button(
+                    ("marker-location", i),
+                    label,
+                    chosen,
+                    move |this, _, w, cx| {
+                        this.save_marker_fields(cx);
+                        let Some(Dialog::MarkerEdit(start)) = this.dialog else { return };
+                        let to = location.clone();
+                        this.change_marker(start, |m| m.location = to.clone(), cx);
+                        // Off the location shown: it is no longer here to edit.
+                        if this.edited_marker().is_none() {
+                            this.close_dialog(w, cx);
+                            this.osd(format!("Marker moved to {}", to.as_deref().unwrap_or("the whole sequence")), cx);
+                        }
+                    },
+                    cx,
+                ));
+            }
+            chips.into_any_element()
+        });
         let body = div()
             .p_4()
             .flex()
@@ -8462,6 +8489,7 @@ impl PlayerView {
             .child(row("Name", self.input_box_width("marker_name", 300.)))
             .child(row("Note", self.input_box_width("marker_note", 300.)))
             .child(row("Color", colors.into_any_element()))
+            .when_some(whose, |d, whose| d.child(row("For", whose)))
             .child(row(
                 "At",
                 div()
@@ -8692,6 +8720,30 @@ impl PlayerView {
                         cx,
                     )),
             );
+        // A sequence synchronized by locations: each has its own program.
+        let locations = self.sequence.as_ref().map(|seq| seq.model.location_names()).unwrap_or_default();
+        let options = if locations.is_empty() {
+            options
+        } else {
+            let mut chips = div().flex().items_center().gap_1();
+            for (i, location) in std::iter::once(None).chain(locations.into_iter().map(Some)).enumerate() {
+                let chosen = draft.location == location;
+                let label = location.clone().unwrap_or_else(|| "Whole sequence".to_owned());
+                chips = chips.child(self.text_button(
+                    ("schedule-location", i),
+                    label,
+                    chosen,
+                    move |this, _, _, cx| {
+                        if let Some(d) = this.schedule.as_mut() {
+                            d.location = location.clone();
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                ));
+            }
+            options.child(div().flex().items_center().gap_2().child(label("For")).child(chips))
+        };
         let seconds = draft.seconds;
         let header = Self::table_row(vec![
             (18., div().into_any_element()),
@@ -8800,14 +8852,25 @@ impl PlayerView {
             return self.modal("Markers", 720., div().p_4().child("Nothing is open.").into_any_element(), None, cx);
         };
         let label = |text: &str| div().text_size(px(12.)).text_color(t.text_dim).child(text.to_owned());
-        let header = Self::table_row(vec![
+        // A sequence synchronized by locations: whose program each marks.
+        let by_location = self.sequence.as_ref().is_some_and(|seq| !seq.model.location_names().is_empty());
+        let location_w = 110.;
+        // Without locations, no such column.
+        let cells = move |mut cells: Vec<(f32, AnyElement)>| {
+            if !by_location {
+                cells.remove(3);
+            }
+            cells
+        };
+        let header = Self::table_row(cells(vec![
             (14., div().into_any_element()),
             (70., label("At").into_any_element()),
             (62., label("Length").into_any_element()),
+            (location_w, if by_location { label("For").into_any_element() } else { div().into_any_element() }),
             (0., label("Name").into_any_element()),
             (160., label("Note").into_any_element()),
             (196., div().into_any_element()),
-        ])
+        ]))
         .border_b_1()
         .border_color(t.border);
         let mut table = div().flex().flex_col().child(header);
@@ -8870,7 +8933,7 @@ impl PlayerView {
                     .tooltip(super::widgets::tooltip("Delete this marker", t)),
                 );
             table = table.child(
-                Self::table_row(vec![
+                Self::table_row(cells(vec![
                     (14., div().size(px(12.)).rounded(px(3.)).bg(gpui::rgb(rgb)).into_any_element()),
                     (70., div().child(self.marker_time_label(start)).into_any_element()),
                     (
@@ -8880,10 +8943,19 @@ impl PlayerView {
                             .child(if duration > 0. { format_time(duration) } else { String::new() })
                             .into_any_element(),
                     ),
+                    (
+                        location_w,
+                        div()
+                            .text_color(t.text_dim)
+                            .when(by_location, |d| {
+                                d.child(m.location.clone().unwrap_or_else(|| "Whole sequence".to_owned()))
+                            })
+                            .into_any_element(),
+                    ),
                     (0., div().child(m.name.clone()).into_any_element()),
                     (160., div().text_color(t.text_dim).child(m.note.clone()).into_any_element()),
                     (196., actions.into_any_element()),
-                ])
+                ]))
                 .id(("marker-row", i))
                 .cursor_pointer()
                 .rounded(px(4.))
@@ -8936,7 +9008,11 @@ impl PlayerView {
             ))
             .child(self.text_button("markers-close", "Close", true, |this, _, w, cx| this.close_dialog(w, cx), cx))
             .into_any_element();
-        self.modal(&format!("Markers ({})", markers.len()), 830., body, Some(footer), cx)
+        let title = match self.marker_location() {
+            Some(location) => format!("Markers of {location} ({})", markers.len()),
+            None => format!("Markers ({})", markers.len()),
+        };
+        self.modal(&title, if by_location { 950. } else { 830. }, body, Some(footer), cx)
     }
 
     /// The typed name and note into the marker the dialog is for.

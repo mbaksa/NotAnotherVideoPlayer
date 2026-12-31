@@ -61,10 +61,21 @@ def ask(question):
         return False
 
 
+ANSWERED = {}
+
+
 def project_color_managed(project):
     """Whether the project is color managed by DaVinci YRGB; if not, offers
     to make it so (asks first: it changes how every clip of the project
-    looks). ACES projects take Input Transforms instead, left alone."""
+    looks; once a run). ACES projects take Input Transforms instead, left
+    alone."""
+    if "managed" in ANSWERED:
+        return ANSWERED["managed"]
+    ANSWERED["managed"] = managed = color_managed_now(project)
+    return managed
+
+
+def color_managed_now(project):
     mode = project.GetSetting("colorScienceMode") or ""
     if mode in MANAGED:
         return True

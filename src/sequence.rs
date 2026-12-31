@@ -107,6 +107,10 @@ pub struct Marker {
     /// The marker's note (OTIO's comment).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// The location it belongs to (a sequence synchronized by locations:
+    /// each has its own program), or none: the whole sequence's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 /// A surveillance camera's detections and their marker colors (Reolink's).
@@ -238,6 +242,7 @@ impl Sequence {
                         .or_else(|| marker["color"].as_str().map(title_case))
                         .unwrap_or_else(|| "Blue".to_owned()),
                     note: marker["comment"].as_str().unwrap_or("").to_owned(),
+                    location: marker["metadata"]["navp"]["location"].as_str().map(str::to_owned),
                 })
             })
             .collect();
@@ -868,8 +873,12 @@ pub fn write_markers(path: &Path, markers: &[Marker], fps: f64) -> anyhow::Resul
 pub fn marker_json(marker: &Marker, fps: f64) -> Value {
     let frames = |s: f64| (s * fps).round() as i64;
     let time = |value: i64| serde_json::json!({"OTIO_SCHEMA": "RationalTime.1", "value": value, "rate": fps});
+    let mut navp = serde_json::json!({"color": marker.color});
+    if let Some(location) = &marker.location {
+        navp["location"] = serde_json::json!(location);
+    }
     serde_json::json!({"OTIO_SCHEMA": "Marker.2", "name": marker.name, "comment": marker.note,
-        "metadata": {"navp": {"color": marker.color}},
+        "metadata": {"navp": navp},
         "color": marker.color.to_ascii_uppercase(),
         "marked_range": {"OTIO_SCHEMA": "TimeRange.1",
             "start_time": time(frames(marker.start)), "duration": time(frames(marker.duration).max(1))}})
@@ -985,7 +994,14 @@ mod tests {
         assert!(!s.tracks[4].enabled);
         assert_eq!(
             s.markers,
-            [Marker { start: 2.0, duration: 1.0, name: "Person".into(), color: "Red".into(), note: String::new() }]
+            [Marker {
+                start: 2.0,
+                duration: 1.0,
+                name: "Person".into(),
+                color: "Red".into(),
+                note: String::new(),
+                location: None,
+            }]
         );
         assert_eq!(s.duration(), 80.0);
         let cameras = s.cameras();

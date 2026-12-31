@@ -5,6 +5,11 @@ color transform of log footage on each clip, as NAVP's preferences say:
 NAVP's LUT (from S-Log3 and the like to Rec.709) on its first or last
 node, or, in a color managed project, the clip's Input Color Space.
 
+A timeline synchronized by locations (halls with programs of their own)
+comes in as one timeline per location, with that location's tracks and
+markers (and the whole event's), named "<timeline> · <location>", to work
+in; and the whole of it, to refer to.
+
 Resolve's timeline formats carry no clip colors, so NAVP writes them into the
 .otio file and this script applies them, along with markers such as the
 detections of surveillance cameras. Run it from Workspace > Scripts > Edit
@@ -13,8 +18,10 @@ exported last. If the project already has a timeline of that name, the
 script colors that one instead of importing it again.
 """
 
+import copy
 import json
 import os
+import tempfile
 from urllib.parse import unquote, urlparse
 
 # Where NAVP notes the timeline it exported last; filled in when NAVP installs the script.
@@ -87,9 +94,44 @@ def frames(time, rate):
     return int(round(time["value"] * rate / time["rate"]))
 
 
-def read_timeline(path):
-    with open(path, encoding="utf-8") as source:
-        timeline = json.load(source)
+def location_of(item):
+    return ((item.get("metadata") or {}).get("navp") or {}).get("location")
+
+
+def split_by_location(timeline, name):
+    """The timelines to import: one per location (its tracks, without the
+    location in their names, and its markers with the whole event's), then
+    the whole one (location markers named after their location). Without
+    locations, the timeline as it is."""
+    stack = timeline["tracks"]
+    locations = []
+    for track in stack.get("children", []):
+        location = location_of(track)
+        if location and location not in locations:
+            locations.append(location)
+    if not locations:
+        return [(name, timeline)]
+    found = []
+    for location in locations:
+        part = copy.deepcopy(timeline)
+        part["name"] = "%s · %s" % (name, location)
+        tracks = [t for t in part["tracks"].get("children", []) if location_of(t) == location]
+        prefix = location + " · "
+        for track in tracks:
+            if track.get("name", "").startswith(prefix):
+                track["name"] = track["name"][len(prefix):]
+        part["tracks"]["children"] = tracks
+        part["tracks"]["markers"] = [m for m in part["tracks"].get("markers", []) if location_of(m) in (None, location)]
+        found.append((part["name"], part))
+    whole = copy.deepcopy(timeline)
+    for marker in whole["tracks"].get("markers", []):
+        if location_of(marker):
+            marker["name"] = "%s · %s" % (location_of(marker), marker.get("name", ""))
+    found.append((name, whole))
+    return found
+
+
+def read_timeline(timeline, name):
     stack = timeline["tracks"]
     rate = timeline.get("global_start_time", {}).get("rate") or 0
     wanted = {}
@@ -120,7 +162,7 @@ def read_timeline(path):
     navp = (timeline.get("metadata") or {}).get("navp") or {}
     last_node = navp.get("lut_node", "last") != "first"
     managed = navp.get("resolve_color") == "managed"
-    return timeline.get("name") or os.path.splitext(os.path.basename(path))[0], wanted, markers, last_node, managed
+    return name, wanted, markers, last_node, managed
 
 
 def lut_folder():
@@ -192,7 +234,25 @@ def main():
     if not path:
         print("NAVP: no timeline chosen.")
         return
-    name, wanted, markers, last_node, managed = read_timeline(path)
+    with open(path, encoding="utf-8") as source:
+        timeline = json.load(source)
+    name = timeline.get("name") or os.path.splitext(os.path.basename(path))[0]
+    parts = split_by_location(timeline, name)
+    if len(parts) == 1:
+        import_timeline(project, path, timeline, name)
+        return
+    # Resolve imports from files: each location's timeline goes through one
+    # of its own, written aside (media paths are absolute).
+    folder = tempfile.mkdtemp(prefix="navp-")
+    for index, (part_name, part) in enumerate(parts):
+        part_path = os.path.join(folder, "%d.otio" % index)
+        with open(part_path, "w", encoding="utf-8") as out:
+            json.dump(part, out)
+        import_timeline(project, part_path, part, part_name)
+
+
+def import_timeline(project, path, timeline_json, name):
+    name, wanted, markers, last_node, managed = read_timeline(timeline_json, name)
     # Resolve's color management: each clip's Input Color Space from its
     # camera's curve and gamut instead of NAVP's LUT on a node.
     if managed and any(t.get("curve") for _, _, _, t in wanted.values()):

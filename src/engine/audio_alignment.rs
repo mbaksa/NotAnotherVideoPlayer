@@ -2985,6 +2985,7 @@ pub fn surveillance_sequence(path: &Path, duration: Option<f64>) -> Option<crate
             name: e.kind.to_owned(),
             color: e.color.to_owned(),
             note: String::new(),
+            location: None,
         })
         .collect();
     Some(crate::sequence::Sequence {

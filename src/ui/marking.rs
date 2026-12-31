@@ -45,10 +45,19 @@ impl PlayerView {
         self.player.is_active().then(|| self.player.position())
     }
 
-    /// The markers of what plays, and where the playhead is.
+    /// The location whose markers new ones go to and the commands work on:
+    /// the one shown of a sequence synchronized by locations, else none.
+    pub(super) fn marker_location(&self) -> Option<String> {
+        self.sequence.as_ref().and_then(|seq| seq.location.clone())
+    }
+
+    /// The markers of what plays, and where the playhead is. With a
+    /// location shown, only its own and the whole sequence's: every marker
+    /// command works on those (`set_markers` keeps the other locations').
     pub(super) fn markers_here(&self) -> Option<(Vec<Marker>, f64)> {
         if let Some(seq) = self.sequence.as_ref() {
-            return Some((seq.model.markers.clone(), self.playhead()?));
+            let markers = seq.model.markers.iter().filter(|m| marker_shown(m, seq.location.as_deref())).cloned();
+            return Some((markers.collect(), self.playhead()?));
         }
         let file = self.marked_file()?;
         Some((self.marker_store.get(&file).to_vec(), self.player.position()))
@@ -80,6 +89,7 @@ impl PlayerView {
             name: format!("Marker {n}"),
             color: crate::markers::COLORS[0].to_owned(),
             note: String::new(),
+            location: self.marker_location(),
         });
         let what = if duration > 0.0 {
             format!("{} – {}", self.marker_time_label(start), self.marker_time_label(start + duration))
@@ -166,7 +176,11 @@ impl PlayerView {
     /// Every marker NAVP may change (a sequence's own file keeps its).
     pub(super) fn remove_all_markers(&mut self, cx: &mut Context<Self>) {
         let Some((markers, _)) = self.markers_here() else { return };
-        let (kept, gone): (Vec<_>, Vec<_>) = markers.into_iter().partition(|m| self.sequence_marker_fixed(m));
+        // With a location shown, its own: the whole sequence's stay.
+        let location = self.marker_location();
+        let (kept, gone): (Vec<_>, Vec<_>) = markers
+            .into_iter()
+            .partition(|m| self.sequence_marker_fixed(m) || location.is_some() && m.location.is_none());
         if gone.is_empty() {
             return self.osd("No marker here NAVP may delete", cx);
         }
@@ -192,6 +206,12 @@ impl PlayerView {
 
     /// Keeps `markers` (in time order) for what plays.
     pub(super) fn set_markers(&mut self, mut markers: Vec<Marker>, cx: &mut Context<Self>) {
+        // Other locations' markers, not shown, stay as they are.
+        if let Some(seq) = self.sequence.as_ref()
+            && seq.location.is_some()
+        {
+            markers.extend(seq.model.markers.iter().filter(|m| !marker_shown(m, seq.location.as_deref())).cloned());
+        }
         markers.sort_by(|a, b| a.start.total_cmp(&b.start));
         if self.sequence.is_some() {
             if let Err(err) = self.sequence_set_markers(markers) {
@@ -241,4 +261,10 @@ impl PlayerView {
         self.osd("In and Out cleared", cx);
         cx.notify();
     }
+}
+
+/// Whether `marker` shows with `location` shown (none: every marker): its
+/// own location's and the whole sequence's do.
+pub(super) fn marker_shown(marker: &Marker, location: Option<&str>) -> bool {
+    location.is_none() || marker.location.is_none() || marker.location.as_deref() == location
 }
