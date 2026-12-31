@@ -58,7 +58,7 @@ const ICONS: &[&str] = &[
     "edit-clear-all",
     "media-optical-dvd",
     "globe",
-    "dialog-information",
+    "help-about",
     "audio-x-generic",
     "video-x-generic",
     "go-up",

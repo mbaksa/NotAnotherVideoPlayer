@@ -157,7 +157,7 @@ impl Icon {
             Clear => "edit-clear-all",
             Disc => "media-optical-dvd",
             Url => "globe",
-            Info => "dialog-information",
+            Info => "help-about",
             Audio => "audio-x-generic",
             Video => "video-x-generic",
             Up => "go-up",
