@@ -1144,6 +1144,9 @@ pub struct Settings {
     /// Camera grids the user arranged: by sequence (key), then by location
     /// shown ("" for every location).
     pub sequence_grids: HashMap<String, HashMap<String, GridArrangement>>,
+    /// Tracks the user put in another order: by sequence (key), track names
+    /// in their order (each location's kept together).
+    pub sequence_track_order: HashMap<String, Vec<String>>,
     /// Tracks opened into their sound's channels: by sequence (key), the
     /// tracks' names.
     pub sequence_opened_tracks: HashMap<String, Vec<String>>,
@@ -1484,6 +1487,7 @@ impl Default for Settings {
             half_waveform: true,
             sequence_grid_recording_only_in: Default::default(),
             sequence_grids: Default::default(),
+            sequence_track_order: Default::default(),
             sequence_opened_tracks: Default::default(),
             sequence_microphones: Default::default(),
             surveillance_windows: Default::default(),

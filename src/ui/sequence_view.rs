@@ -485,6 +485,15 @@ pub(super) struct SequencePlayback {
     /// an opened track's channels follow it, each a row of that camera
     /// (`row_channels`).
     pub rows: Vec<usize>,
+    /// The user's order of the tracks (names), within each location.
+    pub(super) track_order: Vec<String>,
+    /// A track's name held to move it: (camera, pointer's y when pressed,
+    /// whether it has moved yet).
+    track_held: Option<(usize, f32, bool)>,
+    /// A track was just moved: the click its letting go makes is no click.
+    track_moved: Option<Instant>,
+    /// The names column's place, for the pointer while a track is held.
+    names_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// For each row, the channel of its camera's sound it shows, or none:
     /// the camera's own row.
     pub row_channels: Vec<Option<ChannelRow>>,
@@ -687,6 +696,10 @@ impl SequencePlayback {
             picking_target: None,
             location: None,
             rows: Vec::new(),
+            track_order: Vec::new(),
+            track_held: None,
+            track_moved: None,
+            names_bounds: Rc::new(Cell::new(Bounds::default())),
             content_only: false,
             rows_most: LANES_MAX_H,
             lane_wheel: 0.,
@@ -840,7 +853,10 @@ impl SequencePlayback {
             order.iter().position(|o| o == name).unwrap_or(order.len())
         };
         let mut cameras: Vec<usize> = (0..self.cameras.len()).filter(|&i| self.shows(i)).collect();
-        cameras.sort_by_key(|&i| rank(&self.cameras[i]));
+        // By location, then in the user's order (tracks not in it after, as
+        // they come).
+        let placed = |c: &Camera| self.track_order.iter().position(|n| *n == c.name).unwrap_or(usize::MAX);
+        cameras.sort_by_key(|&i| (rank(&self.cameras[i]), placed(&self.cameras[i])));
         let (mut rows, mut channels) = (Vec::new(), Vec::new());
         for i in cameras {
             rows.push(i);
@@ -938,9 +954,16 @@ impl SequencePlayback {
         self.grid_layout().0
     }
 
-    /// The grid's cameras as NAVP lays it out by itself.
+    /// The grid's cameras as NAVP lays it out by itself: in the tracks'
+    /// order.
     fn automatic_grid_cameras(&self) -> Vec<usize> {
-        let all = self.cameras.iter().enumerate().filter(|(i, c)| c.video.is_some() && self.shows(*i)).map(|(i, _)| i);
+        let mut in_order: Vec<usize> = Vec::new();
+        for &i in &self.rows {
+            if !in_order.contains(&i) {
+                in_order.push(i);
+            }
+        }
+        let all = in_order.into_iter().filter(|&i| self.cameras[i].video.is_some() && self.shows(i));
         if self.recording_only {
             let now: Vec<usize> = all.filter(|c| self.recording.contains(c)).take(GRID_MAX).collect();
             return if now.is_empty() { vec![self.active] } else { now };
@@ -1449,6 +1472,8 @@ impl PlayerView {
             .copied()
             .unwrap_or(self.settings.sequence_grid_recording_only);
         playback.arrangements = self.settings.sequence_grids.get(&playback.key).cloned().unwrap_or_default();
+        playback.track_order = self.settings.sequence_track_order.get(&playback.key).cloned().unwrap_or_default();
+        playback.set_rows();
         if playback.surveillance() {
             playback.window = self.settings.surveillance_windows.get(&playback.key).copied();
         }
@@ -3634,6 +3659,105 @@ impl PlayerView {
         self.event_legend(model).into_iter().enumerate().map(|(i, (kind, _))| (kind, i)).collect()
     }
 
+    /// While a track's name is held: the pointer anywhere moves it, and
+    /// letting go ends it.
+    fn track_pointer(window: &mut Window, view: gpui::WeakEntity<Self>) {
+        let moved = view.clone();
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+            if phase != gpui::DispatchPhase::Bubble {
+                return;
+            }
+            let _ = moved.update(cx, |this, cx| {
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    if let Some(seq) = this.sequence.as_mut() {
+                        seq.track_held = None;
+                    }
+                    return cx.notify();
+                }
+                this.track_move(f32::from(ev.position.y), cx);
+            });
+        });
+        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+            if phase != gpui::DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                return;
+            }
+            let _ = view.update(cx, |this, cx| {
+                if let Some(seq) = this.sequence.as_mut()
+                    && let Some((_, _, moved)) = seq.track_held.take()
+                {
+                    if moved {
+                        seq.track_moved = Some(Instant::now());
+                    }
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    /// The tracks back in the timeline's own order.
+    fn sequence_reset_track_order(&mut self, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.track_order.clear();
+        seq.set_rows();
+        self.settings.sequence_track_order.remove(&seq.key);
+        self.settings.save();
+        if seq.grid
+            && seq.arrangement().is_none()
+            && let Some(t) = self.sequence_position()
+        {
+            self.sequence_set_tiles(t, cx);
+        }
+        cx.notify();
+    }
+
+    /// The held track goes to the row under the pointer (once it has moved
+    /// a few pixels): before the track there going up, after it going down.
+    /// Only among its own location's tracks; kept for the sequence.
+    fn track_move(&mut self, y: f32, cx: &mut Context<Self>) {
+        let lane = self.sequence_lane_h();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some((held, from, moved)) = seq.track_held else { return };
+        if !moved && (y - from).abs() < 4. {
+            return;
+        }
+        seq.track_held = Some((held, from, true));
+        let top = f32::from(seq.names_bounds.get().origin.y);
+        if seq.rows.is_empty() {
+            return;
+        }
+        let row = (((y - top + seq.lane_scroll) / lane).floor().max(0.) as usize).min(seq.rows.len() - 1);
+        let target = seq.rows[row];
+        if target == held || seq.cameras[target].location != seq.cameras[held].location {
+            return;
+        }
+        // Every track in the order shown now (those of locations not
+        // shown too), then the held one moved.
+        let order = seq.model.location_names();
+        let rank = |c: &Camera| {
+            let name = c.location.as_deref().unwrap_or(crate::sequence::OTHER_LOCATION);
+            order.iter().position(|o| o == name).unwrap_or(order.len())
+        };
+        let placed = |c: &Camera| seq.track_order.iter().position(|n| *n == c.name).unwrap_or(usize::MAX);
+        let mut all: Vec<usize> = (0..seq.cameras.len()).collect();
+        all.sort_by_key(|&i| (rank(&seq.cameras[i]), placed(&seq.cameras[i])));
+        let (Some(a), Some(b)) = (all.iter().position(|&i| i == held), all.iter().position(|&i| i == target)) else {
+            return;
+        };
+        all.remove(a);
+        all.insert(b, held);
+        seq.track_order = all.iter().map(|&i| seq.cameras[i].name.clone()).collect();
+        seq.set_rows();
+        self.settings.sequence_track_order.insert(seq.key.clone(), seq.track_order.clone());
+        self.settings.save();
+        if seq.grid
+            && seq.arrangement().is_none()
+            && let Some(t) = self.sequence_position()
+        {
+            self.sequence_set_tiles(t, cx);
+        }
+        cx.notify();
+    }
+
     /// While a legend entry is held: moved past half its neighbour's width,
     /// they swap places; let go without a swap, it was a click (hide/show).
     fn legend_pointer(window: &mut Window, view: gpui::WeakEntity<Self>) {
@@ -4932,7 +5056,10 @@ impl PlayerView {
         let header = header.children(fullscreen_toggles.into_iter().flatten()).child(tools);
 
         let has_program = seq.source.is_some() && (seq.program.recording || !seq.program.cuts.is_empty());
-        // Camera names: click to switch, the shown one highlighted.
+        // Camera names: click to switch, the shown one highlighted; held
+        // and moved, the track goes up or down.
+        let held_track = seq.track_held.filter(|h| h.2).map(|h| h.0);
+        let held_here = |i: usize| held_track == Some(i);
         let mut names = div().absolute().left_0().right_0().top(px(-scroll)).flex().flex_col();
         let breaks = seq.location_breaks();
         for (row, &i) in seq.rows.iter().enumerate() {
@@ -5029,24 +5156,52 @@ impl PlayerView {
                         },
                         t,
                     ))
+                    // Held and moved up or down: the track goes there.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            if let Some(seq) = this.sequence.as_mut() {
+                                seq.track_held = Some((i, f32::from(ev.position.y), false));
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.focus);
+                        // Let go after moving it: no click (seen before or
+                        // after the window's own let-go).
+                        if let Some(seq) = this.sequence.as_mut() {
+                            let moved = seq.track_held.is_some_and(|h| h.2)
+                                || seq.track_moved.take().is_some_and(|at| at.elapsed() < Duration::from_millis(500));
+                            if moved {
+                                return;
+                            }
+                        }
                         this.sequence_set_camera(i, cx)
                     }))
-                    .when(camera.video.is_none() && camera.name.starts_with("Applause · "), |d| {
+                    .when(held_here(i), |d| d.bg(t.hover).text_color(t.text).cursor(gpui::CursorStyle::ResizeUpDown))
+                    .on_mouse_down(MouseButton::Right, {
                         let name = camera.name.clone();
-                        d.on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
+                        let applause = camera.video.is_none() && camera.name.starts_with("Applause · ");
+                        let reordered = !seq.track_order.is_empty();
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let mut items = vec![
+                                super::menu::MenuItem::action("Original track order", |this, _, cx| {
+                                    this.sequence_reset_track_order(cx)
+                                })
+                                .enabled(reordered),
+                            ];
+                            if applause {
                                 let name = name.clone();
-                                let items = vec![super::menu::MenuItem::action(
+                                items.push(super::menu::MenuItem::Separator);
+                                items.push(super::menu::MenuItem::action(
                                     "Remove applause track",
                                     move |this, window, cx| this.remove_applause_track(&name, window, cx),
-                                )];
-                                this.open_menu(items, ev.position, None, cx);
-                            }),
-                        )
+                                ));
+                            }
+                            this.open_menu(items, ev.position, None, cx);
+                        })
                     }),
             );
         }
@@ -5124,26 +5279,47 @@ impl PlayerView {
             .flex_col()
             .child(div().h(px(RULER_H + MARKER_H)))
             .children(program_label)
-            .child(div().id("seq-names").relative().h(px(rows_h)).overflow_hidden().child(names).on_scroll_wheel(
-                cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
-                    let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
-                    let lane = this.sequence_lane_h();
-                    // Alt: the lanes' height, 4 px a notch.
-                    if ev.modifiers.alt {
+            .child(
+                div()
+                    .id("seq-names")
+                    .relative()
+                    .h(px(rows_h))
+                    .overflow_hidden()
+                    .child(names)
+                    .child({
+                        let cell = seq.names_bounds.clone();
+                        let view = cx.entity().downgrade();
+                        let held = seq.track_held.is_some();
+                        canvas(
+                            move |bounds, _, _| cell.set(bounds),
+                            move |_, _, window, _| {
+                                if held {
+                                    Self::track_pointer(window, view.clone());
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full()
+                    })
+                    .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                        let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
+                        let lane = this.sequence_lane_h();
+                        // Alt: the lanes' height, 4 px a notch.
+                        if ev.modifiers.alt {
+                            cx.stop_propagation();
+                            this.sequence_lane_wheel(lane, dy / 5., cx);
+                            return;
+                        }
+                        let Some(seq) = this.sequence.as_mut() else { return };
+                        let max = Self::sequence_scroll_max(seq, lane);
+                        let to = (seq.lane_scroll - dy).clamp(0., max);
                         cx.stop_propagation();
-                        this.sequence_lane_wheel(lane, dy / 5., cx);
-                        return;
-                    }
-                    let Some(seq) = this.sequence.as_mut() else { return };
-                    let max = Self::sequence_scroll_max(seq, lane);
-                    let to = (seq.lane_scroll - dy).clamp(0., max);
-                    cx.stop_propagation();
-                    if to != seq.lane_scroll {
-                        seq.lane_scroll = to;
-                        cx.notify();
-                    }
-                }),
-            ))
+                        if to != seq.lane_scroll {
+                            seq.lane_scroll = to;
+                            cx.notify();
+                        }
+                    })),
+            )
             .child(resize);
 
         // Ruler labels at round times of day (or of timecode).
