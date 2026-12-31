@@ -205,6 +205,19 @@ impl CollectionArtwork {
         }
     }
 
+    /// Read again as they are shown, each picture kept until its new one comes.
+    fn mark_stale(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.stale = true;
+        }
+        // A batch under way may hold pictures from before: dropped (it ends
+        // early, and the next asks again).
+        if let Some(cancel) = &self.pending {
+            cancel.store(true, Ordering::Relaxed);
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
     fn clear(&mut self) {
         if self.entries.is_empty()
             && self.visible.is_empty()
@@ -246,6 +259,9 @@ pub(super) struct CollectionPanel {
     headers: Vec<PlaylistSummary>,
     last_active: Option<PlaylistId>,
     summaries: HashMap<PlaylistId, PlaylistSummary>,
+    /// Those from before the last `invalidate`, shown until each is read
+    /// again, so counts and lengths don't blink.
+    shown_summaries: HashMap<PlaylistId, PlaylistSummary>,
     epoch: u64,
     busy: bool,
     refresh: bool,
@@ -272,6 +288,7 @@ impl CollectionPanel {
             headers: Vec::new(),
             last_active: None,
             summaries: HashMap::new(),
+            shown_summaries: HashMap::new(),
             epoch: 0,
             busy: false,
             refresh: false,
@@ -280,12 +297,15 @@ impl CollectionPanel {
 
     pub(super) fn clear_artwork_cache(&mut self) {
         self.artwork.clear();
+        self.shown_summaries.clear();
         self.clear_scrub();
     }
 
-    /// Drop bounded read caches, but keep the current scrub target and selection.
+    /// Every playlist's picture is read again, keeping the scrub target and
+    /// selection; the one shown stays until its new one comes (clearing them
+    /// blinked every row).
     pub(super) fn invalidate_media_previews(&mut self) {
-        self.artwork.clear();
+        self.artwork.mark_stale();
         self.browse.clear_cache();
         self.invalidate_scrub_image();
     }
@@ -334,15 +354,22 @@ impl CollectionPanel {
     }
 
     pub(super) fn browse_summary(&self, id: PlaylistId) -> Option<&PlaylistSummary> {
-        self.summaries.get(&id).or_else(|| self.headers.iter().find(|h| h.id == id))
+        self.summary_shown(id).or_else(|| self.headers.iter().find(|h| h.id == id))
+    }
+
+    /// The summary to show: the one read since the last `invalidate`, else
+    /// the one before it.
+    fn summary_shown(&self, id: PlaylistId) -> Option<&PlaylistSummary> {
+        self.summaries.get(&id).or_else(|| self.shown_summaries.get(&id))
     }
 
     fn invalidate(&mut self, refresh: bool) {
         self.epoch = self.epoch.wrapping_add(1);
-        self.summaries.clear();
+        let read: Vec<_> = self.summaries.drain().collect();
+        self.shown_summaries.extend(read);
         self.refresh = refresh;
         if refresh {
-            self.artwork.clear();
+            self.artwork.mark_stale();
             self.clear_scrub();
         }
     }
@@ -1826,7 +1853,14 @@ impl PlayerView {
                         let summary = if active {
                             this.active_collection_summary(header)
                         } else {
-                            this.collection_panel.summaries.get(&id).unwrap_or(header).clone()
+                            // Its name and count as now, the rest as last read.
+                            match this.collection_panel.summary_shown(id) {
+                                Some(summary) if !this.collection_panel.summaries.contains_key(&id) => {
+                                    PlaylistSummary { name: header.name.clone(), ..summary.clone() }
+                                }
+                                Some(summary) => summary.clone(),
+                                None => header.clone(),
+                            }
                         };
                         let detail = format!(
                             "{} item{} · {}",
