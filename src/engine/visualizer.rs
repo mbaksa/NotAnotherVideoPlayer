@@ -457,6 +457,170 @@ impl Ribbon {
     }
 }
 
+/// The spectrogram's columns a second, and how many it keeps (its length).
+const SPECTROGRAM_RATE: f32 = 30.;
+const SPECTROGRAM_COLUMNS: usize = 300;
+
+/// The spectrogram: the levels of the last ten seconds side by side, the
+/// newest at the right, low bands at the bottom, flowing to the left. Quiet
+/// is clear, loud is bright (cyan into purple, white at the top); the
+/// oldest fade out at the left edge.
+#[derive(Default)]
+pub struct Spectrogram {
+    columns: VecDeque<Vec<f32>>,
+    /// Seconds not yet turned into a column.
+    carry: f32,
+}
+
+impl Spectrogram {
+    /// Draws a `w`×`h` frame `dt` seconds after the last (RGBA, straight
+    /// alpha, clear where quiet). Reuses `out`'s memory.
+    pub fn draw(&mut self, levels: &[f32], dt: f32, w: u32, h: u32, out: &mut Vec<u8>) {
+        let (w, h) = (w.max(1), h.max(1));
+        self.carry += dt.clamp(0., 0.25);
+        let step = 1. / SPECTROGRAM_RATE;
+        if self.columns.is_empty() {
+            self.columns.push_back(levels.to_vec());
+        }
+        while self.carry >= step {
+            self.carry -= step;
+            self.columns.push_back(levels.to_vec());
+        }
+        while self.columns.len() > SPECTROGRAM_COLUMNS {
+            self.columns.pop_front();
+        }
+        out.clear();
+        out.resize((w * h * 4) as usize, 0);
+        let bands = levels.len().max(1);
+        // Each row's band (low at the bottom) and the mix to the next.
+        let rows: Vec<(usize, usize, f32)> = (0..h)
+            .map(|y| {
+                let b = (1. - (y as f32 + 0.5) / h as f32) * (bands - 1) as f32;
+                let b0 = b.floor() as usize;
+                (b0, (b0 + 1).min(bands - 1), b.fract())
+            })
+            .collect();
+        // Columns lie at fixed places across the width, the newest at the
+        // right edge, moving left by the part of a column not yet made.
+        let span = w as f32 / SPECTROGRAM_COLUMNS as f32;
+        let shift = self.carry / step * span;
+        let newest = self.columns.len() - 1;
+        let fade = w as f32 * 0.18;
+        for x in 0..w {
+            let back = ((w as f32 - 1. - x as f32 + shift) / span).max(0.);
+            let k = back.floor() as usize;
+            if k > newest {
+                continue;
+            }
+            let (a, b) = (&self.columns[newest - k], &self.columns[newest - (k + 1).min(newest)]);
+            let t = back.fract();
+            let edge = (x as f32 / fade).min(1.);
+            for (y, &(b0, b1, f)) in rows.iter().enumerate() {
+                let at =
+                    |c: &Vec<f32>| c.get(b0).copied().unwrap_or(0.) * (1. - f) + c.get(b1).copied().unwrap_or(0.) * f;
+                let level = at(a) * (1. - t) + at(b) * t;
+                // Quiet is clear: up from a quarter of the range.
+                let v = ((level - 0.25) / 0.75).clamp(0., 1.);
+                if v <= 0. {
+                    continue;
+                }
+                let alpha = (v * (2. - v)).min(1.) * edge;
+                let white = ((v - 0.8) / 0.2).clamp(0., 1.);
+                let i = ((y as u32 * w + x) * 4) as usize;
+                for c in 0..3 {
+                    let tone = BARS_FROM[c] as f32 + (BARS_TO[c] as f32 - BARS_FROM[c] as f32) * v;
+                    out[i + c] = (tone + (255. - tone) * white * 0.7).round() as u8;
+                }
+                out[i + 3] = (alpha * 255.).round() as u8;
+            }
+        }
+    }
+}
+
+/// How fast the vectorscope's trace fades (per second), and how fast its
+/// scale follows the loudness.
+const SCOPE_FADE: f32 = 7.;
+const SCOPE_FOLLOW: f32 = 1.5;
+
+/// The stereo vectorscope: each moment's left and right samples as a point,
+/// turned 45° so a mono sound is an upright line and a wide one a cloud,
+/// drawn as a glowing trace that fades like a phosphor screen. Centre
+/// (mono) is cyan, the sides (stereo) purple. RGBA as [`Ring::draw`].
+#[derive(Default)]
+pub struct Vectorscope {
+    light: Vec<f32>,
+    side: u32,
+    /// The loudness it is scaled to (follows the loudest point, slowly down).
+    loud: f32,
+}
+
+impl Vectorscope {
+    /// Draws a frame `dt` seconds after the last with the `stereo` samples
+    /// heard since (left, right).
+    pub fn draw(&mut self, stereo: &[[f32; 2]], dt: f32, side: u32, out: &mut Vec<u8>) {
+        let side = side.max(16);
+        let n = (side * side) as usize;
+        if self.side != side || self.light.len() != n * 3 {
+            self.side = side;
+            self.light = vec![0.; n * 3];
+        }
+        let keep = (-SCOPE_FADE * dt.clamp(0., 0.25)).exp();
+        for l in &mut self.light {
+            *l *= keep;
+        }
+        let s = side as f32;
+        let centre = s / 2.;
+        let loudest = stereo.iter().map(|[l, r]| l.abs().max(r.abs())).fold(0f32, f32::max);
+        self.loud =
+            if loudest > self.loud { loudest } else { self.loud + (loudest - self.loud) * (SCOPE_FOLLOW * dt).min(1.) }
+                .max(0.05);
+        // Full scale in both channels at once reaches √2 out: kept within
+        // the frame with room for the glow.
+        let scale = s * 0.3 / self.loud;
+        let r = (s / 360.).max(0.7);
+        let to = |[l, rr]: [f32; 2]| {
+            let (x, y) = ((rr - l) * std::f32::consts::FRAC_1_SQRT_2, (l + rr) * std::f32::consts::FRAC_1_SQRT_2);
+            (centre + x * scale, centre - y * scale)
+        };
+        let a = (6. / stereo.len().max(1) as f32 * 60.).clamp(0.04, 0.5);
+        let mut last: Option<(f32, f32)> = None;
+        for &sample in stereo {
+            let p = to(sample);
+            let wide = {
+                let [l, rr] = sample;
+                let (d, m) = ((rr - l).abs(), (l + rr).abs());
+                (d / (d + m + 1e-6)).clamp(0., 1.)
+            };
+            let rgb: [f32; 3] = std::array::from_fn(|c| {
+                (BARS_FROM[c] as f32 + (BARS_TO[c] as f32 - BARS_FROM[c] as f32) * wide) / 255.
+            });
+            // Between samples far apart: dots along the way, so the trace is a line.
+            let steps = last.map_or(1, |q| (((p.0 - q.0).hypot(p.1 - q.1) / r) as usize).clamp(1, 12));
+            for k in 1..=steps {
+                let t = k as f32 / steps as f32;
+                let q = last.unwrap_or(p);
+                let at = (q.0 + (p.0 - q.0) * t, q.1 + (p.1 - q.1) * t);
+                dot(&mut self.light, side, at, r, rgb, a / steps as f32 * 2.);
+            }
+            last = Some(p);
+        }
+        let glow = glow(&self.light, side);
+        out.clear();
+        out.resize(n * 4, 0);
+        for i in 0..n {
+            let c: [f32; 3] = std::array::from_fn(|c| self.light[i * 3 + c] + 1.2 * glow[i * 3 + c]);
+            let a = c[0].max(c[1]).max(c[2]).min(1.);
+            if a <= 1. / 255. {
+                continue;
+            }
+            for ch in 0..3 {
+                out[i * 4 + ch] = ((c[ch] / a).min(1.) * 255.).round() as u8;
+            }
+            out[i * 4 + 3] = (a * 255.).round() as u8;
+        }
+    }
+}
+
 /// How long a swarm of dots lasts (s), and its grid.
 const DOTS_LIFE: f32 = 1.3;
 const DOTS_ACROSS: usize = 15;
@@ -683,6 +847,38 @@ fn box_pass(from: &[f32], to: &mut [f32], side: usize, radius: usize, across: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_spectrogram_shows_a_loud_band_at_its_height_and_flows_left() {
+        let mut levels = vec![0.; 56];
+        levels[40] = 1.;
+        let mut sg = Spectrogram::default();
+        let mut out = Vec::new();
+        for _ in 0..60 {
+            sg.draw(&levels, 1. / 60., 300, 112, &mut out);
+        }
+        let alpha = |x: u32, y: u32| out[((y * 300 + x) * 4 + 3) as usize];
+        // Band 40 of 56 from the bottom: row about 112·(1 − 40/55).
+        let row = (112. * (1. - 40. / 55.)) as u32;
+        assert!(alpha(299, row) > 200, "{}", alpha(299, row));
+        assert_eq!(alpha(299, 110), 0);
+        // A second's columns (30, a pixel each here) reach 30 back; further
+        // left is empty.
+        assert!(alpha(280, row) > 0);
+        assert_eq!(alpha(250, row), 0);
+    }
+
+    #[test]
+    fn a_mono_sound_draws_an_upright_line_on_the_vectorscope() {
+        let stereo: Vec<[f32; 2]> = (0..800).map(|i| (i as f32 * 0.05).sin()).map(|v| [v * 0.5, v * 0.5]).collect();
+        let mut scope = Vectorscope::default();
+        let mut out = Vec::new();
+        scope.draw(&stereo, 1. / 60., 200, &mut out);
+        let alpha = |x: u32, y: u32| out[((y * 200 + x) * 4 + 3) as usize];
+        assert!(alpha(100, 30) > 100 && alpha(100, 170) > 100);
+        // Nothing far to the sides of the line (the glow aside).
+        assert!(alpha(30, 100) < 20 && alpha(170, 100) < 20);
+    }
 
     #[test]
     fn a_tone_lifts_its_own_band_most() {

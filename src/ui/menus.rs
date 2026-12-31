@@ -179,6 +179,8 @@ impl PlayerView {
             pick("Ribbon", Some(S::Ribbon)),
             pick("Ring", Some(S::Ring)),
             pick("Bars", Some(S::Bars)),
+            pick("Spectrogram", Some(S::Spectrogram)),
+            pick("Vectorscope (stereo)", Some(S::Vectorscope)),
             M::Separator,
             cover("No cover art", C::Hide),
             cover("Cover art in the middle", C::Center),

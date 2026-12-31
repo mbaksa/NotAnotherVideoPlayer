@@ -288,6 +288,10 @@ pub enum MusicVisualizerStyle {
     Ring,
     /// A wide ring of fine threads, swelling on kicks.
     Ribbon,
+    /// The last seconds' spectrum flowing by under the cover art.
+    Spectrogram,
+    /// Left and right as a glowing trace beside the cover art.
+    Vectorscope,
 }
 
 /// Where the playlist's filter looks for items (F3 goes round them).

@@ -389,6 +389,24 @@ fn paint_music(window: &mut Window, b: Bounds<Pixels>, music: &super::music::Mus
         let _ = window.paint_image(at, Corners::default(), music.bars.clone(), 0, false);
         return;
     }
+    if music.beside {
+        // The cover on the left, the scope (square) on the right; without a
+        // cover the scope alone in the middle.
+        let side = (w / 2.).min(h) * 0.9;
+        let top = b.origin.y + px((h - side) / 2.);
+        let scope_x = if cover.is_some() {
+            b.origin.x + px(w / 2. + (w / 2. - side) / 2.)
+        } else {
+            b.origin.x + px((w - side) / 2.)
+        };
+        if let Some((img, (fsize, shape), pad)) = cover {
+            let room = Bounds::new(point(b.origin.x + px((w / 2. - side) / 2.), top), size(px(side), px(side)));
+            paint_frame(window, room, img, (fsize, shape), pad, Aspect::Auto, 1.0, None);
+        }
+        let at = Bounds::new(point(scope_x, top), size(px(side), px(side)));
+        let _ = window.paint_image(at, Corners::default(), music.bars.clone(), 0, false);
+        return;
+    }
     let mut bars_top = b.origin.y + px(h * 0.6);
     if let Some((img, (fsize, shape), pad)) = cover {
         let room =

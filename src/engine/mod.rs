@@ -1163,6 +1163,10 @@ impl Player {
     pub fn heard(&self, n: usize) -> Option<(Vec<f32>, f64)> {
         self.controls.scope.heard(n, sync::now())
     }
+    /// The first two channels' last `n` samples heard (left, right).
+    pub fn heard_stereo(&self, n: usize) -> Option<(Vec<[f32; 2]>, f64)> {
+        self.controls.scope.heard_stereo(n, sync::now())
+    }
     /// Silences output (with a fade) without changing the mute setting.
     pub fn set_hushed(&self, h: bool) {
         self.controls.hushed.store(h, Ordering::Relaxed);

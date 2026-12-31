@@ -82,6 +82,20 @@ impl Scope {
         Some((samples, ring.rate))
     }
 
+    /// The first two channels' last `n` samples heard at time `now` (left,
+    /// right), and the rate.
+    pub fn heard_stereo(&self, n: usize, now: f64) -> Option<(Vec<[f32; 2]>, f64)> {
+        let ring = self.ring.lock();
+        if ring.rate <= 0. || n == 0 || n > KEPT || ring.left.len() != KEPT || ring.total < n as u64 {
+            return None;
+        }
+        let behind = ((ring.heard_after - (now - ring.written)).max(0.) * ring.rate) as usize;
+        let behind = behind.min(KEPT - n);
+        let end = (ring.at + KEPT - behind) % KEPT;
+        let start = (end + KEPT - n) % KEPT;
+        Some(((0..n).map(|i| [ring.left[(start + i) % KEPT], ring.right[(start + i) % KEPT]]).collect(), ring.rate))
+    }
+
     /// The loudest sample (absolute) of each of the first two channels over
     /// the last `seconds` heard at time `now`.
     pub fn peaks(&self, seconds: f64, now: f64) -> Option<[f32; 2]> {

@@ -5313,6 +5313,8 @@ impl PlayerView {
                                     ("Ribbon around the cover".into(), Some(M::Ribbon)),
                                     ("Ring around the cover".into(), Some(M::Ring)),
                                     ("Bars under the cover".into(), Some(M::Bars)),
+                                    ("Spectrogram under the cover".into(), Some(M::Spectrogram)),
+                                    ("Vectorscope beside the cover".into(), Some(M::Vectorscope)),
                                 ]
                             },
                             s.music_visualizer.then_some(s.music_visualizer_style),
