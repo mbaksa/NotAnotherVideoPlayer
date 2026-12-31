@@ -91,6 +91,7 @@ const SETTINGS_TABS: &[&str] = &[
     "Barcode Quality",
     "Multicam & Sync",
     "New Items",
+    "Sequences",
 ];
 
 /// A control bar button being dragged to another place in Preferences' list.
@@ -6812,7 +6813,7 @@ impl PlayerView {
                         cx,
                     ));
             }
-            12 => {
+            12 | 14 => {
                 use crate::engine::audio_alignment::ClipColor;
                 let colors = |id: &str,
                               current: Option<ClipColor>,
@@ -6870,90 +6871,8 @@ impl PlayerView {
                         ("Top left".to_owned(), GridCorner::TopLeft),
                     ]
                 };
-                c = c
-                    .child(self.section("Surveillance cameras"))
-                    .child(self.toggle_row(
-                        "surveillance-sequence",
-                        "Play recordings as sequences",
-                        Some("A surveillance camera's file (Reolink) shows the camera's clock, the time of day and its detections, as a sequence with one camera"),
-                        s.surveillance_as_sequence,
-                        |t, _| t.settings.surveillance_as_sequence = !t.settings.surveillance_as_sequence,
-                        cx,
-                    ))
-                    .child(self.row(
-                        "Stream quality",
-                        Some("Reolink records every moment twice: the main stream and a smaller copy, which decodes with far less effort (many cameras at once)"),
-                        self.choice(
-                            "stream-quality",
-                            vec![
-                                ("High (HQ)".to_owned(), crate::settings::StreamQuality::High),
-                                ("Adaptive: low in the grid (AQ)".to_owned(), crate::settings::StreamQuality::Grid),
-                                ("Low (LQ)".to_owned(), crate::settings::StreamQuality::Low),
-                            ],
-                            s.stream_quality,
-                            |t, v, cx| {
-                                t.settings.stream_quality = v;
-                                t.settings.save();
-                                cx.notify();
-                            },
-                            cx,
-                        ),
-                    ))
-                    .child(self.row(
-                        "Adaptive: low from",
-                        Some("With Adaptive quality (AQ), grids this large or larger play every camera's smaller stream; smaller grids and one camera alone play the main stream. With one camera large, the small ones always play the smaller stream"),
-                        self.choice(
-                            "adaptive-low-cells",
-                            vec![
-                                ("2 × 1".to_owned(), 2),
-                                ("2 × 2".to_owned(), 4),
-                                ("3 × 2".to_owned(), 6),
-                                ("3 × 3".to_owned(), 9),
-                                ("4 × 4".to_owned(), 16),
-                            ],
-                            s.adaptive_low_cells,
-                            |t, v, cx| {
-                                t.settings.adaptive_low_cells = v;
-                                t.settings.save();
-                                cx.notify();
-                            },
-                            cx,
-                        ),
-                    ))
-                    .child(self.section("Rough cut"))
-                    .child(self.row(
-                        "Reaction time",
-                        Some("A cut recorded live goes this much earlier than the key was pressed"),
-                        self.stepper(
-                            "program-delay",
-                            format!("{:.2} s", s.program_cut_delay),
-                            |t, d, _| {
-                                t.settings.program_cut_delay = (t.settings.program_cut_delay + d as f64 * 0.05).clamp(0.0, 1.0)
-                            },
-                            cx,
-                        ),
-                    ))
-                    .child(self.section("Applause track"))
-                    .child(self.row(
-                        "Fade in and out",
-                        Some("How long each applause fades in and out on the audience track (applied by NAVP's Resolve script)"),
-                        self.stepper(
-                            "applause-fade",
-                            format!("{:.1} s", s.applause_fade),
-                            |t, d, _| t.settings.applause_fade = (t.settings.applause_fade + d as f64 * 0.5).clamp(0.0, 10.0),
-                            cx,
-                        ),
-                    ))
-                    .child(self.row(
-                        "Shortest applause",
-                        Some("Shorter bursts of noise are left out"),
-                        self.stepper(
-                            "applause-min",
-                            format!("{:.0} s", s.applause_min),
-                            |t, d, _| t.settings.applause_min = (t.settings.applause_min + d as f64).clamp(1.0, 30.0),
-                            cx,
-                        ),
-                    ))
+                if tab == 14 {
+                    c = c
                     .child(self.section("Timeline"))
                     .child(self.row(
                         "Pictures in the timeline",
@@ -6987,6 +6906,24 @@ impl PlayerView {
                             t.settings.sequence_lane_thumbnails = t.settings.lane_pictures();
                         },
                         cx,
+                    ))
+                    .child(self.row(
+                        "Follow the playhead again",
+                        Some("The timeline pages along as the playhead leaves the view. Once you move the view yourself (drag, wheel, zoom, scroll bar), it stays there until then"),
+                        self.choice(
+                            "sequence-follow",
+                            {
+                                use crate::settings::TimelineFollow as F;
+                                vec![
+                                    ("4 s after moving the view".into(), F::Soon),
+                                    ("At the next jump".into(), F::AfterJump),
+                                    ("Never: only jumps out of view show the playhead".into(), F::OnlyJumps),
+                                ]
+                            },
+                            s.sequence_follow,
+                            |t, v, _| t.settings.sequence_follow = v,
+                            cx,
+                        ),
                     ))
                     .child(self.row(
                         "Picture under the pointer",
@@ -7074,6 +7011,92 @@ impl PlayerView {
                                 cx,
                             ))
                             .into_any_element(),
+                    ))
+                    .child(self.section("Surveillance cameras"))
+                    .child(self.toggle_row(
+                        "surveillance-sequence",
+                        "Play recordings as sequences",
+                        Some("A surveillance camera's file (Reolink) shows the camera's clock, the time of day and its detections, as a sequence with one camera"),
+                        s.surveillance_as_sequence,
+                        |t, _| t.settings.surveillance_as_sequence = !t.settings.surveillance_as_sequence,
+                        cx,
+                    ))
+                    .child(self.row(
+                        "Stream quality",
+                        Some("Reolink records every moment twice: the main stream and a smaller copy, which decodes with far less effort (many cameras at once)"),
+                        self.choice(
+                            "stream-quality",
+                            vec![
+                                ("High (HQ)".to_owned(), crate::settings::StreamQuality::High),
+                                ("Adaptive: low in the grid (AQ)".to_owned(), crate::settings::StreamQuality::Grid),
+                                ("Low (LQ)".to_owned(), crate::settings::StreamQuality::Low),
+                            ],
+                            s.stream_quality,
+                            |t, v, cx| {
+                                t.settings.stream_quality = v;
+                                t.settings.save();
+                                cx.notify();
+                            },
+                            cx,
+                        ),
+                    ))
+                    .child(self.row(
+                        "Adaptive: low from",
+                        Some("With Adaptive quality (AQ), grids this large or larger play every camera's smaller stream; smaller grids and one camera alone play the main stream. With one camera large, the small ones always play the smaller stream"),
+                        self.choice(
+                            "adaptive-low-cells",
+                            vec![
+                                ("2 × 1".to_owned(), 2),
+                                ("2 × 2".to_owned(), 4),
+                                ("3 × 2".to_owned(), 6),
+                                ("3 × 3".to_owned(), 9),
+                                ("4 × 4".to_owned(), 16),
+                            ],
+                            s.adaptive_low_cells,
+                            |t, v, cx| {
+                                t.settings.adaptive_low_cells = v;
+                                t.settings.save();
+                                cx.notify();
+                            },
+                            cx,
+                        ),
+                    ))
+                    .child(self.section("Rough cut"))
+                    .child(self.row(
+                        "Reaction time",
+                        Some("A cut recorded live goes this much earlier than the key was pressed"),
+                        self.stepper(
+                            "program-delay",
+                            format!("{:.2} s", s.program_cut_delay),
+                            |t, d, _| {
+                                t.settings.program_cut_delay = (t.settings.program_cut_delay + d as f64 * 0.05).clamp(0.0, 1.0)
+                            },
+                            cx,
+                        ),
+                    ))
+;
+                } else {
+                    c = c
+                    .child(self.section("Applause track"))
+                    .child(self.row(
+                        "Fade in and out",
+                        Some("How long each applause fades in and out on the audience track (applied by NAVP's Resolve script)"),
+                        self.stepper(
+                            "applause-fade",
+                            format!("{:.1} s", s.applause_fade),
+                            |t, d, _| t.settings.applause_fade = (t.settings.applause_fade + d as f64 * 0.5).clamp(0.0, 10.0),
+                            cx,
+                        ),
+                    ))
+                    .child(self.row(
+                        "Shortest applause",
+                        Some("Shorter bursts of noise are left out"),
+                        self.stepper(
+                            "applause-min",
+                            format!("{:.0} s", s.applause_min),
+                            |t, d, _| t.settings.applause_min = (t.settings.applause_min + d as f64).clamp(1.0, 30.0),
+                            cx,
+                        ),
                     ))
                     .child(self.section("Synchronized timelines"))
                     .child(div().text_size(px(12.)).text_color(self.theme.text_dim).child(
@@ -7203,6 +7226,7 @@ impl PlayerView {
                             cx.notify();
                         }, cx).into_any_element(),
                     ));
+                }
             }
             _ => {
                 c = c

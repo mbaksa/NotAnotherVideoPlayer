@@ -355,6 +355,19 @@ pub enum HoverPicture {
     Hide,
 }
 
+/// When a sequence's timeline view goes after the playhead again, once
+/// the user has moved it (it pages along as the playhead leaves it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimelineFollow {
+    /// 4 s after the view was last moved.
+    Soon,
+    /// At the next jump (a click on the timeline, a marker, Home…).
+    #[default]
+    AfterJump,
+    /// Never while playing: only a jump out of view brings the view there.
+    OnlyJumps,
+}
+
 /// Whether a sequence grid's cameras are prepared at full resolution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MulticamFullResolution {
@@ -1087,6 +1100,8 @@ pub struct Settings {
     /// Whether the card over a sequence's timeline shows the picture under
     /// the pointer.
     pub sequence_hover_picture: HoverPicture,
+    /// When the timeline view goes after the playhead again.
+    pub sequence_follow: TimelineFollow,
     /// Sequences play the sound of the reference recording whatever camera
     /// is on screen; off, the sound follows the picture.
     pub sequence_audio_from_reference: bool,
@@ -1442,6 +1457,7 @@ impl Default for Settings {
             hidden_event_kinds: Vec::new(),
             event_order: Vec::new(),
             sequence_hover_picture: HoverPicture::default(),
+            sequence_follow: TimelineFollow::default(),
             sequence_audio_from_reference: true,
             sequence_grid: false,
             sequence_grid_focus: false,

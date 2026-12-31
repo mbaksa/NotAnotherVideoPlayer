@@ -109,7 +109,7 @@ pub fn live(player: &Player, meter: Option<&LiveMeter>) -> Option<Live> {
     Some(Live { line, history })
 }
 
-/// A graph two lines of text high: `values` as columns from the bottom,
+/// A graph two lines of text high: `values` as a line over faint columns,
 /// the newest at the right (a graph fills from the right as it starts),
 /// the highest at 70% of the height; a faint line at the bottom.
 pub fn graph(
@@ -135,18 +135,34 @@ pub fn graph(
             if top <= 0. {
                 return;
             }
+            // The values as a line along their tops (steps joined), over
+            // faint columns.
             let column = w / POINTS as f32;
             let first = POINTS - values.len().min(POINTS);
+            let line = 1.5;
+            let mut before: Option<f32> = None;
             for (i, value) in values.iter().enumerate() {
-                let tall = (value / top) as f32 * (h - 1.);
-                if tall < 0.5 {
-                    continue;
-                }
+                let tall = (value / top) as f32 * (h - 1. - line);
                 let x = bounds.origin.x + px((first + i) as f32 * column);
+                let y = h - 1. - tall;
+                if tall >= 0.5 {
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, bounds.origin.y + px(y)), size(px(column.max(1.)), px(tall))),
+                        color.opacity(0.18),
+                    ));
+                }
                 window.paint_quad(fill(
-                    Bounds::new(point(x, bottom - px(1. + tall)), size(px(column.max(1.)), px(tall))),
+                    Bounds::new(point(x, bounds.origin.y + px(y - line)), size(px(column.max(1.)), px(line))),
                     color,
                 ));
+                if let Some(was) = before {
+                    let (a, b) = (was.min(y), was.max(y));
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, bounds.origin.y + px(a - line)), size(px(line), px(b - a + line))),
+                        color,
+                    ));
+                }
+                before = Some(y);
             }
         },
     )

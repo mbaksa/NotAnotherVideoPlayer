@@ -639,10 +639,24 @@ impl Clock {
 
 impl SequencePlayback {
     /// Pages the view to `t` if it is outside, unless the view is being
-    /// scrubbed or was just moved by hand. Whether it moved.
-    fn page_to(&mut self, t: f64) -> bool {
+    /// scrubbed or was moved by hand and `follow` says to leave it yet
+    /// (`jump`: the playhead was sent there). Whether it moved.
+    fn page_to(&mut self, t: f64, follow: crate::settings::TimelineFollow, jump: bool) -> bool {
+        use crate::settings::TimelineFollow as F;
         self.followed = Some(t);
-        if self.scrub.is_some() || self.panned.is_some_and(|p| p.elapsed() < Duration::from_secs(4)) {
+        if self.scrub.is_some() {
+            return false;
+        }
+        let stays = match follow {
+            F::Soon => self.panned.is_some_and(|p| p.elapsed() < Duration::from_secs(4)),
+            F::AfterJump if jump => {
+                self.panned = None;
+                false
+            }
+            F::AfterJump => self.panned.is_some(),
+            F::OnlyJumps => !jump,
+        };
+        if stays {
             return false;
         }
         let (a, b) = self.view;
@@ -3279,6 +3293,7 @@ impl PlayerView {
         }
         let speed = self.player.speed();
         let wait_on_jump = self.settings.sequence_wait_on_jump;
+        let follow = self.settings.sequence_follow;
         self.sequence_dim_later(cx);
         let (quality, low_cells) = (self.settings.stream_quality, self.settings.adaptive_low_cells);
         let Some(seq) = self.sequence.as_mut() else { return };
@@ -3286,7 +3301,7 @@ impl PlayerView {
         let model = seq.model.clone();
         let (lo, hi) = seq.bounds();
         let t = t.clamp(lo, hi);
-        if seq.page_to(t) {
+        if seq.page_to(t, follow, true) {
             cx.notify();
         }
         let camera = seq.camera_at(t);
@@ -4258,16 +4273,14 @@ impl PlayerView {
     /// Pages the view along with the playhead, unless it was just moved by hand.
     fn sequence_follow(&mut self, cx: &mut Context<Self>) {
         let Some(t) = self.sequence_position() else { return };
+        let follow = self.settings.sequence_follow;
         let Some(seq) = self.sequence.as_mut() else { return };
-        if seq.scrub.is_some() || seq.panned.is_some_and(|p| p.elapsed() < Duration::from_secs(4)) {
-            return;
-        }
         // A playhead standing still stays where it is, also outside the view
         // (resizing redid paused pictures, and the view jumped back to it).
         if seq.followed.is_some_and(|was| (was - t).abs() < 1e-6) {
             return;
         }
-        if seq.page_to(t) {
+        if seq.page_to(t, follow, false) {
             cx.notify();
         }
     }
