@@ -6939,6 +6939,7 @@ impl PlayerView {
         drop(store);
         let dir = crate::settings::lut_dir();
         let last_node = self.settings.resolve_transform_last_node;
+        let managed = self.settings.resolve_color_managed;
         let spawned = std::thread::Builder::new().name("color-otio".into()).spawn(move || {
             super::background_priority::lower();
             let transforms = files
@@ -6948,7 +6949,7 @@ impl PlayerView {
                     (path, resolved)
                 })
                 .collect();
-            if let Err(e) = crate::sequence::write_color_transforms(&source, &transforms, last_node) {
+            if let Err(e) = crate::sequence::write_color_transforms(&source, &transforms, last_node, managed) {
                 log::warn!("color transforms into {}: {e:#}", source.display());
             }
         });

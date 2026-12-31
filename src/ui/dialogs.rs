@@ -6318,7 +6318,21 @@ impl PlayerView {
                             cx,
                         ),
                     ))
-                    .child(self.toggle_row("resolve-last-node", "Resolve: color transform on the last node", Some("NAVP's Resolve script puts the log-to-Rec.709 LUT on the clip's last node, after the grade (keep a free node before it: a node template, see the script). Off: on the first node"), s.resolve_transform_last_node, |t, _| t.settings.resolve_transform_last_node = !t.settings.resolve_transform_last_node, cx))
+                    .child(self.row(
+                        "Resolve: log footage through",
+                        Some("What NAVP's Resolve script does with log clips of NAVP's timelines: NAVP's LUT on a node, or the clip's Input Color Space in a color managed project (DaVinci YRGB Color Managed; the script offers to switch the project), so the grade works in Resolve's own color space"),
+                        self.choice(
+                            "resolve-color",
+                            vec![
+                                ("NAVP's LUT on a node".to_owned(), false),
+                                ("Resolve's color management".to_owned(), true),
+                            ],
+                            s.resolve_color_managed,
+                            |t, v, _| t.settings.resolve_color_managed = v,
+                            cx,
+                        ),
+                    ))
+                    .when(!s.resolve_color_managed, |d| d.child(self.toggle_row("resolve-last-node", "Resolve: color transform on the last node", Some("NAVP's Resolve script puts the log-to-Rec.709 LUT on the clip's last node, after the grade (keep a free node before it: a node template, see the script). Off: on the first node"), s.resolve_transform_last_node, |t, _| t.settings.resolve_transform_last_node = !t.settings.resolve_transform_last_node, cx)))
                     .child(self.toggle_row("tonemap", "HDR tone mapping", Some("Converts HDR10/HLG to standard range so it doesn't look washed out"), s.tone_map_hdr, |t, _| t.settings.tone_map_hdr = !t.settings.tone_map_hdr, cx))
                     .child(self.section("Scaling"))
                     .child(self.row(
@@ -7054,7 +7068,9 @@ impl PlayerView {
                     .child(div().text_size(px(12.)).text_color(self.theme.text_dim).child(
                         "Resolve's timeline formats carry no clip colors, so NAVP writes them into the .otio file. \
                          One script, run from Workspace › Scripts › Edit › Not Another Video Player, asks which .otio to import (the last export \
-                         comes first), brings it in with its media, colors the clips and adds the markers.",
+                         comes first), brings it in with its media, colors the clips, adds the markers and transforms log footage \
+                         (Preferences › Video › Decoding). A second one sets the Input Color Space of clips brought in without NAVP \
+                         from their camera's metadata.",
                     ))
                     .child(self.row_with_extra(
                         "Keep NAVP's script in Resolve's Scripts menu",
@@ -7094,6 +7110,18 @@ impl PlayerView {
                         Some("For Resolve on another computer, or to install it by hand"),
                         self.text_button("sync-resolve-save", "Save…", false, |t, _, _, cx| t.save_resolve_script(cx), cx)
                             .into_any_element(),
+                    ))
+                    .child(self.row(
+                        "Input Color Space script (.py)",
+                        Some("A second script in the same menu, for clips brought into Resolve without NAVP: sets the selected clips' Input Color Space from what the camera wrote into each (Sony's S-Log3, S-Log2, HLG), so log clips and others on one card need no guessing"),
+                        self.text_button(
+                            "sync-resolve-input-color-save",
+                            "Save…",
+                            false,
+                            |t, _, _, cx| t.save_resolve_input_color_script(cx),
+                            cx,
+                        )
+                        .into_any_element(),
                     ))
                     .child(self.row(
                         "Synchronized by audio",

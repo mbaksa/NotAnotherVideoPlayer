@@ -7,8 +7,9 @@ mod report;
 mod resolve;
 
 pub(crate) use resolve::{
-    Colors, SCRIPT_NAME as RESOLVE_SCRIPT_NAME, install as install_resolve_script, save as save_resolve_script,
-    scripts_menu_dir,
+    Colors, INPUT_COLOR_SCRIPT_NAME as RESOLVE_INPUT_COLOR_SCRIPT_NAME, SCRIPT_NAME as RESOLVE_SCRIPT_NAME,
+    install as install_resolve_script, save as save_resolve_script,
+    save_input_color as save_resolve_input_color_script, scripts_menu_dir,
 };
 
 use super::{EngineConfig, MediaInfo, TrackId, TrackKind, probe, waveform};

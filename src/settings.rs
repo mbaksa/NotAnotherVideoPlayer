@@ -1171,6 +1171,9 @@ pub struct Settings {
     /// The Resolve script puts the color transform on the first node, or
     /// on the last one (after the grade, where it belongs).
     pub resolve_transform_last_node: bool,
+    /// The Resolve script sets each log clip's Input Color Space (Resolve's
+    /// own color management) instead of putting NAVP's LUT on a node.
+    pub resolve_color_managed: bool,
     pub applause_min: f64,
     /// How much earlier than the key a cut recorded live goes (reaction time).
     pub program_cut_delay: f64,
@@ -1469,6 +1472,7 @@ impl Default for Settings {
             color_transform: Default::default(),
             log_exposure: 0.0,
             resolve_transform_last_node: true,
+            resolve_color_managed: false,
             applause_min: 3.0,
             program_cut_delay: 0.25,
             ask_names: AskNames::default(),

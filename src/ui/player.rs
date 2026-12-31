@@ -859,6 +859,7 @@ pub struct PlayerView {
     pub(super) program_switching: bool,
     /// The Resolve node setting last applied (`apply_settings`).
     pub(super) resolve_last_node_written: bool,
+    pub(super) resolve_managed_written: bool,
     /// Settings for particular files, folders and sequence cameras
     /// (`crate::media_overrides`), which the engine reads for each file.
     pub media_overrides: crate::media_overrides::Shared,
@@ -1501,6 +1502,7 @@ impl PlayerView {
             clock_sets_camera: true,
             program_switching: false,
             resolve_last_node_written: true,
+            resolve_managed_written: false,
             media_overrides: {
                 let store = Arc::new(parking_lot::RwLock::new(crate::media_overrides::Store::load()));
                 crate::media_overrides::install(&store);
@@ -2962,6 +2964,21 @@ impl PlayerView {
             let Ok(Ok(Some(path))) = picker.await else { return };
             let note = crate::settings::resolve_last_export_note();
             let result = engine::audio_alignment::save_resolve_script(&path, Some(&note));
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(_) => view.osd(format!("Saved {}", path.display()), cx),
+                Err(err) => view.osd(format!("Could not save the Resolve script · {err:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Save NAVP's Input Color Space script for Resolve where the user chooses.
+    pub(super) fn save_resolve_input_color_script(&mut self, cx: &mut Context<Self>) {
+        let parent = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let picker = cx.prompt_for_new_path(&parent, Some(engine::audio_alignment::RESOLVE_INPUT_COLOR_SCRIPT_NAME));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = picker.await else { return };
+            let result = engine::audio_alignment::save_resolve_input_color_script(&path);
             let _ = this.update(cx, |view, cx| match result {
                 Ok(_) => view.osd(format!("Saved {}", path.display()), cx),
                 Err(err) => view.osd(format!("Could not save the Resolve script · {err:#}"), cx),
@@ -10249,7 +10266,12 @@ impl PlayerView {
         self.settings.configure_navp_files();
         self.update_thumbnails(self.in_fullscreen);
         let before = self.player.config();
-        let color_before = (before.color_transform.clone(), before.log_exposure, self.resolve_last_node_written);
+        let color_before = (
+            before.color_transform.clone(),
+            before.log_exposure,
+            self.resolve_last_node_written,
+            self.resolve_managed_written,
+        );
         self.player.set_config(self.engine_config());
         crate::engine::picture_cache::set_limit_mb(self.settings.image_sequence_memory_mb);
         if crate::engine::audio_alignment::set_tracks_by_look(self.settings.sync_tracks_by_look) {
@@ -10258,11 +10280,13 @@ impl PlayerView {
         }
         crate::engine::alpha::set_default(self.settings.backdrop, self.settings.linear_view);
         self.resolve_last_node_written = self.settings.resolve_transform_last_node;
+        self.resolve_managed_written = self.settings.resolve_color_managed;
         if color_before
             != (
                 self.settings.color_transform.clone(),
                 self.settings.log_exposure,
                 self.settings.resolve_transform_last_node,
+                self.settings.resolve_color_managed,
             )
         {
             self.sequence_colors_changed(cx);

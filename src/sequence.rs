@@ -776,6 +776,7 @@ pub fn write_color_transforms(
     path: &Path,
     transforms: &std::collections::HashMap<PathBuf, Option<crate::engine::color::Resolved>>,
     last_node: bool,
+    managed: bool,
 ) -> anyhow::Result<bool> {
     use serde_json::json;
     let mut timeline: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
@@ -783,8 +784,12 @@ pub fn write_color_transforms(
     let base = path.parent().unwrap_or(Path::new("."));
     // Where the Resolve script puts the LUT: the clip's last node or its first.
     let node = json!(if last_node { "last" } else { "first" });
-    let mut changed = timeline["metadata"]["navp"]["lut_node"] != node;
+    // Or the clip's Input Color Space, by Resolve's color management.
+    let mode = json!(if managed { "managed" } else { "lut" });
+    let mut changed =
+        timeline["metadata"]["navp"]["lut_node"] != node || timeline["metadata"]["navp"]["resolve_color"] != mode;
     timeline["metadata"]["navp"]["lut_node"] = node;
+    timeline["metadata"]["navp"]["resolve_color"] = mode;
     // The program's clips too: they are the cameras' clips, cut.
     for track in timeline["tracks"]["children"].as_array_mut().into_iter().flatten() {
         if track["kind"].as_str() != Some("Video") {
