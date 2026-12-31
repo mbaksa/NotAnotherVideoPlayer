@@ -251,11 +251,11 @@ pub(crate) fn cached_details(path: &Path) -> Option<(Option<String>, Option<Stri
     };
     let rate = |bits: i64| {
         if bits >= 10_000_000 {
-            format!("{:.0} Mb/s", bits as f64 / 1e6)
+            format!("{:.0} Mbit/s", bits as f64 / 1e6)
         } else if bits >= 1_000_000 {
-            format!("{:.1} Mb/s", bits as f64 / 1e6)
+            format!("{:.1} Mbit/s", bits as f64 / 1e6)
         } else if bits > 0 {
-            format!("{:.0} kb/s", bits as f64 / 1e3)
+            format!("{:.0} kbit/s", bits as f64 / 1e3)
         } else {
             String::new()
         }

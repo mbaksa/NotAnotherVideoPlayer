@@ -453,10 +453,10 @@ mod tests {
         };
         assert_eq!(
             timeline.hover_label(&state, &settings, 0.15).as_deref(),
-            Some("Video 9.00 Mb/s · Audio 128.0 kb/s")
+            Some("Video 9.00 Mbit/s · Audio 128.0 kbit/s")
         );
         settings.timeline_bitrate_audio_overlay = false;
-        assert_eq!(timeline.hover_label(&state, &settings, 0.05).as_deref(), Some("2.00 Mb/s"));
+        assert_eq!(timeline.hover_label(&state, &settings, 0.05).as_deref(), Some("2.00 Mbit/s"));
 
         state.selected.video = None;
         let (primary, overlay) = Request::for_playback(&state, &settings).unwrap();

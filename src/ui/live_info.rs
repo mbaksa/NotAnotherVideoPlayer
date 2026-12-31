@@ -80,5 +80,5 @@ pub fn line(player: &Player, meter: Option<&LiveMeter>) -> Option<String> {
 }
 
 fn bitrate(bits: f64) -> String {
-    if bits >= 1e6 { format!("{:.1} Mb/s", bits / 1e6) } else { format!("{:.0} kb/s", bits / 1e3) }
+    if bits >= 1e6 { format!("{:.1} Mbit/s", bits / 1e6) } else { format!("{:.0} kbit/s", bits / 1e3) }
 }

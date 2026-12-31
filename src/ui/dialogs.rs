@@ -7801,7 +7801,7 @@ impl PlayerView {
             c = c.child(kv("Size", format_size(sz)));
         }
         if m.bitrate > 0 {
-            c = c.child(kv("Overall bitrate", format!("{:.0} kb/s", m.bitrate as f64 / 1000.0)));
+            c = c.child(kv("Overall bitrate", format!("{:.0} kbit/s", m.bitrate as f64 / 1000.0)));
         }
         if !m.chapters.is_empty() {
             c = c.child(kv("Chapters", m.chapters.len().to_string()));
@@ -7831,7 +7831,7 @@ impl PlayerView {
                     desc.push(format!("{} Hz", tr.sample_rate));
                 }
                 if tr.bitrate > 0 {
-                    desc.push(format!("{:.0} kb/s", tr.bitrate as f64 / 1000.0));
+                    desc.push(format!("{:.0} kbit/s", tr.bitrate as f64 / 1000.0));
                 }
                 if let Some(l) = &tr.language {
                     desc.push(engine::language_name(l));

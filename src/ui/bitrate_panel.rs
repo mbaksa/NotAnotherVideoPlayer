@@ -58,8 +58,8 @@ pub(super) fn rate_at(bins: &[PlaybackBin], time: f64) -> Option<f64> {
 
 pub(super) fn format_bitrate(rate: Option<f64>) -> String {
     match rate {
-        Some(rate) if rate < 1_000_000.0 => format!("{:.1} kb/s", rate / 1_000.0),
-        Some(rate) => format!("{:.2} Mb/s", rate / 1_000_000.0),
+        Some(rate) if rate < 1_000_000.0 => format!("{:.1} kbit/s", rate / 1_000.0),
+        Some(rate) => format!("{:.2} Mbit/s", rate / 1_000_000.0),
         None => "—".into(),
     }
 }
@@ -157,7 +157,7 @@ impl RateAxis {
 
     fn legend(self, p95: f64, peak: f64) -> String {
         if self.ceiling == 0.0 {
-            return "All intervals at 0 kb/s".into();
+            return "All intervals at 0 kbit/s".into();
         }
         let ceiling = format_bitrate(Some(self.ceiling));
         let mut legend = if self.scale == RateScale::Relative {
@@ -928,7 +928,7 @@ impl PlayerView {
             }
         });
         let (divisor, unit, decimals) =
-            if stats.max_bits_per_second < 1_000_000.0 { (1e3, "kb/s", 1) } else { (1e6, "Mb/s", 2) };
+            if stats.max_bits_per_second < 1_000_000.0 { (1e3, "kbit/s", 1) } else { (1e6, "Mbit/s", 2) };
         let drag_range = cx.listener(|view, event: &MouseMoveEvent, _, cx| view.bitrate_drag_range(event, cx));
         let finish_gesture =
             cx.listener(|view, event: &MouseUpEvent, _, cx| view.bitrate_finish_graph_gesture(event, cx));
