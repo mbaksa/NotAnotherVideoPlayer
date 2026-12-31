@@ -1672,14 +1672,20 @@ mod tests {
 
     #[test]
     fn audio_codecs_by_container() {
-        // What FFmpeg's muxers take (and this FFmpeg can encode).
+        // Whatever this FFmpeg can encode (builds differ): MOV never offers
+        // FLAC or Opus, MP4 and MKV every one there is an encoder for.
+        let present = |a: AudioCodec| {
+            let name = av::cstr(a.encoder());
+            !unsafe { ff::avcodec_find_encoder_by_name(name.as_ptr()) }.is_null()
+        };
         let mov = AudioCodec::available(Container::Mov);
         assert!(!mov.contains(&AudioCodec::Flac) && !mov.contains(&AudioCodec::Opus));
-        assert!(mov.contains(&AudioCodec::Pcm));
-        for container in [Container::Mp4, Container::Mkv] {
+        for container in [Container::Mp4, Container::Mkv, Container::Mov] {
             let all = AudioCodec::available(container);
-            for codec in [AudioCodec::Aac, AudioCodec::Flac, AudioCodec::Pcm] {
-                assert!(all.contains(&codec), "{codec:?} in {container:?}");
+            for codec in AudioCodec::ALL {
+                let expected = present(codec)
+                    && !(container == Container::Mov && matches!(codec, AudioCodec::Flac | AudioCodec::Opus));
+                assert_eq!(all.contains(&codec), expected, "{codec:?} in {container:?}");
             }
         }
     }
