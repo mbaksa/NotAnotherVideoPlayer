@@ -619,7 +619,19 @@ pub(crate) fn synchronize_to_otio(
         let clock_start = options.clock_start.as_ref().and_then(|(path, at)| Some((path.canonicalize().ok()?, *at)));
         assemble_by_locations(&mut sources, directory, name.clone(), clock_start, &mut placing)
     } else {
-        assemble(&mut sources, requested_reference.as_deref(), directory, name.clone(), &mut placing)
+        let mut assembled =
+            assemble(&mut sources, requested_reference.as_deref(), directory, name.clone(), &mut placing);
+        // A time-of-day camera without locations still gives the timeline
+        // its time of day (Idea Knockout: the Zoom's first take, its real
+        // start set, left the timeline at 00:00).
+        if let Ok((sequence, _)) = &mut assembled
+            && sequence.wall_clock.is_none()
+        {
+            let clock_start =
+                options.clock_start.as_ref().and_then(|(path, at)| Some((path.canonicalize().ok()?, *at)));
+            sequence.wall_clock = time_of_day_at_zero(&sources, sequence, clock_start);
+        }
+        assembled
     };
     if stopped() {
         return give_up();
@@ -638,6 +650,30 @@ pub(crate) fn synchronize_to_otio(
     events(SyncEvent::Written);
     let summary = options.report.then(|| report::write(&sequence, destination)).transpose()?;
     Ok(ExportReport { summary, ..report })
+}
+
+/// The time of day at a synchronized timeline's start, from a recording of
+/// the time-of-day camera placed on it: what the user said it started at,
+/// else its own clock (a container's date is UTC, shown in local time; a
+/// name's or a recorder's time is local already).
+fn time_of_day_at_zero(sources: &[Source], sequence: &Sequence, clock_start: Option<(PathBuf, i64)>) -> Option<i64> {
+    let rate = waveform::SYNC_RATE as i64;
+    let placed = |path: &Path| {
+        sequence.tracks.iter().flat_map(|t| &t.clips).find(|c| c.path == path && c.placed()).map(|c| c.start)
+    };
+    let day_of = |s: &Source| -> Option<i64> {
+        if let Some((path, at)) = &clock_start
+            && *path == s.clip.path
+        {
+            return Some(*at);
+        }
+        let at = s.recording_start?.div_euclid(rate);
+        Some(if s.clip.video.is_some() { at + local_offset(at) } else { at })
+    };
+    // The one the user set a real start for first, then any of the camera's.
+    let mut clocked: Vec<&Source> = sources.iter().filter(|s| s.clock).collect();
+    clocked.sort_by_key(|s| clock_start.as_ref().is_none_or(|(path, _)| *path != s.clip.path));
+    clocked.into_iter().find_map(|s| Some(day_of(s)? - placed(&s.clip.path)?.div_euclid(rate)))
 }
 
 /// How "Set sync target" places the clips not in step yet.
@@ -3679,6 +3715,13 @@ mod tests {
         let mut options = ExportOptions::default();
         if let Ok(clock) = std::env::var("NAVP_SYNC_CLOCK") {
             options.clock = paths.iter().filter(|p| p.to_string_lossy().contains(&clock)).cloned().collect();
+        }
+        // NAVP_SYNC_CLOCK_START: "path part=YYYY-MM-DD HH:MM:SS", a real start.
+        if let Ok(spec) = std::env::var("NAVP_SYNC_CLOCK_START")
+            && let Some((part, at)) = spec.split_once('=')
+        {
+            let path = paths.iter().find(|p| p.to_string_lossy().contains(part)).cloned();
+            options.clock_start = path.zip(crate::sequence::parse_wall_clock(at));
         }
         for spec in std::env::var("NAVP_SYNC_LOCATIONS").unwrap_or_default().split(';').filter(|s| !s.is_empty()) {
             let (name, parts) = spec.split_once('=').unwrap_or((spec, ""));
