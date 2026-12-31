@@ -981,9 +981,11 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
             // With enough queued there is at least a second to spare, and
             // nothing at all to do while paused (pausing, seeking and track
             // switches wake it). From MavPlayer.
+            // Full by bytes alone isn't a second ahead: an image sequence's
+            // pictures (EXR, ~16 MB each) fill it with a few.
             let wait = if ended || (full && ctx.paused()) {
                 100
-            } else if full && !ctx.eof.load(Ordering::Acquire) {
+            } else if full && cached >= 1.0 && !ctx.eof.load(Ordering::Acquire) {
                 40
             } else {
                 10

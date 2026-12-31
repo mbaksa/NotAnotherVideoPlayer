@@ -287,6 +287,29 @@ fn encode_linear(
     backdrop: Option<Backdrop>,
     view: LinearView,
 ) {
+    let read = |y: usize, row: &mut [[f32; 4]]| {
+        let src = &floats[y * src_stride..y * src_stride + w * 16];
+        for (x, px) in row.iter_mut().enumerate() {
+            let p = &src[x * 16..x * 16 + 16];
+            *px = [0, 1, 2, 3].map(|i| f32::from_le_bytes([p[i * 4], p[i * 4 + 1], p[i * 4 + 2], p[i * 4 + 3]]));
+        }
+    };
+    encode_rows(read, bytes, dst_stride, w, h, alpha, backdrop, view);
+}
+
+/// As [`encode_linear`], with each row's RGBA floats from `read`, called
+/// on the worker threads (so reading the source runs in parallel too).
+#[allow(clippy::too_many_arguments)]
+fn encode_rows(
+    read: impl Fn(usize, &mut [[f32; 4]]) + Sync,
+    bytes: &mut [u8],
+    dst_stride: usize,
+    w: usize,
+    h: usize,
+    alpha: bool,
+    backdrop: Option<Backdrop>,
+    view: LinearView,
+) {
     let table = srgb_table();
     // No backdrop: straight alpha kept, for the screen to lay over its own.
     let keep = backdrop.is_none();
@@ -297,15 +320,20 @@ fn encode_linear(
     let encode = |v: f32| table[((v.clamp(0.0, 1.0) * (SRGB_STEPS - 1) as f32) + 0.5) as usize];
     let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
     let rows_each = h.div_ceil(threads).max(1);
+    let read = &read;
     std::thread::scope(|s| {
         for (chunk_index, chunk) in bytes.chunks_mut(dst_stride * rows_each).enumerate() {
             s.spawn(move || {
+                let mut src = vec![[0f32; 4]; w];
                 for (r, row) in chunk.chunks_mut(dst_stride).enumerate() {
                     let y = chunk_index * rows_each + r;
-                    let src = &floats[y * src_stride..y * src_stride + w * 16];
+                    if y >= h {
+                        break;
+                    }
+                    read(y, &mut src);
                     for x in 0..w {
-                        let p = &src[x * 16..x * 16 + 16];
-                        let f = |i: usize| f32::from_le_bytes([p[i * 4], p[i * 4 + 1], p[i * 4 + 2], p[i * 4 + 3]]);
+                        let p = src[x];
+                        let f = |i: usize| p[i];
                         let alpha_v = if alpha { f(3).clamp(0.0, 1.0) } else { 1.0 };
                         let checker = (x / size + y / size).is_multiple_of(2);
                         let o = &mut row[x * 4..x * 4 + 4];
@@ -356,6 +384,12 @@ fn encode_linear(
     });
 }
 
+/// Every half float's value, made once.
+fn half_table() -> &'static [f32] {
+    static TABLE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| (0..=u16::MAX).map(half).collect())
+}
+
 /// IEEE half float to f32.
 fn half(bits: u16) -> f32 {
     let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
@@ -390,23 +424,29 @@ fn planar_float(frame: &Frame, backdrop: Option<Backdrop>, view: LinearView) -> 
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     let raw = frame.raw();
     let planes = if alpha { 4 } else { 3 };
-    // RGBA floats, as `encode_linear` reads them.
-    let src_stride = w * 16;
-    let mut floats = vec![0u8; src_stride * h];
-    for (y, row) in floats.chunks_mut(src_stride).enumerate() {
-        for (i, &plane) in [2usize, 0, 1, 3][..planes].iter().enumerate() {
-            let line =
-                unsafe { std::slice::from_raw_parts(raw.data[plane].add(y * raw.linesize[plane] as usize), w * bytes) };
-            for x in 0..w {
-                let v = if bytes == 2 {
-                    half(u16::from_le_bytes([line[x * 2], line[x * 2 + 1]]))
-                } else {
-                    f32::from_le_bytes([line[x * 4], line[x * 4 + 1], line[x * 4 + 2], line[x * 4 + 3]])
-                };
-                row[x * 16 + i * 4..x * 16 + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    // Each row read on the worker threads, half floats by table.
+    let halves = half_table();
+    let base: [usize; 4] = [2usize, 0, 1, 3].map(|plane| raw.data[plane] as usize);
+    let strides: [usize; 4] = [2usize, 0, 1, 3].map(|plane| raw.linesize[plane] as usize);
+    let read = move |y: usize, row: &mut [[f32; 4]]| {
+        for i in 0..planes {
+            let line = unsafe { std::slice::from_raw_parts((base[i] + y * strides[i]) as *const u8, w * bytes) };
+            if bytes == 2 {
+                for (px, b) in row.iter_mut().zip(line.as_chunks::<2>().0) {
+                    px[i] = halves[u16::from_le_bytes(*b) as usize];
+                }
+            } else {
+                for (px, b) in row.iter_mut().zip(line.as_chunks::<4>().0) {
+                    px[i] = f32::from_le_bytes(*b);
+                }
             }
         }
-    }
+        if planes == 3 {
+            for px in row.iter_mut() {
+                px[3] = 1.0;
+            }
+        }
+    };
     unsafe {
         let out = Frame::new();
         (*out.0).format = AV_PIX_FMT_RGBA as c_int;
@@ -417,7 +457,7 @@ fn planar_float(frame: &Frame, backdrop: Option<Backdrop>, view: LinearView) -> 
         }
         let dst_stride = (*out.0).linesize[0] as usize;
         let dst = std::slice::from_raw_parts_mut((*out.0).data[0], dst_stride * h);
-        encode_linear(&floats, src_stride, dst, dst_stride, w, h, alpha, backdrop, view);
+        encode_rows(read, dst, dst_stride, w, h, alpha, backdrop, view);
         ff::av_frame_copy_props(out.0, frame.0);
         (*out.0).color_trc = ff::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1;
         (*out.0).colorspace = ff::AVColorSpace::AVCOL_SPC_RGB;
