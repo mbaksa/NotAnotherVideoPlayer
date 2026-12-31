@@ -108,6 +108,10 @@ pub struct Controls {
     /// shown, not even the first (see `present.rs`).
     pub in_step: AtomicBool,
     pub speed: AtomicF64,
+    /// A little faster (or slower) than `speed` for a while, so a picture
+    /// kept in step with another player catches up without a seek: the
+    /// clocks run at `speed() = speed × (1 + nudge)`, the UI shows `speed`.
+    pub nudge: AtomicF64,
     /// Playing backward at this rate (0: not): see `present.rs`'s `Reverse`.
     pub reverse: AtomicF64,
     pub audio_delay: AtomicF64,
@@ -147,8 +151,9 @@ impl Controls {
         let (rw, rh) = ((room >> 32) as u32, room as u32);
         (w.max(rw), h.max(rh))
     }
+    /// The rate the clocks run at: the speed chosen, nudged.
     pub fn speed(&self) -> f64 {
-        self.speed.get()
+        self.speed.get() * (1.0 + self.nudge.get())
     }
 }
 
@@ -829,6 +834,7 @@ impl Player {
                 video_hidden: AtomicBool::new(false),
                 in_step: AtomicBool::new(false),
                 speed: AtomicF64::new(1.0),
+                nudge: AtomicF64::new(0.0),
                 reverse: AtomicF64::new(0.0),
                 audio_delay: AtomicF64::new(0.0),
                 config: Mutex::new(config),
@@ -1191,8 +1197,9 @@ impl Player {
         self.controls.muted.store(m, Ordering::Relaxed);
     }
 
+    /// The speed chosen (without a nudge).
     pub fn speed(&self) -> f64 {
-        self.controls.speed()
+        self.controls.speed.get()
     }
     /// Plays backward at `rate` (1 = real time), without sound, or stops
     /// doing so (`None`), staying paused at the picture shown. Playing,
@@ -1249,6 +1256,22 @@ impl Player {
         // Up to 8×: surveillance footage is looked through fast.
         let speed = speed.clamp(0.25, 8.0);
         self.controls.speed.set(speed);
+        self.apply_speed();
+    }
+
+    /// Runs a little faster (`nudge` 0.1 = 10%) or slower than the speed
+    /// chosen, which `speed()` still gives; 0 ends it.
+    pub fn set_speed_nudge(&self, nudge: f64) {
+        let nudge = if nudge.is_finite() { nudge.clamp(-0.2, 0.2) } else { 0.0 };
+        if (self.controls.nudge.get() - nudge).abs() < 1e-9 {
+            return;
+        }
+        self.controls.nudge.set(nudge);
+        self.apply_speed();
+    }
+
+    fn apply_speed(&self) {
+        let speed = self.controls.speed();
         for ctx in self.sessions() {
             ctx.aclk.set_speed(speed);
             ctx.vclk.set_speed(speed);
@@ -1332,6 +1355,12 @@ impl Player {
     /// size it may soon be shown at (`Controls::room_size`; (0, 0) for none).
     /// A function the UI's layout code calls with each size it lays the video
     /// out at.
+    /// The target size and the room (see `sizes_setter`), to give another player the same.
+    pub fn sizes(&self) -> ((u32, u32), (u32, u32)) {
+        let room = self.controls.room_size.load(Ordering::Relaxed);
+        (self.controls.target_size(), ((room >> 32) as u32, room as u32))
+    }
+
     pub fn sizes_setter(&self) -> impl Fn((u32, u32), (u32, u32)) + 'static {
         let c = self.controls.clone();
         move |(w, h), (rw, rh)| {

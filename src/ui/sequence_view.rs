@@ -115,6 +115,12 @@ struct Lane {
     opened_with: Option<AudioChannel>,
 }
 
+/// How long before the picture goes to another camera's clip that clip is
+/// opened, paused at its start, in a player of its own (`ahead`), so its
+/// pictures are there when it starts: a software-decoded 4K file (the A7
+/// IV's 4:2:2) takes half a second to its first ones.
+const OPEN_AHEAD: f64 = 1.5;
+
 impl Lane {
     fn silent() -> Self {
         Self { silent: true, ..Self::default() }
@@ -598,6 +604,9 @@ pub(super) struct SequencePlayback {
     /// The grid's cameras while it is off: paused, with their pictures, so
     /// turning it back on shows them at once (dropped after [`PARKED_FOR`]).
     parked: Vec<(Tile, Instant)>,
+    /// The clip the picture goes to next (another camera's), opened ahead
+    /// in a player of its own, paused at its start (see [`OPEN_AHEAD`]).
+    ahead: Option<Tile>,
     wake: Option<Wake>,
     /// The streams playing (surveillance cameras with two).
     quality: crate::settings::StreamQuality,
@@ -714,6 +723,7 @@ impl SequencePlayback {
             recording: Vec::new(),
             tiles: Vec::new(),
             parked: Vec::new(),
+            ahead: None,
             wake: None,
             quality: Default::default(),
             low_cells: 4,
@@ -1883,6 +1893,7 @@ impl PlayerView {
 
     pub(super) fn close_sequence(&mut self) {
         self.end_channel_waves();
+        self.player.set_speed_nudge(0.0);
         if let Some(seq) = self.sequence.take() {
             for tile in seq.tiles.into_iter().chain(seq.parked.into_iter().map(|(tile, _)| tile)) {
                 if let Some(old) = tile.frame
@@ -2167,6 +2178,128 @@ impl PlayerView {
                 tile.player.stop();
             }
         }
+    }
+
+    /// Opens the clip the picture goes to within [`OPEN_AHEAD`] (another
+    /// camera's) in the `ahead` player, paused at its start, so it plays at
+    /// once when the picture gets there (`sequence_take_ahead`). Only with
+    /// the sound from a player of its own (a reference recording, a chosen
+    /// camera): the picture's player is then silent, and can trade places.
+    fn sequence_open_ahead(&mut self, t: f64, cx: &mut Context<Self>) {
+        let config = self.engine_config();
+        let base = self.player.speed();
+        let speed = base.max(1.0);
+        let (target, room) = self.player.sizes();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if seq.backward || seq.clock.paused || !seq.separate_sound() || matches!(seq.audio, AudioSource::FollowVideo) {
+            return;
+        }
+        // Its clip starts a frame from now: it plays from its first picture
+        // as the timeline gets there, and the picture goes to it in step.
+        if let Some(a) = seq.ahead.as_mut()
+            && let Some(clip) = a.lane.clip(&seq.model)
+            && t >= clip.start - 0.04
+            && a.player.paused()
+            && a.player.duration() > 0.0
+        {
+            a.player.set_paused(false);
+        }
+        let at = t + OPEN_AHEAD * speed;
+        let camera = seq.camera_at(at);
+        if seq.tiles.iter().any(|tile| tile.camera == camera) {
+            return;
+        }
+        let Some(track) = seq.cameras.get(camera).and_then(SequencePlayback::camera_track) else { return };
+        let model = seq.model.clone();
+        let Some(index) = model.clip_at(track, at) else { return };
+        if seq.shown == Some(camera) && seq.video.track == Some(track) && seq.video.loaded == Some(index) {
+            return;
+        }
+        let clip = &model.tracks[track].clips[index];
+        // Already there: the switch opens it as before.
+        if clip.start <= t + 0.1 {
+            return;
+        }
+        if seq
+            .ahead
+            .as_ref()
+            .is_some_and(|a| a.camera == camera && a.lane.track == Some(track) && a.lane.loaded == Some(index))
+        {
+            return;
+        }
+        let mut tile = match seq.ahead.take() {
+            Some(tile) => tile,
+            None => {
+                let wake = Self::sequence_wake(seq, cx);
+                let player = Player::new(config, move || wake());
+                Tile {
+                    camera,
+                    player,
+                    lane: Lane::silent(),
+                    frame: None,
+                    size: (0, 0),
+                    shape: 0.0,
+                    pad: 0,
+                    backdrop: None,
+                    frames_taken: 0,
+                    painted: false,
+                    corrected: Instant::now(),
+                    wait: None,
+                }
+            }
+        };
+        tile.camera = camera;
+        tile.lane = Lane { low: seq.low_for(true), ..Lane::silent() };
+        tile.player.set_hushed(true);
+        tile.player.set_speed(base);
+        (tile.player.sizes_setter())(target, room);
+        log::debug!("sequence: opening {} {:.1} s before the picture goes to it", clip.name, clip.start - t);
+        tile.lane.go(&model, &mut tile.player, Some(track), clip.start, true);
+        seq.ahead = Some(tile);
+    }
+
+    /// The picture goes to the clip opened ahead: its player becomes the
+    /// main one and plays on from its first picture, which is there already;
+    /// the old main one is kept for the next. Returns whether it did.
+    fn sequence_take_ahead(&mut self, t: f64) -> bool {
+        let Some(seq) = self.sequence.as_mut() else { return false };
+        let camera = seq.camera_at(t);
+        let Some(track) = seq.cameras.get(camera).and_then(SequencePlayback::camera_track) else { return false };
+        let model = seq.model.clone();
+        let Some(index) = model.clip_at(track, t) else { return false };
+        let start = model.tracks[track].clips[index].start;
+        let ready = seq.ahead.as_ref().is_some_and(|a| {
+            a.camera == camera
+                && a.lane.track == Some(track)
+                && a.lane.loaded == Some(index)
+                && a.player.duration() > 0.0
+                && (start - 0.1..start + 0.5).contains(&t)
+        });
+        if seq.backward || !ready || !seq.separate_sound() {
+            return false;
+        }
+        let Some(mut tile) = seq.ahead.take() else { return false };
+        log::debug!("sequence: camera {camera}'s clip opened ahead becomes the picture");
+        std::mem::swap(&mut self.player, &mut tile.player);
+        self.player.swap_wake(&tile.player);
+        std::mem::swap(&mut seq.video, &mut tile.lane);
+        seq.shown = Some(camera);
+        self.player.set_speed(tile.player.speed());
+        self.player.set_speed_nudge(0.0);
+        self.player.set_volume(tile.player.volume());
+        self.player.set_muted(tile.player.muted());
+        self.player.set_audio_delay(tile.player.audio_delay());
+        self.player.set_video_adjust(self.video_adjust.clone());
+        self.player.set_video_hidden(self.video_hidden);
+        self.player.set_paused(seq.clock.paused);
+        // The last picture stays until the new player's first one is taken.
+        self.frame_session = 0;
+        self.fps_meter.reset();
+        tile.player.set_speed_nudge(0.0);
+        tile.player.stop();
+        tile.lane = Lane::silent();
+        seq.ahead = Some(tile);
+        true
     }
 
     /// A picture came from the main player, `position` seconds into its file.
@@ -3259,6 +3392,11 @@ impl PlayerView {
             cx.notify();
             return;
         }
+        if self.sequence_take_ahead(t) {
+            cx.notify();
+            return;
+        }
+        let Some(seq) = self.sequence.as_mut() else { return };
         let paused = seq.clock.paused;
         // The sound plays on while the picture's file opens: aim where it will be by then.
         let lead = if paused || seq.sound.loaded.is_none() { 0.0 } else { seq.lead };
@@ -3852,6 +3990,8 @@ impl PlayerView {
         // The picture: the camera to show now and its clip.
         let camera = seq.camera_at(t);
         let video_track = seq.cameras.get(camera).and_then(SequencePlayback::camera_track);
+        self.sequence_open_ahead(t, cx);
+        let Some(seq) = self.sequence.as_mut() else { return };
         if seq.shown != Some(camera) || seq.video.stale(&model, t, video_track) {
             if !seq.separate_sound() {
                 return self.sequence_seek(t, cx);
@@ -3915,12 +4055,30 @@ impl PlayerView {
             })
             .detach();
         }
+        // A picture a little behind the sound (a file just opened whose
+        // decoder took a moment: software 4K 4:2:2 from the A7 IV) plays a
+        // little faster until it is there. A seek would stand it still for
+        // longer than it is behind: decoding from the keyframe before.
+        let behind = match (seq.audio_player.as_ref(), seq.picture_wait) {
+            (Some(player), None) if !seq.clock.paused && seq.video.steady() && seq.sound.steady() => {
+                match (seq.sound.position(&model, player), seq.video.position(&model, &self.player)) {
+                    (Some(sound), Some(video)) => Some(sound - video),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let nudge = match behind {
+            Some(behind) if (0.02..NUDGE_MAX).contains(&behind) => (behind / 2.0).min(0.12),
+            _ => 0.0,
+        };
+        self.player.set_speed_nudge(nudge);
         // Picture and sound come from two players: keep them together.
         if let Some(player) = seq.audio_player.as_ref()
             && seq.picture_wait.is_none()
             && let (Some(sound), Some(video)) =
                 (seq.sound.position(&model, player), seq.video.position(&model, &self.player))
-            && (video - sound).abs() > 0.08
+            && (video - sound > 0.08 || video - sound < -NUDGE_MAX)
             && seq.video.steady()
             && seq.sound.steady()
             && seq.last_correction.elapsed() > Duration::from_secs(2)
