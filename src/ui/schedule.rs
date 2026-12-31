@@ -29,6 +29,9 @@ pub(super) struct ScheduleDraft {
     /// Seconds read too (`14.00.30`), else minutes only.
     pub seconds: bool,
     pub color: String,
+    /// Every other marker in this color instead (zebra), so markers end to
+    /// end are told apart.
+    pub zebra: Option<String>,
     /// Lines left out by the user, by their place among those read.
     pub left_out: std::collections::HashSet<usize>,
 }
@@ -255,7 +258,11 @@ impl PlayerView {
             if draft.left_out.contains(&i) {
                 continue;
             }
-            markers.push(Marker { start, duration, name: event.name, color: draft.color.clone(), note: event.note });
+            let color = match &draft.zebra {
+                Some(other) if added % 2 == 1 => other.clone(),
+                _ => draft.color.clone(),
+            };
+            markers.push(Marker { start, duration, name: event.name, color, note: event.note });
             added += 1;
         }
         if added == 0 {

@@ -8507,6 +8507,7 @@ impl PlayerView {
 
     fn color_swatches(
         &self,
+        id: &'static str,
         chosen: &str,
         on_pick: fn(&mut Self, &str, &mut Context<Self>),
         cx: &mut Context<Self>,
@@ -8517,7 +8518,7 @@ impl PlayerView {
             let rgb = super::sequence_view::clip_color(name).unwrap_or(0x3d7fd6);
             colors = colors.child(
                 div()
-                    .id(("swatch", i))
+                    .id((id, i))
                     .size(px(18.))
                     .rounded(px(4.))
                     .bg(gpui::rgb(rgb))
@@ -8620,6 +8621,7 @@ impl PlayerView {
                     )),
             )
             .child(div().flex().items_center().gap_2().child(label("Color")).child(self.color_swatches(
+                "schedule-color",
                 &draft.color,
                 |this, name, cx| {
                     if let Some(d) = this.schedule.as_mut() {
@@ -8628,7 +8630,40 @@ impl PlayerView {
                     cx.notify();
                 },
                 cx,
-            )));
+            )))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(label("Every other in"))
+                    .child(
+                        self.text_button(
+                            "schedule-zebra-none",
+                            "None",
+                            draft.zebra.is_none(),
+                            |this, _, _, cx| {
+                                if let Some(d) = this.schedule.as_mut() {
+                                    d.zebra = None;
+                                }
+                                cx.notify();
+                            },
+                            cx,
+                        )
+                        .tooltip(super::widgets::tooltip("Every marker in the one color", t)),
+                    )
+                    .child(self.color_swatches(
+                        "schedule-zebra",
+                        draft.zebra.as_deref().unwrap_or(""),
+                        |this, name, cx| {
+                            if let Some(d) = this.schedule.as_mut() {
+                                d.zebra = Some(name.to_owned());
+                            }
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            );
         let seconds = draft.seconds;
         let header = Self::table_row(vec![
             (18., div().into_any_element()),
@@ -8743,7 +8778,7 @@ impl PlayerView {
             (62., label("Length").into_any_element()),
             (0., label("Name").into_any_element()),
             (160., label("Note").into_any_element()),
-            (130., div().into_any_element()),
+            (196., div().into_any_element()),
         ])
         .border_b_1()
         .border_color(t.border);
@@ -8791,7 +8826,21 @@ impl PlayerView {
                         this.show_dialog(Dialog::MarkerEdit(start), w, cx);
                     },
                     cx,
-                ));
+                ))
+                .child(
+                    self.text_button(
+                        ("marker-row-delete", i),
+                        "Delete",
+                        false,
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.markers_delete_armed = false;
+                            this.remove_marker(start, cx);
+                        },
+                        cx,
+                    )
+                    .tooltip(super::widgets::tooltip("Delete this marker", t)),
+                );
             table = table.child(
                 Self::table_row(vec![
                     (14., div().size(px(12.)).rounded(px(3.)).bg(gpui::rgb(rgb)).into_any_element()),
@@ -8805,7 +8854,7 @@ impl PlayerView {
                     ),
                     (0., div().child(m.name.clone()).into_any_element()),
                     (160., div().text_color(t.text_dim).child(m.note.clone()).into_any_element()),
-                    (130., actions.into_any_element()),
+                    (196., actions.into_any_element()),
                 ])
                 .id(("marker-row", i))
                 .cursor_pointer()
@@ -8825,9 +8874,31 @@ impl PlayerView {
         }
         let body =
             div().p_4().child(div().rounded(px(6.)).border_1().border_color(t.border).child(table)).into_any_element();
+        // Deleting them all asks once more on the button itself: markers
+        // have no undo.
+        let armed = self.markers_delete_armed;
+        let count = markers.len();
         let footer = div()
             .flex()
             .gap_2()
+            .when(count > 0, |d| {
+                d.child(self.text_button(
+                    "markers-delete-all",
+                    if armed { format!("Delete all {count}? Click again") } else { "Delete all…".to_owned() },
+                    false,
+                    move |this, _, _, cx| {
+                        if this.markers_delete_armed {
+                            this.markers_delete_armed = false;
+                            this.remove_all_markers(cx);
+                        } else {
+                            this.markers_delete_armed = true;
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                ))
+                .child(div().flex_1())
+            })
             .child(self.text_button(
                 "markers-schedule",
                 "Add from a schedule…",
@@ -8837,7 +8908,7 @@ impl PlayerView {
             ))
             .child(self.text_button("markers-close", "Close", true, |this, _, w, cx| this.close_dialog(w, cx), cx))
             .into_any_element();
-        self.modal(&format!("Markers ({})", markers.len()), 760., body, Some(footer), cx)
+        self.modal(&format!("Markers ({})", markers.len()), 830., body, Some(footer), cx)
     }
 
     /// The typed name and note into the marker the dialog is for.

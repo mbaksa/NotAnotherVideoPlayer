@@ -725,6 +725,8 @@ pub struct PlayerView {
     pub(super) item_panel_body_h: std::rc::Rc<std::cell::Cell<f32>>,
     /// A schedule being turned into markers (`schedule.rs`).
     pub(super) schedule: Option<super::schedule::ScheduleDraft>,
+    /// The marker table's "Delete all" was clicked once: the next deletes.
+    pub(super) markers_delete_armed: bool,
     /// The playlists active before, latest last (Backspace goes back).
     pub(super) playlist_back: Vec<playlist::collections::PlaylistId>,
     going_back: bool,
@@ -1422,6 +1424,7 @@ impl PlayerView {
             hover_waves: Default::default(),
             item_panel_body_h: Default::default(),
             schedule: None,
+            markers_delete_armed: false,
             playlist_back: Vec::new(),
             going_back: false,
             sub_images: HashMap::new(),

@@ -64,7 +64,7 @@ impl PlayerView {
 
     /// Undo, In–Out, markers, subclips and the rough cut.
     fn menu_edit(&self, cx: &App) -> Vec<M> {
-        let playing = self.player.is_active();
+        let playing = self.sequence.is_some() || self.player.is_active();
         let in_sequence = self.sequence.is_some();
         let (i, o) = self.in_out;
         let range = matches!((i, o), (Some(a), Some(b)) if b > a);

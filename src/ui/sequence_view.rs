@@ -4941,12 +4941,28 @@ impl PlayerView {
                     }
                     v
                 });
+            // "… detected" only for a camera's detections; the user's own
+            // markers (a schedule's) carry their note instead.
+            let detection = marker.kind() == marker.name;
+            let extra = if same.len() != 1 {
+                String::new()
+            } else if detection {
+                format!(" · {} detected", marker_meaning(&marker.color))
+            } else if !marker.note.is_empty() {
+                format!(" · {}", marker.note)
+            } else {
+                String::new()
+            };
             let text = format!(
-                "{} · {} · {:.0} s{}",
+                "{} · {} · {}{}",
                 same.join(" + "),
                 model.clock_label(marker.start),
-                marker.duration,
-                if same.len() == 1 { format!(" · {} detected", marker_meaning(&marker.color)) } else { String::new() }
+                if marker.duration >= 60. {
+                    super::widgets::format_time(marker.duration)
+                } else {
+                    format!("{:.0} s", marker.duration)
+                },
+                extra
             );
             Some(
                 div()
@@ -6131,6 +6147,11 @@ fn paint_lanes(
         let x = x_of(marker.start);
         let w = (x_of(marker.start + marker.duration) - x).max(2.);
         rect(x, RULER_H + 1., w, MARKER_H - 3., color);
+        // A dark line where it starts, so markers end to end (a schedule)
+        // don't read as one band.
+        if w > 4. {
+            rect(x, RULER_H + 1., 1., MARKER_H - 3., rgb(0x101010).into());
+        }
     }
     // The program: each part in its camera's color, a dark line at each cut.
     let mut rows_top = RULER_H + MARKER_H;

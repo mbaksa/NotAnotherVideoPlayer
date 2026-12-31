@@ -163,6 +163,26 @@ impl PlayerView {
         self.osd(format!("Removed {}", gone.name), cx);
     }
 
+    /// Every marker NAVP may change (a sequence's own file keeps its).
+    pub(super) fn remove_all_markers(&mut self, cx: &mut Context<Self>) {
+        let Some((markers, _)) = self.markers_here() else { return };
+        let (kept, gone): (Vec<_>, Vec<_>) = markers.into_iter().partition(|m| self.sequence_marker_fixed(m));
+        if gone.is_empty() {
+            return self.osd("No marker here NAVP may delete", cx);
+        }
+        let n = gone.len();
+        let fixed = kept.len();
+        self.set_markers(kept, cx);
+        self.osd(
+            match (n, fixed) {
+                (1, 0) => "Deleted 1 marker".to_owned(),
+                (n, 0) => format!("Deleted {n} markers"),
+                (n, f) => format!("Deleted {n} markers · {f} in the sequence's own file stay"),
+            },
+            cx,
+        );
+    }
+
     pub(super) fn marker_time_label(&self, at: f64) -> String {
         match self.sequence.as_ref() {
             Some(seq) => seq.model.clock_label(at),
