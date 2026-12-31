@@ -149,7 +149,11 @@ def read_timeline(timeline, name):
                 color = navp.get("color")
                 # Fades (seconds) NAVP asks for, e.g. on its applause track.
                 fades = (int(round((navp.get("fade_in") or 0) * rate)), int(round((navp.get("fade_out") or 0) * rate)))
-                lut = (navp.get("color_transform") or {}) if kind == "Video" else {}
+                lut = dict(navp.get("color_transform") or {}) if kind == "Video" else {}
+                # A creative look after the transform: a LUT of its own, and
+                # both in one ("combined") for a clip with a single node.
+                if kind == "Video" and navp.get("look"):
+                    lut["look"] = navp["look"]
                 if color or any(fades) or lut:
                     wanted[(kind.lower(), numbers[kind], head)] = (file_name(child), color, fades, lut)
             head += frames(duration, rate)
@@ -225,6 +229,28 @@ def apply_lut(item, lut, last_node):
     return bool(item.SetLUT(1, lut)) if hasattr(item, "SetLUT") else False
 
 
+def apply_color(item, transform_lut, look_lut, combined, last_node):
+    """The transform and a look after it: with two nodes or more, the look
+    on the last node and the transform on the first (with three or more and
+    "last node" chosen, the one before the look); with one node, both in one
+    LUT on it."""
+    if not look_lut:
+        return apply_lut(item, transform_lut, last_node)
+    graph = item.GetNodeGraph() if hasattr(item, "GetNodeGraph") else None
+    count = (graph.GetNumNodes() or 1) if graph else 1
+    if not transform_lut:
+        return apply_lut(item, look_lut, True)
+    if count < 2:
+        return apply_lut(item, combined or transform_lut, last_node)
+    names = [(graph.GetLUT(node) or "").replace("\\", "/").rsplit("/", 1)[-1] for node in range(1, count + 1)]
+    ok = True
+    if os.path.basename(transform_lut) not in names:
+        ok = bool(graph.SetLUT(count - 1 if last_node and count >= 3 else 1, transform_lut)) and ok
+    if os.path.basename(look_lut) not in names:
+        ok = bool(graph.SetLUT(count, look_lut)) and ok
+    return ok
+
+
 def main():
     project = resolve.GetProjectManager().GetCurrentProject()
     if not project:
@@ -259,7 +285,15 @@ def import_timeline(project, path, timeline_json, name):
         managed = project_color_managed(project)
         if not managed:
             print("NAVP: putting NAVP's LUTs on the clips instead.")
-    luts = {} if managed else install_luts(sorted({t["lut"] for _, _, _, t in wanted.values() if t.get("lut")}))
+    needed = set()
+    for _, _, _, t in wanted.values():
+        if t.get("lut") and not managed:
+            needed.add(t["lut"])
+        look = t.get("look") or {}
+        for key in ("lut", "combined"):
+            if look.get(key):
+                needed.add(look[key])
+    luts = install_luts(sorted(needed))
     if luts:
         project.RefreshLUTList()
     refused = set()
@@ -288,6 +322,7 @@ def import_timeline(project, path, timeline_json, name):
                         continue
                     expected, color, fades, transform = wanted[key]
                     lut = transform.get("lut")
+                    look = transform.get("look") or {}
                     media = item.GetMediaPoolItem()
                     found = media.GetClipProperty("File Path") if media else ""
                     if found.replace("\\", "/").rsplit("/", 1)[-1] == expected:
@@ -296,12 +331,17 @@ def import_timeline(project, path, timeline_json, name):
                         # SetFades came with Resolve 21; older versions leave them out.
                         if any(fades) and hasattr(item, "SetFades") and item.SetFades({"FadeIn": fades[0], "FadeOut": fades[1]}):
                             faded += 1
+                        look_lut = luts.get(look.get("lut"), look.get("lut"))
+                        combined = luts.get(look.get("combined"), look.get("combined"))
                         if managed and transform.get("curve"):
                             if set_input_color_space(media, transform["curve"], transform.get("gamut")):
                                 transformed += 1
                             else:
                                 refused.add("%s / %s" % (transform["curve"], transform.get("gamut")))
-                        elif lut and apply_lut(item, luts.get(lut, lut), last_node):
+                            # The look on the last node.
+                            if look_lut:
+                                apply_lut(item, look_lut, True)
+                        elif (lut or look_lut) and apply_color(item, luts.get(lut, lut) if lut else None, look_lut, combined, last_node):
                             transformed += 1
                     break
     existing = timeline.GetMarkers() or {}
@@ -311,7 +351,7 @@ def import_timeline(project, path, timeline_json, name):
             added += 1
     wanted_colors = sum(1 for _, color, _, _ in wanted.values() if color)
     wanted_fades = sum(1 for _, _, fades, _ in wanted.values() if any(fades))
-    wanted_luts = sum(1 for _, _, _, t in wanted.values() if t.get("lut") or t.get("curve"))
+    wanted_luts = sum(1 for _, _, _, t in wanted.values() if t.get("lut") or t.get("curve") or t.get("look"))
     where = "Input Color Space" if managed else ("LUT on the %s node" % ("last" if last_node else "first"))
     print("NAVP: %s · colored %d of %d clips, faded %d of %d, color transform on %d of %d (%s), added %d markers"
           % (name, colored, wanted_colors, faded, wanted_fades, transformed, wanted_luts, where, added))

@@ -1079,6 +1079,13 @@ impl PlayerView {
                 );
             }
             sub.push(M::action("Off", set(at.clone(), Some(Style::Off))).selected(own == Some(Style::Off)));
+            sub.push(M::Separator);
+            sub.push(M::Header("NAVP's looks".into()));
+            for look in crate::engine::looks::Look::ALL {
+                let style = Style::Builtin { look };
+                let on = own.as_ref() == Some(&style);
+                sub.push(M::action(look.name(), set(at.clone(), Some(style))).selected(on));
+            }
             // The folder of the look this level has (its own, else the one it inherits).
             let shown = own.clone().or(inherited.clone());
             if let Some(Style::Lut { path }) = &shown {

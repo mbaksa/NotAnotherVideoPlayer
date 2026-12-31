@@ -777,9 +777,18 @@ pub fn write_program(path: &Path, cuts: &[(f64, Option<usize>, String)], end: f6
 /// where `transforms` has `None` for the clip's file. Files not in
 /// `transforms` are left as they are. Writes only when something changed;
 /// returns whether it did.
+/// What a clip's colors go through in Resolve: the color transform, a
+/// creative look after it (its label and LUT), and both in one LUT.
+#[derive(Clone, Debug, Default)]
+pub struct ClipColor {
+    pub transform: Option<crate::engine::color::Resolved>,
+    pub look: Option<(String, PathBuf)>,
+    pub combined: Option<PathBuf>,
+}
+
 pub fn write_color_transforms(
     path: &Path,
-    transforms: &std::collections::HashMap<PathBuf, Option<crate::engine::color::Resolved>>,
+    transforms: &std::collections::HashMap<PathBuf, ClipColor>,
     last_node: bool,
     managed: bool,
 ) -> anyhow::Result<bool> {
@@ -806,7 +815,14 @@ pub fn write_color_transforms(
             }
             let Some(file) = media_reference(clip).and_then(|m| media_path(m, base)) else { continue };
             let Some(wanted) = transforms.get(&file) else { continue };
-            let value = wanted.as_ref().map(|r| {
+            let look = wanted.look.as_ref().map(|(label, lut)| {
+                let mut v = json!({"label": label, "lut": lut.to_string_lossy()});
+                if let Some(both) = &wanted.combined {
+                    v["combined"] = json!(both.to_string_lossy());
+                }
+                v
+            });
+            let value = wanted.transform.as_ref().map(|r| {
                 let mut v = json!({"label": r.label, "lut": r.lut.to_string_lossy()});
                 if let Some((curve, gamut)) = r.log {
                     v["curve"] = json!(crate::engine::color::id(&curve));
@@ -818,13 +834,14 @@ pub fn write_color_transforms(
             if !navp.is_object() {
                 *navp = json!({});
             }
-            let now = navp.get("color_transform").cloned();
-            if now != value {
-                changed = true;
-                match value {
-                    Some(v) => navp["color_transform"] = v,
-                    None => {
-                        navp.as_object_mut().map(|o| o.remove("color_transform"));
+            for (key, value) in [("color_transform", value), ("look", look)] {
+                if navp.get(key).cloned() != value {
+                    changed = true;
+                    match value {
+                        Some(v) => navp[key] = v,
+                        None => {
+                            navp.as_object_mut().map(|o| o.remove(key));
+                        }
                     }
                 }
             }

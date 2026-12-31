@@ -67,14 +67,28 @@ pub enum Style {
     Lut {
         path: PathBuf,
     },
+    /// One of NAVP's own looks.
+    Builtin {
+        look: super::looks::Look,
+    },
 }
 
 impl Style {
-    /// For menus: "Off", "“name”" (the file's name without .cube).
+    /// For menus: "Off", "Film" (NAVP's), "“name”" (a file's name without .cube).
     pub fn label(&self) -> String {
         match self {
             Style::Off => "Off".into(),
             Style::Lut { path } => format!("“{}”", path.file_stem().unwrap_or_default().to_string_lossy()),
+            Style::Builtin { look } => look.name().into(),
+        }
+    }
+
+    /// The look's .cube file (NAVP's written into `dir` if need be).
+    pub fn file(&self, dir: &Path) -> Option<PathBuf> {
+        match self {
+            Style::Off => None,
+            Style::Lut { path } => path.is_file().then(|| path.clone()),
+            Style::Builtin { look } => look.file(dir).map_err(|e| log::warn!("look {}: {e:#}", look.name())).ok(),
         }
     }
 }
@@ -394,14 +408,11 @@ pub fn resolve(
 /// than the transform and goes wherever the transform goes (GPU or CPU,
 /// thumbnails, exports). A look that can't be read leaves `base`.
 pub fn with_style(base: Option<Resolved>, style: &Style, dir: &Path) -> Option<Resolved> {
-    let Style::Lut { path } = style else { return base };
-    if !path.is_file() {
-        return base;
-    }
+    let Some(path) = style.file(dir) else { return base };
     let look = format!("look {}", style.label());
     match base {
-        None => Some(Resolved { lut: path.clone(), label: look, log: None }),
-        Some(b) => match composed(&b.lut, path, dir) {
+        None => Some(Resolved { lut: path, label: look, log: None }),
+        Some(b) => match composed(&b.lut, &path, dir) {
             Ok(lut) => Some(Resolved { lut, label: format!("{} + {look}", b.label), log: b.log }),
             Err(e) => {
                 log::warn!("creative look {}: {e:#}", path.display());

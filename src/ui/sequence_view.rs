@@ -7498,7 +7498,8 @@ impl PlayerView {
         }
         let store = self.media_overrides.read();
         let global = self.settings.color_transform.clone();
-        let mut files: Vec<(PathBuf, crate::engine::color::ColorTransform, f32)> = Vec::new();
+        type Wanted = (PathBuf, crate::engine::color::ColorTransform, f32, crate::engine::color::Style);
+        let mut files: Vec<Wanted> = Vec::new();
         for clip in seq.model.tracks.iter().filter(|t| t.video).flat_map(|t| &t.clips) {
             if !files.iter().any(|(p, ..)| *p == clip.path) {
                 let o = store.effective(&clip.path);
@@ -7506,6 +7507,7 @@ impl PlayerView {
                     clip.path.clone(),
                     o.color.unwrap_or_else(|| global.clone()),
                     o.exposure.unwrap_or(self.settings.log_exposure),
+                    o.style.unwrap_or_else(|| self.settings.creative_style.clone()),
                 ));
             }
         }
@@ -7517,9 +7519,17 @@ impl PlayerView {
             super::background_priority::lower();
             let transforms = files
                 .into_iter()
-                .map(|(path, choice, exposure)| {
-                    let resolved = crate::engine::color::for_file(&path, &choice, exposure, &dir);
-                    (path, resolved)
+                .map(|(path, choice, exposure, style)| {
+                    use crate::engine::color;
+                    let transform = color::for_file(&path, &choice, exposure, &dir);
+                    // The look as a LUT of its own (a node after the
+                    // transform), and both in one for a clip with one node.
+                    let look = style.file(&dir).map(|lut| (style.label(), lut));
+                    let combined = match (&transform, &look) {
+                        (Some(_), Some(_)) => color::with_style(transform.clone(), &style, &dir).map(|r| r.lut),
+                        _ => None,
+                    };
+                    (path, crate::sequence::ClipColor { transform, look, combined })
                 })
                 .collect();
             if let Err(e) = crate::sequence::write_color_transforms(&source, &transforms, last_node, managed) {
