@@ -510,6 +510,11 @@ pub struct ExportSpec {
     /// [`ExportSpec::lossless`]); the fields above are then unused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<LosslessCopy>,
+    /// Pictures enlarged to the output go through this GPU upscaler
+    /// (libplacebo, Vulkan); `None`: Lanczos (swscale, or `scale_cuda`).
+    /// Pictures that aren't enlarged are always resized with Lanczos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscaler: Option<super::Upscaler>,
 }
 
 /// A stretch of `source` copied without recompression, `from` (a keyframe)
@@ -545,6 +550,7 @@ impl ExportSpec {
             backdrop: super::Backdrop::Black,
             matte: false,
             copy: Some(LosslessCopy { source, from, to, subtitles }),
+            upscaler: None,
         }
     }
 }
@@ -816,9 +822,17 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
         _ => 1024,
     };
     let total_samples = if audio.is_some() { (spec.duration * f64::from(RATE)).round() as i64 } else { 0 };
+    // The upscaler's settings (Anime4K's mode, chroma, sharpening) are the player's.
+    let up_cfg = spec.upscaler.filter(|u| u.needs_libplacebo() && super::upscale::available()).map(|u| {
+        let mut c = cfg.clone();
+        c.upscaler = u;
+        c
+    });
     let mut pictures = Pictures::new(&spec.video, cfg, (w, h), work_fmt, spec.encoder, work_alpha);
-    // Resized on the GPU and handed over there (when nothing needs the CPU).
-    pictures.on_gpu = cuda.is_some() && !work_alpha;
+    pictures.upscale = up_cfg.as_ref();
+    // Resized on the GPU and handed over there (when nothing needs the CPU;
+    // an upscaler takes pictures from memory).
+    pictures.on_gpu = cuda.is_some() && !work_alpha && up_cfg.is_none();
     let mut sound = Sound::new(&spec.audio, cfg);
     let (mut n, mut s) = (0i64, 0i64);
     let mut packet = Packet::new();
@@ -1310,6 +1324,8 @@ struct Pictures<'a> {
     alpha: bool,
     /// CUDA pictures may stay on the GPU (NVENC on their device).
     on_gpu: bool,
+    /// The configuration whose upscaler enlarges pictures (`upscale::plan`).
+    upscale: Option<&'a EngineConfig>,
 }
 
 impl<'a> Pictures<'a> {
@@ -1333,6 +1349,7 @@ impl<'a> Pictures<'a> {
             decode_on: decode_on(encoder),
             alpha,
             on_gpu: false,
+            upscale: None,
         }
     }
 
@@ -1376,6 +1393,7 @@ impl<'a> Pictures<'a> {
         let pix = self.pix_fmt as c_int;
         let lut = piece.lut.clone();
         let alpha = self.alpha;
+        let up_cfg = self.upscale;
         let chain = move |f: &Frame| -> anyhow::Result<Graph> {
             let raw = f.raw();
             if super::decoder::frame_device(f).is_some() {
@@ -1414,6 +1432,17 @@ impl<'a> Pictures<'a> {
                 _ => None,
             };
             let matrix = other.map_or("bt709", |(scale, _)| scale);
+            // Enlarged: through the GPU upscaler, at its 10-bit output, to the
+            // size fitting the output; swscale then only converts.
+            let plan = up_cfg.and_then(|c| {
+                super::upscale::plan(c, raw.width, raw.height, av::q2d(sar), (w, h)).map(|p| super::upscale::Plan {
+                    desc: p.desc.replace("format=yuv444p,", "format=yuv444p10le,"),
+                    ..p
+                })
+            });
+            if let Some(p) = &plan {
+                chain.push(p.desc.clone());
+            }
             chain.push(format!(
                 "scale=w={w}:h={h}:force_original_aspect_ratio=decrease:flags=lanczos:\
                  out_color_matrix={matrix}:out_range=tv"
@@ -1432,7 +1461,15 @@ impl<'a> Pictures<'a> {
             }
             chain.push(format!("setsar=1,format={}", av::pix_fmt_name(pix)));
             let threads = std::thread::available_parallelism().map(|n| n.get().min(8) as i32).unwrap_or(4);
-            Graph::new("buffer", &args, "buffersink", &chain.join(","), threads)
+            let desc = chain.join(",");
+            match &plan {
+                Some(p) => super::upscale::build_graph(|| {
+                    Graph::with_setup("buffer", &args, "buffersink", &desc, threads, &mut |f| {
+                        super::upscale::setup_filter(f, Some(p))
+                    })
+                }),
+                None => Graph::new("buffer", &args, "buffersink", &desc, threads),
+            }
         };
         let reader = self.reader.as_mut().expect("reader");
         // The last picture at or before the time, half a frame's slack.
@@ -1707,6 +1744,7 @@ mod tests {
             backdrop: crate::engine::Backdrop::White,
             matte: false,
             copy: None,
+            upscaler: None,
         };
         let json = serde_json::to_string(&spec).unwrap();
         let back: ExportSpec = serde_json::from_str(&json).unwrap();
@@ -1783,6 +1821,12 @@ mod tests {
             alpha: std::env::var("NAVP_EXPORT_KEEP_ALPHA").is_ok(),
             matte: std::env::var("NAVP_EXPORT_MATTE").is_ok(),
             copy: None,
+            upscaler: match std::env::var("NAVP_EXPORT_UPSCALER").as_deref() {
+                Ok("nis") => Some(crate::engine::Upscaler::Nis),
+                Ok("ewa") => Some(crate::engine::Upscaler::EwaLanczos),
+                Ok("fsr") => Some(crate::engine::Upscaler::Fsr),
+                _ => None,
+            },
             backdrop: match std::env::var("NAVP_EXPORT_BACKDROP").as_deref() {
                 Ok("white") => crate::engine::Backdrop::White,
                 Ok("checker") => crate::engine::Backdrop::Checkerboard,
@@ -1796,6 +1840,12 @@ mod tests {
                 _ => AudioCodec::default_for(container),
             },
         };
+        let mut spec = spec;
+        if let Ok(size) = std::env::var("NAVP_EXPORT_SIZE")
+            && let Some((w, h)) = size.split_once('x')
+        {
+            spec.size = (w.parse()?, h.parse()?);
+        }
         let big = std::env::var("NAVP_EXPORT_4K").is_ok();
         let spec = if big {
             // 60 s of A at 2160p.

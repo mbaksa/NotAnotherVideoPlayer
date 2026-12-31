@@ -1116,6 +1116,8 @@ pub struct Settings {
     pub export_alpha: bool,
     pub export_backdrop: crate::engine::Backdrop,
     pub export_matte: bool,
+    /// Export Video: the GPU upscaler for pictures enlarged (None: Lanczos).
+    pub export_upscaler: Option<crate::engine::Upscaler>,
     /// Edit › Show Keyframes: the playing file's keyframes marked on the
     /// filmstrip (or the seek bar without one).
     pub show_keyframes: bool,
@@ -1499,6 +1501,7 @@ impl Default for Settings {
             export_alpha: true,
             export_backdrop: crate::engine::Backdrop::Black,
             export_matte: false,
+            export_upscaler: None,
             show_keyframes: false,
             limit_in_out_to_keyframes: false,
             export_ten_bit: true,

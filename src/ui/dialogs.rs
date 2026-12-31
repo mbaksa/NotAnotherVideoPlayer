@@ -1638,7 +1638,7 @@ impl PlayerView {
         rows
     }
 
-    fn choice<T: Clone + PartialEq + 'static>(
+    pub(super) fn choice<T: Clone + PartialEq + 'static>(
         &self,
         id: &str,
         options: Vec<(String, T)>,

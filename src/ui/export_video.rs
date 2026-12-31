@@ -33,6 +33,8 @@ pub(super) struct ExportDraft {
     pub backdrop: crate::engine::Backdrop,
     /// The alpha channel also as a file of its own (a matte).
     pub matte: bool,
+    /// The GPU upscaler for enlarged pictures (None: Lanczos).
+    pub upscaler: Option<crate::engine::Upscaler>,
     /// What is exported.
     pub source: ExportSource,
     /// In–Out only (else everything recorded).
@@ -303,6 +305,7 @@ impl PlayerView {
             alpha: settings.export_alpha,
             backdrop: settings.export_backdrop,
             matte: settings.export_matte,
+            upscaler: settings.export_upscaler.filter(|_| crate::engine::gpu_upscaling_available()),
             source,
             in_out: matches!(self.in_out, (Some(i), Some(o)) if o > i),
             program,
@@ -446,6 +449,41 @@ impl PlayerView {
                 cx,
             ));
         }
+        // Enlarging: Lanczos, or a GPU upscaler (libplacebo). A file only
+        // when the output is larger than it; a sequence's cameras may be.
+        let enlarges = match &draft.source {
+            ExportSource::File { size, .. } => output_size(draft.height, &draft.source).1 > size.1,
+            ExportSource::Sequence => true,
+        };
+        let enlarging = (enlarges && crate::engine::gpu_upscaling_available()).then(|| {
+            use crate::engine::Upscaler;
+            let mut options = vec![("Lanczos".to_owned(), None)];
+            for u in Upscaler::ALL {
+                if u.needs_libplacebo() && (u != Upscaler::CustomShader || self.settings.custom_shader.is_some()) {
+                    let name = if u == Upscaler::Anime4K {
+                        format!("Anime4K {}", self.settings.anime4k_mode.name())
+                    } else {
+                        u.label().to_owned()
+                    };
+                    options.push((name, Some(u)));
+                }
+            }
+            row()
+                .child(label("Enlarging"))
+                .child(self.choice(
+                    "export-upscaler",
+                    options,
+                    draft.upscaler,
+                    |this, v, cx| {
+                        if let Some(d) = this.export_draft.as_mut() {
+                            d.upscaler = v;
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(note("on the GPU, where a picture is made larger (the rest: Lanczos)".to_owned()))
+        });
         let length = self.export_range(&draft).map_or(0.0, |(a, b)| b - a);
         let has_range = matches!(self.in_out, (Some(i), Some(o)) if o > i);
         let (has_program, location) = match (&draft.source, self.sequence.as_ref()) {
@@ -577,6 +615,7 @@ impl PlayerView {
             .children((!matches!(draft.source, ExportSource::File { sound: false, .. })).then_some(audio))
             .child(quality)
             .child(sizes)
+            .children(enlarging)
             .children(source_alpha.then_some(alpha))
             .children((source_alpha && !kept).then_some(backdrop))
             .child(range)
@@ -723,6 +762,7 @@ impl PlayerView {
             alpha: draft.alpha && source_alpha,
             matte: draft.matte && source_alpha,
             copy: None,
+            upscaler: draft.upscaler,
             backdrop: if source_alpha { draft.backdrop } else { crate::engine::Backdrop::Black },
         };
         self.settings.export_codec = Some(draft.codec);
@@ -735,6 +775,7 @@ impl PlayerView {
         self.settings.export_alpha = draft.alpha;
         self.settings.export_backdrop = draft.backdrop;
         self.settings.export_matte = draft.matte;
+        self.settings.export_upscaler = draft.upscaler;
         self.settings.export_dir = out.parent().map(PathBuf::from);
         self.settings.save();
         let file = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
