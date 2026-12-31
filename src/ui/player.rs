@@ -725,6 +725,10 @@ pub struct PlayerView {
     pub(super) item_panel_body_h: std::rc::Rc<std::cell::Cell<f32>>,
     /// A schedule being turned into markers (`schedule.rs`).
     pub(super) schedule: Option<super::schedule::ScheduleDraft>,
+    /// The Export Video dialog's choices.
+    pub(super) export_draft: Option<super::export_video::ExportDraft>,
+    /// Exports waiting and running, one at a time.
+    pub(super) export_queue: super::export_video::ExportQueue,
     /// The marker table's "Delete all" was clicked once: the next deletes.
     pub(super) markers_delete_armed: bool,
     /// The playlists active before, latest last (Backspace goes back).
@@ -1351,6 +1355,9 @@ impl PlayerView {
                 v.close_playlist_window(cx);
                 v.windows.controls_closing = true;
                 v.close_controls_window(cx);
+                // An unfinished export is stopped, its file deleted.
+                v.stop_exports();
+                v.export_queue.wait_stopped(std::time::Duration::from_secs(2));
                 v.close_state();
                 true
             })
@@ -1429,6 +1436,8 @@ impl PlayerView {
             hover_waves: Default::default(),
             item_panel_body_h: Default::default(),
             schedule: None,
+            export_draft: None,
+            export_queue: Default::default(),
             markers_delete_armed: false,
             playlist_back: Vec::new(),
             going_back: false,
@@ -2014,6 +2023,7 @@ impl PlayerView {
         self.file_measure_live();
         self.level_meter_tick(cx);
         self.channel_waves_task();
+        self.export_tick(cx);
         // The pointer left the window over the fullscreen controls (onto
         // another screen below): the hover-exit may never come, or come
         // while the window still counts as hovered at the last position.
@@ -8718,7 +8728,7 @@ impl PlayerView {
             self.sequence_stop_sync(cx);
             return true;
         }
-        if self.cancel_channel_waves(id) {
+        if self.cancel_channel_waves(id) || self.cancel_export(id) {
             cx.notify();
             return true;
         }
@@ -11103,6 +11113,7 @@ impl PlayerView {
             EditMarker => |this, w, cx| this.edit_marker(w, cx),
             ShowMarkers => |this, w, cx| this.show_dialog(Dialog::Markers, w, cx),
             MarkersFromSchedule => |this, w, cx| this.open_schedule_markers(w, cx),
+            ExportVideo => |this, w, cx| this.open_export_video(w, cx),
             AddRangeMarker => |this, w, cx| this.add_range_marker(w, cx),
             MarkIn => |this, _w, cx| this.mark_in_out(true, cx),
             MarkOut => |this, _w, cx| this.mark_in_out(false, cx),

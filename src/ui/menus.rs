@@ -117,6 +117,8 @@ impl PlayerView {
                         act("Redo", ProgramRedo),
                     ],
                 ),
+                M::Separator,
+                act("Export Video…", ExportVideo),
             ]);
         }
         v

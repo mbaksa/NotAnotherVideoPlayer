@@ -62,6 +62,8 @@ pub enum Dialog {
     Markers,
     /// Markers from a pasted schedule (`schedule.rs`).
     ScheduleMarkers,
+    /// Export Video: a sequence into a video file (`export_draft`).
+    ExportVideo,
     /// The title of the subclip just made (`subclipping.rs`).
     SubclipTitle,
     /// The name of a new sequence or multicam (`naming.rs`).
@@ -610,7 +612,7 @@ impl PlayerView {
 
     // ───────────────────────── building blocks ─────────────────────────
 
-    fn modal(
+    pub(super) fn modal(
         &self,
         title: &str,
         width: f32,
@@ -3170,7 +3172,7 @@ impl PlayerView {
             let task_icon = match task.info.kind {
                 TaskKind::PlaylistThumbnail => Icon::Screenshot,
                 TaskKind::Filmstrip => Icon::Filmstrip,
-                TaskKind::Waveform | TaskKind::Applause | TaskKind::Sequence => Icon::Waveform,
+                TaskKind::Waveform | TaskKind::Applause | TaskKind::Sequence | TaskKind::Export => Icon::Waveform,
                 TaskKind::SourceBarcodes | TaskKind::StreamBitrate => Icon::Barcode,
             };
             let description = task.info.description.trim();
@@ -3419,6 +3421,7 @@ impl PlayerView {
                             ("Stream bitrate".into(), Some(TaskKind::StreamBitrate)),
                             ("Applause tracks".into(), Some(TaskKind::Applause)),
                             ("Sequences".into(), Some(TaskKind::Sequence)),
+                            ("Exports".into(), Some(TaskKind::Export)),
                         ],
                         self.background_kind_filter,
                         |this, value, cx| {
@@ -4114,6 +4117,7 @@ impl PlayerView {
             Dialog::MarkerEdit(start) => self.marker_dialog(start, cx),
             Dialog::Markers => self.marker_table_dialog(cx),
             Dialog::ScheduleMarkers => self.schedule_dialog(cx),
+            Dialog::ExportVideo => self.export_video_dialog(cx),
             Dialog::RenameFile(_) => {
                 let body = div()
                     .p_4()

@@ -835,6 +835,124 @@ impl SequencePlayback {
         self.model.wall_clock.is_some() && self.model.reference.is_none()
     }
 
+    /// The pictures and sound of `range` for an export, from the program
+    /// (`program`, its cuts) or as played (the chosen camera where it
+    /// records, else the first shown camera recording), the sound from the
+    /// camera heard (or each picture's own, when the sound follows it).
+    /// Times on the output count from the range's start.
+    pub(super) fn export_pieces(
+        &self,
+        (from, to): (f64, f64),
+        program: bool,
+    ) -> (Vec<crate::engine::export::VideoPiece>, Vec<crate::engine::export::AudioPiece>) {
+        use crate::engine::export::{AudioPiece, VideoPiece};
+        let shown: Vec<usize> = (0..self.cameras.len()).filter(|&i| self.shows(i)).collect();
+        let picture_at = |t: f64| -> Option<usize> {
+            if program {
+                return super::program::camera_at(&self.program.cuts, t);
+            }
+            let records = |i: usize| self.video_track_of(i).and_then(|tr| self.model.clip_at(tr, t)).is_some();
+            if self.shows(self.active) && records(self.active) {
+                return Some(self.active);
+            }
+            self.rows.iter().copied().find(|&i| self.cameras[i].video.is_some() && records(i))
+        };
+        let fixed_sound = match self.audio {
+            AudioSource::Camera(i) => Some(i),
+            AudioSource::FollowVideo => None,
+        };
+        // Every moment something may change: clip ends of the shown
+        // cameras, the program's cuts.
+        let mut edges = vec![from, to];
+        for &i in &shown {
+            let camera = &self.cameras[i];
+            for track in [camera.video, camera.audio].into_iter().flatten() {
+                for clip in &self.model.tracks[track].clips {
+                    edges.extend([clip.start, clip.end()]);
+                }
+            }
+        }
+        if program {
+            edges.extend(self.program.cuts.iter().map(|c| c.at));
+        }
+        edges.retain(|&e| e >= from && e <= to);
+        edges.sort_by(f64::total_cmp);
+        edges.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        let (mut video, mut audio): (Vec<VideoPiece>, Vec<AudioPiece>) = (Vec::new(), Vec::new());
+        for pair in edges.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let mid = (a + b) / 2.0;
+            let camera = picture_at(mid);
+            if let Some(track) = camera.and_then(|c| self.video_track_of(c))
+                && let Some(clip) = self.model.clip_at(track, mid).map(|k| &self.model.tracks[track].clips[k])
+            {
+                let piece = VideoPiece {
+                    path: clip.path.clone(),
+                    at: a - from,
+                    from: clip.file_time(a),
+                    length: b - a,
+                    lut: crate::engine::color::thumbnail_lut_file(&clip.path),
+                };
+                match video.last_mut() {
+                    Some(last)
+                        if last.path == piece.path
+                            && (last.at + last.length - piece.at).abs() < 1e-4
+                            && (last.from + last.length - piece.from).abs() < 1e-3 =>
+                    {
+                        last.length += piece.length
+                    }
+                    _ => video.push(piece),
+                }
+            }
+            let sound = fixed_sound.or(camera);
+            let clip = sound.and_then(|c| {
+                let camera = self.cameras.get(c)?;
+                [camera.audio, camera.video].into_iter().flatten().find_map(|track| {
+                    let k = self.model.clip_at(track, mid)?;
+                    Some(&self.model.tracks[track].clips[k])
+                })
+            });
+            if let Some(clip) = clip {
+                let piece = AudioPiece {
+                    path: clip.path.clone(),
+                    at: a - from,
+                    from: clip.file_time(a),
+                    length: b - a,
+                    stream: clip.channel.map(|c| c.stream),
+                    channel: clip.channel.map(|c| c.channel),
+                };
+                match audio.last_mut() {
+                    Some(last)
+                        if last.path == piece.path
+                            && last.stream == piece.stream
+                            && last.channel == piece.channel
+                            && (last.at + last.length - piece.at).abs() < 1e-4
+                            && (last.from + last.length - piece.from).abs() < 1e-3 =>
+                    {
+                        last.length += piece.length
+                    }
+                    _ => audio.push(piece),
+                }
+            }
+        }
+        (video, audio)
+    }
+
+    /// Where the shown cameras' recordings begin and end.
+    pub(super) fn content_range(&self) -> Option<(f64, f64)> {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in (0..self.cameras.len()).filter(|&i| self.shows(i)) {
+            let camera = &self.cameras[i];
+            for track in [camera.video, camera.audio].into_iter().flatten() {
+                for clip in &self.model.tracks[track].clips {
+                    lo = lo.min(clip.start);
+                    hi = hi.max(clip.end());
+                }
+            }
+        }
+        (hi > lo).then_some((lo, hi))
+    }
+
     /// Whether camera `i` is shown (at the location chosen).
     fn shows(&self, i: usize) -> bool {
         let Some(camera) = self.cameras.get(i) else { return false };

@@ -1,0 +1,387 @@
+//! Exporting a sequence into a video file: the dialog's choices, and the
+//! queue of exports (one at a time, on a thread of its own, shown in
+//! Background Tasks with its progress and Cancel).
+
+use super::background_tasks::{TaskId, TaskInfo, TaskKind, TaskState};
+use super::dialogs::Dialog;
+use super::player::PlayerView;
+use crate::engine::export::{ExportSpec, VideoCodec};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+/// The export dialog's choices.
+#[derive(Clone, Debug)]
+pub(super) struct ExportDraft {
+    pub codec: VideoCodec,
+    /// Picture height (16:9).
+    pub height: u32,
+    /// In–Out only (else everything recorded).
+    pub in_out: bool,
+    /// The rough cut's program (else as played: the chosen camera).
+    pub program: bool,
+}
+
+pub(super) const HEIGHTS: [u32; 3] = [2160, 1080, 720];
+
+struct Queued {
+    id: TaskId,
+    spec: ExportSpec,
+}
+
+struct Running {
+    id: TaskId,
+    out: PathBuf,
+    stop: Arc<AtomicBool>,
+    /// Thousandths done.
+    progress: Arc<AtomicU32>,
+    result: Arc<parking_lot::Mutex<Option<Result<(), String>>>>,
+}
+
+#[derive(Default)]
+pub(super) struct ExportQueue {
+    waiting: VecDeque<Queued>,
+    running: Option<Running>,
+}
+
+/// A frame rate as the fraction encoders want (29.97 as 30000/1001).
+fn rate_fraction(fps: f64) -> (i32, i32) {
+    let fps = if fps.is_finite() && fps > 1.0 { fps } else { 25.0 };
+    let whole = fps.round();
+    if (fps - whole).abs() < 0.001 {
+        return (whole as i32, 1);
+    }
+    let ntsc = (fps * 1.001).round();
+    if (fps - ntsc / 1.001).abs() < 0.002 {
+        return (ntsc as i32 * 1000, 1001);
+    }
+    ((fps * 1000.0).round() as i32, 1000)
+}
+
+impl PlayerView {
+    pub(super) fn open_export_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_ref() else {
+            self.osd("Export Video works on a sequence", cx);
+            return;
+        };
+        let available = VideoCodec::available();
+        let Some(first) = available.first().copied() else {
+            self.osd("This FFmpeg has no video encoder to export with", cx);
+            return;
+        };
+        let codec = self.settings.export_codec.filter(|c| available.contains(c)).unwrap_or(first);
+        let height = if HEIGHTS.contains(&self.settings.export_height) { self.settings.export_height } else { 1080 };
+        let in_out = matches!(self.in_out, (Some(i), Some(o)) if o > i);
+        let program = !seq.program.cuts.is_empty();
+        self.export_draft = Some(ExportDraft { codec, height, in_out, program });
+        self.show_dialog(Dialog::ExportVideo, window, cx);
+    }
+
+    pub(super) fn export_video_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let Some(draft) = self.export_draft.clone() else {
+            return self.modal("Export video", 560., div().into_any_element(), None, cx);
+        };
+        let label = |text: &str| div().w(px(110.)).text_size(px(13.)).text_color(t.text_dim).child(text.to_owned());
+        let note = |text: String| div().text_size(px(12.)).text_color(t.text_dim).child(text);
+        let row = || div().flex().items_center().gap_2();
+        let mut formats = row().child(label("Format"));
+        for (i, codec) in VideoCodec::available().into_iter().enumerate() {
+            formats = formats.child(self.text_button(
+                ("export-codec", i),
+                codec.label(),
+                draft.codec == codec,
+                move |this, _, _, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.codec = codec;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        let mut sizes = row().child(label("Size"));
+        for (i, height) in HEIGHTS.into_iter().enumerate() {
+            sizes = sizes.child(self.text_button(
+                ("export-size", i),
+                format!("{height}p"),
+                draft.height == height,
+                move |this, _, _, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.height = height;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        let (has_range, has_program, location, length) = match self.sequence.as_ref() {
+            Some(seq) => {
+                let range = self.export_range(&draft).map_or(0.0, |(a, b)| b - a);
+                (
+                    matches!(self.in_out, (Some(i), Some(o)) if o > i),
+                    !seq.program.cuts.is_empty(),
+                    seq.location.clone(),
+                    range,
+                )
+            }
+            None => (false, false, None, 0.0),
+        };
+        let mut range = row().child(label("Range")).child(self.text_button(
+            "export-all",
+            "Everything recorded",
+            !draft.in_out,
+            |this, _, _, cx| {
+                if let Some(d) = this.export_draft.as_mut() {
+                    d.in_out = false;
+                }
+                cx.notify();
+            },
+            cx,
+        ));
+        if has_range {
+            range = range.child(self.text_button(
+                "export-in-out",
+                "In–Out",
+                draft.in_out,
+                |this, _, _, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.in_out = true;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        let mut pictures = row().child(label("Pictures")).child(self.text_button(
+            "export-played",
+            "As played (the chosen camera)",
+            !draft.program,
+            |this, _, _, cx| {
+                if let Some(d) = this.export_draft.as_mut() {
+                    d.program = false;
+                }
+                cx.notify();
+            },
+            cx,
+        ));
+        if has_program {
+            pictures = pictures.child(self.text_button(
+                "export-program",
+                "The rough cut",
+                draft.program,
+                |this, _, _, cx| {
+                    if let Some(d) = this.export_draft.as_mut() {
+                        d.program = true;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        let mut body =
+            div().p_4().flex().flex_col().gap_3().child(formats).child(sizes).child(range).child(pictures).child(note(
+                format!(
+                    "{} long. The sound is the camera heard, or each picture's own when it follows the picture. \
+                 Log footage goes through its color transform.",
+                    super::widgets::format_time(length)
+                ),
+            ));
+        if let Some(location) = location {
+            body = body.child(note(format!("Only the cameras at {location}.")));
+        }
+        if self.export_queue.busy() {
+            body = body.child(note("An export is running: this one waits for it (Background Tasks).".to_owned()));
+        }
+        let footer = self
+            .text_button("export-go", "Export…", true, |this, _, w, cx| this.export_video_choose_file(w, cx), cx)
+            .into_any_element();
+        self.modal("Export video", 620., body.into_any_element(), Some(footer), cx)
+    }
+
+    /// The timeline stretch the draft exports.
+    fn export_range(&self, draft: &ExportDraft) -> Option<(f64, f64)> {
+        let seq = self.sequence.as_ref()?;
+        match self.in_out {
+            (Some(i), Some(o)) if draft.in_out && o > i => Some((i, o)),
+            _ => seq.content_range(),
+        }
+    }
+
+    fn export_video_choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.export_draft.clone() else { return };
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let mut name = seq.model.name.trim().to_owned();
+        if name.is_empty() {
+            name = "Sequence".into();
+        }
+        if let Some(location) = &seq.location {
+            name = format!("{name} - {location}");
+        }
+        let name = name.replace(['/', '\\'], "-");
+        let directory = self
+            .settings
+            .export_dir
+            .clone()
+            .filter(|d| d.is_dir())
+            .or_else(dirs::video_dir)
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let filename = format!("{name}.{}", draft.codec.extension());
+        let picker = cx.prompt_for_new_path(&directory, Some(&filename));
+        self.close_dialog(window, cx);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = picker.await else { return };
+            let _ = this.update(cx, |view, cx| view.queue_export(draft, path, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn queue_export(&mut self, draft: ExportDraft, mut out: PathBuf, cx: &mut Context<Self>) {
+        let Some(range) = self.export_range(&draft) else {
+            self.osd("Nothing recorded to export", cx);
+            return;
+        };
+        let Some(seq) = self.sequence.as_ref() else { return };
+        if out.extension().is_none() {
+            out.set_extension(draft.codec.extension());
+        }
+        let (video, audio) = seq.export_pieces(range, draft.program && !seq.program.cuts.is_empty());
+        let fps = rate_fraction(seq.model.fps);
+        let width = ((draft.height * 16 / 9) + 1) & !1;
+        log::info!("export {}: pictures {video:?}, sound {audio:?}", out.display());
+        let spec = ExportSpec {
+            video,
+            audio,
+            out: out.clone(),
+            size: (width, draft.height),
+            fps,
+            duration: range.1 - range.0,
+            codec: draft.codec,
+        };
+        self.settings.export_codec = Some(draft.codec);
+        self.settings.export_height = draft.height;
+        self.settings.export_dir = out.parent().map(PathBuf::from);
+        self.settings.save();
+        let file = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = self.background_tasks.insert(TaskInfo {
+            kind: TaskKind::Export,
+            path: out,
+            stream: None,
+            cache_directory: self.settings.thumbnail_cache_dir(),
+            description: format!("Export · {file}"),
+        });
+        self.export_queue.waiting.push_back(Queued { id, spec });
+        self.osd(format!("Export queued: {file}"), cx);
+        self.export_tick(cx);
+    }
+
+    /// From `tick`: the running export's progress and end, and the next one started.
+    pub(super) fn export_tick(&mut self, cx: &mut Context<Self>) {
+        if let Some(running) = &self.export_queue.running {
+            let result = running.result.lock().take();
+            match result {
+                None => {
+                    let done = running.progress.load(Ordering::Relaxed) / 10;
+                    self.background_tasks.progress(running.id, done.min(99) as u8);
+                }
+                Some(result) => {
+                    let running = self.export_queue.running.take().expect("running");
+                    let file = running.out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    match result {
+                        Ok(()) => {
+                            self.background_tasks.transition(running.id, TaskState::Completed, None);
+                            self.osd(format!("Exported: {file}"), cx);
+                        }
+                        Err(_) if running.stop.load(Ordering::Relaxed) => {
+                            self.background_tasks.transition(running.id, TaskState::Cancelled, None);
+                        }
+                        Err(err) => {
+                            self.background_tasks.transition(running.id, TaskState::Failed, Some(err.clone()));
+                            self.osd(format!("Export of {file} failed · {err}"), cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+        }
+        if self.export_queue.running.is_some() {
+            return;
+        }
+        let Some(next) = self.export_queue.waiting.pop_front() else { return };
+        let stop = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicU32::new(0));
+        let result = Arc::new(parking_lot::Mutex::new(None));
+        self.background_tasks.transition(next.id, TaskState::Running, None);
+        let cfg = self.settings.engine_config();
+        let (s, p, r) = (stop.clone(), progress.clone(), result.clone());
+        let out = next.spec.out.clone();
+        let spawned = std::thread::Builder::new().name("export".into()).spawn(move || {
+            let done = crate::engine::export::run(&next.spec, &cfg, &s, &|f| {
+                p.store((f * 1000.0) as u32, Ordering::Relaxed);
+            });
+            *r.lock() = Some(done.map_err(|e| format!("{e:#}")));
+        });
+        if let Err(err) = spawned {
+            *result.lock() = Some(Err(err.to_string()));
+        }
+        self.export_queue.running = Some(Running { id: next.id, out, stop, progress, result });
+    }
+
+    /// Cancels export `id` (waiting or running), if it is one.
+    pub(super) fn cancel_export(&mut self, id: TaskId) -> bool {
+        if let Some(running) = self.export_queue.running.as_ref().filter(|r| r.id == id) {
+            running.stop.store(true, Ordering::Relaxed);
+            return true;
+        }
+        let before = self.export_queue.waiting.len();
+        self.export_queue.waiting.retain(|q| q.id != id);
+        if self.export_queue.waiting.len() == before {
+            return false;
+        }
+        self.background_tasks.transition(id, TaskState::Cancelled, None);
+        true
+    }
+
+    /// Stops every export (quitting): the one running deletes its file.
+    pub(super) fn stop_exports(&mut self) {
+        for q in self.export_queue.waiting.drain(..) {
+            self.background_tasks.transition(q.id, TaskState::Cancelled, None);
+        }
+        if let Some(running) = &self.export_queue.running {
+            running.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl ExportQueue {
+    pub(super) fn busy(&self) -> bool {
+        self.running.is_some() || !self.waiting.is_empty()
+    }
+
+    /// Waits up to `limit` for a stopped export to delete its file.
+    pub(super) fn wait_stopped(&self, limit: std::time::Duration) {
+        let Some(running) = &self.running else { return };
+        let start = std::time::Instant::now();
+        while running.result.lock().is_none() && start.elapsed() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rate_fraction;
+
+    #[test]
+    fn export_rates_as_fractions() {
+        assert_eq!(rate_fraction(25.0), (25, 1));
+        assert_eq!(rate_fraction(29.97), (30000, 1001));
+        assert_eq!(rate_fraction(23.976), (24000, 1001));
+        assert_eq!(rate_fraction(59.94), (60000, 1001));
+        assert_eq!(rate_fraction(12.5), (12500, 1000));
+        assert_eq!(rate_fraction(0.0), (25, 1));
+    }
+}

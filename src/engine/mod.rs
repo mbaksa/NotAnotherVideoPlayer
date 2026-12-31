@@ -28,6 +28,7 @@ pub mod color;
 mod decoder;
 mod demux;
 pub mod disc;
+pub mod export;
 mod filters;
 pub mod gpu;
 pub(crate) mod key_path;

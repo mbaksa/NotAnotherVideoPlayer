@@ -20,6 +20,7 @@ mod controls_window;
 mod cover_art;
 pub mod dialogs;
 mod display_idle;
+mod export_video;
 mod exporting;
 pub(crate) mod glass;
 mod hover_waves;

@@ -107,7 +107,7 @@ if [ "$OS" = Linux ]; then
     make -C "$SRC/nv-codec-headers-${NVHEADERS_VERSION#n}" PREFIX="$PREFIX" install
     # NVDEC through the dynamically loaded CUDA driver; VA-API through DRM
     # (VDPAU is left out: it needs Xlib, and VA-API covers the same GPUs).
-    HW_FLAGS=(--enable-ffnvcodec --enable-cuda --enable-nvdec --enable-openssl)
+    HW_FLAGS=(--enable-ffnvcodec --enable-cuda --enable-nvdec --enable-nvenc --enable-openssl)
     pkg-config --exists libva libva-drm && HW_FLAGS+=(--enable-vaapi)
 
     # ── glslang + libplacebo: FFmpeg's libplacebo filter (Vulkan), which runs
@@ -152,7 +152,7 @@ elif [ "$OS" = Darwin ]; then
     HW_FLAGS=(--enable-videotoolbox --enable-securetransport)
 fi
 
-# ── FFmpeg: decoders, demuxers and filters only ─────────────────────────────
+# ── FFmpeg: decoders, demuxers and filters; encoders for Export Video ──────
 fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" "ffmpeg-$FFMPEG_VERSION"
 cd "$SRC/ffmpeg-$FFMPEG_VERSION"
 ./configure \
@@ -166,6 +166,8 @@ cd "$SRC/ffmpeg-$FFMPEG_VERSION"
     --disable-programs --disable-doc --disable-debug \
     --disable-avdevice --disable-encoders --disable-muxers --disable-outdevs --disable-indevs \
     --enable-encoder=png --enable-muxer=image2 \
+    --enable-encoder=prores_ks,aac,pcm_s24le,h264_nvenc,hevc_nvenc,h264_videotoolbox,hevc_videotoolbox \
+    --enable-muxer=mp4,mov \
     --enable-zlib --enable-iconv \
     --enable-libdav1d --enable-libzimg --enable-libdvdread --enable-libdvdnav \
     "${HW_FLAGS[@]}" ||

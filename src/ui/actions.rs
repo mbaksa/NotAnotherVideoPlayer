@@ -35,6 +35,7 @@ actions!(
         EditMarker,
         ShowMarkers,
         MarkersFromSchedule,
+        ExportVideo,
         AddRangeMarker,
         MarkIn,
         MarkOut,
@@ -283,6 +284,8 @@ pub fn set_native_menus(cx: &mut App) {
                 MenuItem::separator(),
                 MenuItem::action("Make Subclip of In–Out", CreateSubclip),
                 MenuItem::action("Make Subclip of In–Out (Other Way)", CreateSubclipQuick),
+                MenuItem::separator(),
+                MenuItem::action("Export Video…", ExportVideo),
             ],
         },
         Menu {

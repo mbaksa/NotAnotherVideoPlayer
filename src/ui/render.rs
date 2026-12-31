@@ -2291,7 +2291,9 @@ impl PlayerView {
                 .filter(|task| {
                     matches!(
                         task.info.kind,
-                        super::background_tasks::TaskKind::Applause | super::background_tasks::TaskKind::Sequence
+                        super::background_tasks::TaskKind::Applause
+                            | super::background_tasks::TaskKind::Sequence
+                            | super::background_tasks::TaskKind::Export
                     ) && !task.state.terminal()
                 })
                 .map(|task| {

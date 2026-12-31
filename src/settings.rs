@@ -1108,6 +1108,10 @@ pub struct Settings {
     pub sequence_hover_picture: HoverPicture,
     /// When the timeline view goes after the playhead again.
     pub sequence_follow: TimelineFollow,
+    /// Export Video's last choices: format, picture height, folder.
+    pub export_codec: Option<crate::engine::export::VideoCodec>,
+    pub export_height: u32,
+    pub export_dir: Option<PathBuf>,
     /// Sequences play the sound of the reference recording whatever camera
     /// is on screen; off, the sound follows the picture.
     pub sequence_audio_from_reference: bool,
@@ -1472,6 +1476,9 @@ impl Default for Settings {
             event_order: Vec::new(),
             sequence_hover_picture: HoverPicture::default(),
             sequence_follow: TimelineFollow::default(),
+            export_codec: None,
+            export_height: 1080,
+            export_dir: None,
             sequence_audio_from_reference: true,
             sequence_grid: false,
             sequence_grid_focus: false,

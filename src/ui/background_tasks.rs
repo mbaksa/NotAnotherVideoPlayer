@@ -20,6 +20,8 @@ pub(super) enum TaskKind {
     /// Making a sequence: synchronizing recordings by their sound, or
     /// placing them by the times in their names.
     Sequence,
+    /// Rendering a sequence into a video file.
+    Export,
 }
 
 impl TaskKind {
@@ -34,13 +36,14 @@ impl TaskKind {
             Self::StreamBitrate => "Stream bitrate",
             Self::Applause => "Applause track",
             Self::Sequence => "Sequence",
+            Self::Export => "Video export",
         }
     }
 
     pub(super) fn generation_queue(self) -> GenerationQueue {
         match self {
             Self::PlaylistThumbnail | Self::Filmstrip => GenerationQueue::Thumbnails,
-            Self::Waveform | Self::Applause | Self::Sequence => GenerationQueue::Waveforms,
+            Self::Waveform | Self::Applause | Self::Sequence | Self::Export => GenerationQueue::Waveforms,
             Self::SourceBarcodes => GenerationQueue::Barcodes,
             Self::StreamBitrate => GenerationQueue::Bitrate,
         }
