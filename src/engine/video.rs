@@ -469,6 +469,12 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             }
             DecodeResult::Frame => {}
             DecodeResult::Restart => {
+                // Reopened in software: the GPU couldn't decode it.
+                ctx.update_state(|st| {
+                    if let Some(video) = st.video.as_mut() {
+                        video.hwdec = None;
+                    }
+                });
                 // Decoding restarts at a keyframe: from where playback is.
                 // (A DVD's navigator decides where reading goes; its short
                 // GOPs bring the next keyframe soon enough.)

@@ -1115,6 +1115,7 @@ pub fn run(ctx: Arc<SessionCtx>, source: MediaSource, opts: LoadOptions) {
                     let next = pkt.pts() + 1;
                     last_picture = Some((copy, next));
                 }
+                ctx.video_bytes.fetch_add(pkt.size() as u64, Ordering::Relaxed);
                 ctx.vq.put(pkt.take());
             } else {
                 pkt.unref();

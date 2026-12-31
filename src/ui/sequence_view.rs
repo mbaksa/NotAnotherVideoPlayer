@@ -590,6 +590,8 @@ pub(super) struct SequencePlayback {
     pub grid: bool,
     /// In the grid, the chosen camera large and the others small.
     pub focus: bool,
+    /// Each camera's playback measured ("Show extended info").
+    pub live: std::collections::HashMap<usize, super::live_info::LiveMeter>,
     /// In the grid, only the cameras recording now (`recording`, kept by
     /// `sequence_tick`).
     pub recording_only: bool,
@@ -709,6 +711,7 @@ impl SequencePlayback {
             pointer_camera: None,
             grid: false,
             focus: false,
+            live: std::collections::HashMap::new(),
             recording_only: false,
             arrangements: Default::default(),
             window: None,
@@ -3017,7 +3020,7 @@ impl PlayerView {
     /// What a camera's label shows besides its name, from the file its
     /// player plays: its color transform (LUT), a surveillance camera's
     /// stream (HQ/LQ), and with "Show extended info" what the file is.
-    fn cell_badges(&self, player: &Player, records: bool) -> CellBadges {
+    fn cell_badges(&self, camera: usize, player: &Player, records: bool) -> CellBadges {
         let lut = player.color_transform().map(|r| r.label);
         let path = player
             .with_state(|s| match &s.source {
@@ -3030,11 +3033,33 @@ impl PlayerView {
             .as_deref()
             .and_then(crate::engine::audio_alignment::is_low_stream)
             .map(|low| if low { "LQ" } else { "HQ" });
+        // What the file is, then how it plays now (decoding, measured
+        // pictures a second and bitrate: a camera's two streams may differ,
+        // and a rate may vary).
         let info = path
             .filter(|_| self.sequence_track_info())
             .and_then(|path| crate::engine::probe::cached_details(&path))
-            .filter(|(video, audio)| video.is_some() || audio.is_some());
+            .map(|(video, audio)| {
+                let meter = self.sequence.as_ref().and_then(|seq| seq.live.get(&camera));
+                (video, audio, super::live_info::line(player, meter))
+            })
+            .filter(|(video, audio, live)| video.is_some() || audio.is_some() || live.is_some());
         (lut, stream, info)
+    }
+
+    /// Samples each shown camera's playback for "Show extended info".
+    fn sequence_measure_live(&mut self) {
+        if !self.sequence_track_info() {
+            return;
+        }
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let paused = seq.clock.paused || seq.backward;
+        if let Some(camera) = seq.shown {
+            seq.live.entry(camera).or_default().sample(&self.player, paused);
+        }
+        for tile in &seq.tiles {
+            seq.live.entry(tile.camera).or_default().sample(&tile.player, paused);
+        }
     }
 
     /// Whether "Show extended info" is on for this kind of sequence.
@@ -3068,7 +3093,7 @@ impl PlayerView {
         let camera = camera?;
         let t = seq.position(&self.player);
         let records = seq.cameras[camera].video.and_then(|track| seq.model.clip_at(track, t)).is_some();
-        let badges = self.cell_badges(player, records);
+        let badges = self.cell_badges(camera, player, records);
         badges.2.as_ref()?;
         Some((camera, seq.cameras[camera].name.clone(), badges))
     }
@@ -3096,7 +3121,7 @@ impl PlayerView {
                         None => &self.player,
                     };
                     let setter: SizeSetter = Box::new(player.sizes_setter());
-                    let badges = self.cell_badges(player, records);
+                    let badges = self.cell_badges(camera, player, records);
                     (camera, seq.cameras[camera].name.clone(), records, waiting, badges, setter)
                 })
                 .collect(),
@@ -3930,6 +3955,7 @@ impl PlayerView {
             self.sequence_seek_exact(t, cx);
         }
         self.sequence_release_hold();
+        self.sequence_measure_live();
         self.program_tick(cx);
         // Only cameras recording: the grid follows them as they start and stop.
         if let Some(t) = self.sequence_position()
@@ -6597,7 +6623,8 @@ fn paint_lanes(
 /// A grid cell: camera, name, records, waiting, (LUT label, stream shown), sizes.
 /// A camera label's LUT, stream shown (HQ/LQ) and extended info (a line on
 /// the video, one on the sound).
-pub(super) type CellBadges = (Option<String>, Option<&'static str>, Option<(Option<String>, Option<String>)>);
+pub(super) type CellBadges =
+    (Option<String>, Option<&'static str>, Option<(Option<String>, Option<String>, Option<String>)>);
 
 pub(super) type GridCell = (usize, String, bool, bool, CellBadges, SizeSetter);
 

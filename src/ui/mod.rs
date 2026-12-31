@@ -25,6 +25,7 @@ mod hover_waves;
 mod image_sequences;
 mod joining;
 pub mod keymap;
+mod live_info;
 mod live_playlists;
 mod marking;
 pub mod media_keys;

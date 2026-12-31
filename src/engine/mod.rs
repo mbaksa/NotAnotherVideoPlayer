@@ -273,6 +273,8 @@ pub struct SessionCtx {
     pub audio_pending: AtomicU64,
     pub audio_tokens: AtomicU64,
     pub video_active: AtomicBool,
+    /// Bytes of video packets the demuxer has queued (live bitrate).
+    pub video_bytes: AtomicU64,
     /// The video track is cover art: one picture, decoded once.
     pub cover_art: AtomicBool,
     /// Asks the demuxer to decode the cover art again (for a new window size
@@ -722,6 +724,7 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         audio_pending: AtomicU64::new(0),
         audio_tokens: AtomicU64::new(0),
         video_active: AtomicBool::new(false),
+        video_bytes: AtomicU64::new(0),
         cover_art: AtomicBool::new(false),
         cover_redo: AtomicBool::new(false),
         audio_finished: AtomicI32::new(-1),
@@ -1321,6 +1324,12 @@ impl Player {
     }
 
     /// The color transform (LUT) applied to the picture now, if any.
+    /// (session, bytes of video packets read so far), for a live bitrate:
+    /// a new session counts from 0 again.
+    pub fn video_bytes(&self) -> Option<(u64, u64)> {
+        self.session.as_ref().map(|s| (s.ctx.id, s.ctx.video_bytes.load(Ordering::Relaxed)))
+    }
+
     pub fn color_transform(&self) -> Option<color::Resolved> {
         self.session.as_ref().and_then(|s| s.ctx.color.lock().clone())
     }

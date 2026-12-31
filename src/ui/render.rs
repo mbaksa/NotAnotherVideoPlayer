@@ -6202,7 +6202,7 @@ impl PlayerView {
                                     }),
                             )
                             // "Show extended info": what the file playing is.
-                            .when_some(info, |d, (video, audio)| {
+                            .when_some(info, |d, (video, audio, live)| {
                                 d.child(
                                     div()
                                         .mx_1()
@@ -6216,7 +6216,7 @@ impl PlayerView {
                                         .text_size(px(if small { 9. } else { 11. }))
                                         .text_color(gpui::rgba(0xffffffd8))
                                         .children(
-                                            [video, audio]
+                                            [video, audio, live]
                                                 .into_iter()
                                                 .flatten()
                                                 .map(|line| div().truncate().child(line)),
