@@ -3095,7 +3095,7 @@ impl PlayerView {
                 // Rows' own pictures: shown in them, or (side preview on hover)
                 // beside them for an item without filmstrip pictures.
                 let mode = super::playlist_thumbnails::PlaylistPreviews::mode(&this.settings);
-                if mode.inline() || mode == PlaylistThumbnails::Hover {
+                if mode.reads_row_pictures() {
                     use super::playlist_thumbnails::{PREFETCH_ROWS, RepresentativeRow};
                     let row = |i| {
                         item_at(i)

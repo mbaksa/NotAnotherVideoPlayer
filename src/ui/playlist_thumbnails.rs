@@ -1618,7 +1618,7 @@ impl PlaylistPreviews {
         }
         // The generation queue is independent of timeline visibility.
         // Display modes only control read-side previews.
-        if !mode.inline() && self.playlist.is_some() {
+        if !mode.reads_row_pictures() && self.playlist.is_some() {
             self.visible_rows.clear();
             self.prefetch_rows.clear();
             self.playlist = None;
@@ -1626,7 +1626,7 @@ impl PlaylistPreviews {
             self.invalidated_pack_paths.clear();
             self.pack = Arc::default();
         }
-        changed |= self.update_inline(visible && (mode.inline() || panel_item.is_some()));
+        changed |= self.update_inline(visible && (mode.reads_row_pictures() || panel_item.is_some()));
         changed |= self.update_hover(settings, visible, panel_item, timeline);
         if let Some(worker) = &self.worker {
             let result = match worker.result.try_recv() {

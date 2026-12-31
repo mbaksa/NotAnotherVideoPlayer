@@ -774,6 +774,11 @@ impl PlaylistThumbnails {
     pub fn side(self) -> bool {
         matches!(self, Self::Hover | Self::InlineSide)
     }
+    /// The rows' own pictures are read: shown in the rows, or beside them
+    /// (side preview on hover, for an item without filmstrip pictures).
+    pub fn reads_row_pictures(self) -> bool {
+        self.inline() || self == Self::Hover
+    }
 }
 
 /// A control the bottom bar can show. Play/Pause is always there.

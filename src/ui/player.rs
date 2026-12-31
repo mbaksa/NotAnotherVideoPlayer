@@ -1174,7 +1174,7 @@ impl PlayerView {
                     .update_in(cx, |v, window, cx| {
                         v.refresh_playlist_hover(cx);
                         let visible = v.playlist_shown()
-                            && (v.settings.playlist_thumbnails.inline()
+                            && (v.settings.playlist_thumbnails.reads_row_pictures()
                                 || v.menu.as_ref().is_some_and(|m| m.playlist_item.is_some()));
                         let mut changed = v.playlist_previews.update_inline(visible);
                         changed |= v.update_playlist_bitrate(window, cx);
