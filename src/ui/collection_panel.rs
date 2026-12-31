@@ -256,7 +256,7 @@ pub(super) struct CollectionPanel {
     drop_into: Option<usize>,
     pub scroll: UniformListScrollHandle,
     pub region_bounds: Rc<Cell<Bounds<Pixels>>>,
-    headers: Vec<PlaylistSummary>,
+    pub(super) headers: Vec<PlaylistSummary>,
     last_active: Option<PlaylistId>,
     summaries: HashMap<PlaylistId, PlaylistSummary>,
     /// Those from before the last `invalidate`, shown until each is read
@@ -472,7 +472,7 @@ fn empty_folders(items: &[usize], parent: &[Option<usize>], generated: &[bool], 
     (0..n).filter(|&i| !full[i]).collect()
 }
 
-fn visible_indices(headers: &[PlaylistSummary], filter: &str) -> Vec<usize> {
+pub(super) fn visible_indices(headers: &[PlaylistSummary], filter: &str) -> Vec<usize> {
     let query = SearchQuery::new(filter);
     headers
         .iter()
@@ -1182,6 +1182,9 @@ impl PlayerView {
         if !self.collection_panel.filter_open {
             return self.toggle_collection_filter(window, cx);
         }
+        // Open: again switches between this collection and all of them.
+        let all = !self.settings.collection_filter_all;
+        self.set_collection_filter_all(all, cx);
         if let Some(input) = self.inputs.get("collection_filter").cloned() {
             window.focus(&input.focus_handle(cx));
         }
@@ -2215,6 +2218,8 @@ impl PlayerView {
         };
         let filter_input =
             self.collection_panel.filter_open.then(|| self.input("collection_filter", "Filter playlists…", window, cx));
+        let scope_row = self.collection_filter_scope_row(cx);
+        let body = if self.searching_all_collections(cx) { self.render_collections_search(cx) } else { body };
         let title = div()
             .id("collection-panel-title")
             .flex_1()
@@ -2414,7 +2419,18 @@ impl PlayerView {
             .border_color(t.chrome_border)
             .child(toolbar)
             .when_some(filter_input, |d, input| {
-                d.child(div().px_2().py_1().border_b_1().border_color(t.chrome_border).child(input))
+                d.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .border_b_1()
+                        .border_color(t.chrome_border)
+                        .child(input)
+                        .child(scope_row),
+                )
             })
             .child(
                 div()

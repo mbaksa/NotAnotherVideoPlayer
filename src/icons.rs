@@ -110,6 +110,8 @@ pub enum Icon {
     ControlsBeside,
     /// The controls hide by themselves.
     ControlsAutohide,
+    /// Compact rows (a list of titles alone).
+    CompactRows,
 }
 
 impl Icon {
@@ -193,6 +195,7 @@ impl Icon {
             LinkedFolder => "navp-linked-folder",
             ControlsBeside => "view-bottom-pane",
             ControlsAutohide => "navp-autohide-controls",
+            CompactRows => "view-list-compact",
             Copy => "edit-copy",
         }
     }
@@ -335,6 +338,7 @@ const ALL: &[Icon] = &[
     Icon::LinkedFolder,
     Icon::ControlsBeside,
     Icon::ControlsAutohide,
+    Icon::CompactRows,
     Icon::Detach,
 ];
 

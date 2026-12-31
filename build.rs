@@ -36,6 +36,7 @@ const ICONS: &[&str] = &[
     "view-fullscreen",
     "view-restore",
     "view-list",
+    "view-list-compact",
     "edit-find",
     "media-playlist-repeat",
     "media-playlist-repeat-song",

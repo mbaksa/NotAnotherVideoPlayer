@@ -887,6 +887,8 @@ pub struct PlayerView {
     playlist_filter_cache: RefCell<playlist::FilterCache>,
     /// The filter's results across every playlist ("All playlists").
     pub(super) all_search: super::search_all::AllSearch,
+    /// The playlists' filter's results in every collection.
+    pub(super) collections_search: super::search_collections::CollectionsSearch,
     pub ab_loop: (Option<f64>, Option<f64>),
     pub loop_file: bool,
     /// Loop File as it was before an image sequence set its own.
@@ -1513,6 +1515,7 @@ impl PlayerView {
             playlist_filter_open: false,
             playlist_filter_cache: Default::default(),
             all_search: Default::default(),
+            collections_search: Default::default(),
             ab_loop: (None, None),
             loop_file: false,
             loop_before_sequences: None,
@@ -3502,7 +3505,7 @@ impl PlayerView {
         }
         // Open: F3 again switches between the playing playlist and all of them.
         if self.playlist_filter_open && self.playlist_shown() {
-            self.toggle_filter_all(cx);
+            self.cycle_filter_scope(cx);
             let input = self.input("playlist_filter", "Filter playlist…", window, cx);
             window.focus(&input.focus_handle(cx));
             return;
@@ -3699,6 +3702,17 @@ impl PlayerView {
             && self.searching_all(cx)
             && self.inputs.get("playlist_filter").is_some_and(|i| i.focus_handle(cx).is_focused(window))
             && self.all_search_key(&key, cx)
+        {
+            cx.stop_propagation();
+            return true;
+        }
+        // The playlists' filter over every collection: the keys move through
+        // what was found.
+        if matches!(key.as_str(), "up" | "down" | "pageup" | "pagedown")
+            && !m.shift
+            && self.searching_all_collections(cx)
+            && self.inputs.get("collection_filter").is_some_and(|i| i.focus_handle(cx).is_focused(window))
+            && self.collections_search_key(&key, cx)
         {
             cx.stop_propagation();
             return true;

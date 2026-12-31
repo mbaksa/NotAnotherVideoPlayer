@@ -15,6 +15,19 @@ use super::collections::{
 use crate::app_name::APP_DISPLAY_NAME;
 use crate::data_dir::data_dir;
 use crate::engine::MediaSource;
+
+/// Another collection as read for searching it ([`Library::read_collections`]).
+pub(crate) struct ReadCollection {
+    pub id: CollectionId,
+    pub name: String,
+    pub playlists: Vec<ReadPlaylist>,
+}
+
+pub(crate) struct ReadPlaylist {
+    pub id: PlaylistId,
+    pub name: String,
+    pub entries: Vec<super::collections::PlaylistEntry>,
+}
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -3247,6 +3260,35 @@ impl Library {
     pub fn collection_choices(config: &Path) -> io::Result<Vec<(CollectionId, String)>> {
         let (paths, index, _lock) = Self::open_index(config, false)?;
         index.collection_order.into_iter().map(|id| Ok((id, Self::read_collection(&paths, id)?.name))).collect()
+    }
+
+    /// Every collection but `except`, read from disk only (for searching
+    /// them): each with its name and its playlists' names and entries. The
+    /// index lock is held only while the order is read; a collection or
+    /// playlist that can't be read is left out.
+    pub fn read_collections(except: Option<CollectionId>) -> io::Result<Vec<ReadCollection>> {
+        let config = data_dir();
+        let (paths, index) = {
+            let (paths, index, _lock) = Self::open_index(&config, false)?;
+            (paths, index)
+        };
+        Ok(index
+            .collection_order
+            .into_iter()
+            .filter(|&id| Some(id) != except)
+            .filter_map(|id| {
+                let collection = Self::read_collection(&paths, id).ok()?;
+                let playlists = collection
+                    .playlist_order
+                    .iter()
+                    .filter_map(|&playlist| {
+                        let manifest = PlaylistStore::new(&paths, id, playlist).load().ok()?.manifest;
+                        Some(ReadPlaylist { id: playlist, name: manifest.name, entries: manifest.entries })
+                    })
+                    .collect();
+                Some(ReadCollection { id, name: collection.name, playlists })
+            })
+            .collect())
     }
 
     pub fn open_for_switch(id: CollectionId) -> io::Result<Self> {

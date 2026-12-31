@@ -42,6 +42,7 @@ mod program;
 mod renaming;
 pub mod render;
 mod search_all;
+mod search_collections;
 mod search_combo;
 mod sequence_view;
 pub mod shell;

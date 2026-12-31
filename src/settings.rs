@@ -290,6 +290,28 @@ pub enum MusicVisualizerStyle {
     Ribbon,
 }
 
+/// Where the playlist's filter looks for items (F3 goes round them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ItemSearchScope {
+    /// The playlist playing.
+    #[default]
+    Playlist,
+    /// Every playlist of the collection open.
+    Collection,
+    /// Every playlist of every collection.
+    AllCollections,
+}
+
+impl ItemSearchScope {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Playlist => Self::Collection,
+            Self::Collection => Self::AllCollections,
+            Self::AllCollections => Self::Playlist,
+        }
+    }
+}
+
 /// How a sound file's cover art is shown while it plays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CoverArtView {
@@ -1002,7 +1024,12 @@ pub struct Settings {
     /// Stereo level meter beside the control bar's time.
     pub show_level_meter: bool,
     /// The playlist's filter searches every playlist's items.
-    pub playlist_filter_all: bool,
+    pub playlist_filter_scope: ItemSearchScope,
+    /// The playlists' filter looks in every collection (else this one).
+    pub collection_filter_all: bool,
+    /// Results from every playlist as titles alone (else as the
+    /// playlist's rows: thumbnail, duration, scrubbing).
+    pub playlist_filter_compact: bool,
     pub playlist_hover_picture: HoverPicture,
     pub collection_order_locked: bool,
     /// Playlists whose sub-playlists are folded away in the collection panel.
@@ -1356,7 +1383,9 @@ impl Default for Settings {
             collection_panel_thumbnails: PlaylistThumbnails::StaticInline,
             collection_compact_rows: false,
             collection_hover_picture: HoverPicture::default(),
-            playlist_filter_all: false,
+            playlist_filter_scope: ItemSearchScope::Playlist,
+            collection_filter_all: false,
+            playlist_filter_compact: false,
             show_level_meter: true,
             playlist_hover_picture: HoverPicture::default(),
             collection_order_locked: false,

@@ -2959,36 +2959,83 @@ impl PlayerView {
                 .size(px(26.)),
             );
 
-        let all = self.settings.playlist_filter_all;
+        let scope = self.settings.playlist_filter_scope;
         let search_row = filter_input.map(|input| {
+            use crate::settings::ItemSearchScope as S;
+            let choice = |id: &'static str, label: &'static str, tip: &'static str, this: S, cx: &mut Context<Self>| {
+                let on = scope == this;
+                div()
+                    .id(id)
+                    .flex_none()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if on { t.accent } else { t.border })
+                    .bg(if on { t.accent_soft } else { t.surface_alt })
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .child(label)
+                    .tooltip(super::widgets::tooltip(&keymap::hint(tip, &PlaylistFilter), t))
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_filter_scope(this, cx)))
+            };
+            let compact = self.settings.playlist_filter_compact;
             div()
-                .px_2()
-                .py_1()
                 .flex()
-                .items_center()
-                .gap_1()
+                .flex_col()
                 .border_b_1()
                 .border_color(t.chrome_border)
-                .child(div().flex_1().min_w_0().child(input))
+                .child(div().px_2().pt_1().child(input))
                 .child(
                     div()
-                        .id("pl-filter-all")
-                        .flex_none()
                         .px_2()
-                        .py(px(3.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(if all { t.accent } else { t.border })
-                        .bg(if all { t.accent_soft } else { t.surface_alt })
-                        .text_size(px(11.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.hover))
-                        .child("All playlists")
-                        .tooltip(super::widgets::tooltip(
-                            &keymap::hint("Search the items of every playlist", &PlaylistFilter),
-                            t,
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(choice(
+                            "pl-filter-playlist",
+                            "Current playlist",
+                            "Search the playing playlist's items",
+                            S::Playlist,
+                            cx,
                         ))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_filter_all(cx))),
+                        .child(choice(
+                            "pl-filter-collection",
+                            "This collection",
+                            "Search the items of every playlist in this collection",
+                            S::Collection,
+                            cx,
+                        ))
+                        .child(choice(
+                            "pl-filter-collections",
+                            "All collections",
+                            "Search the items of every playlist in every collection",
+                            S::AllCollections,
+                            cx,
+                        ))
+                        .child(div().flex_1())
+                        .when(scope != S::Playlist, |d| {
+                            d.child(
+                                div()
+                                    .id("pl-filter-compact")
+                                    .flex_none()
+                                    .p(px(3.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(if compact { t.accent } else { t.border })
+                                    .bg(if compact { t.accent_soft } else { t.surface_alt })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.hover))
+                                    .child(icon(Icon::CompactRows, px(14.), if compact { t.accent } else { t.text }))
+                                    .tooltip(super::widgets::tooltip(
+                                        "Compact: the items found as titles alone, without thumbnails",
+                                        t,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_all_search_compact(cx))),
+                            )
+                        }),
                 )
                 .into_any_element()
         });

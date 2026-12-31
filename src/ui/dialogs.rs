@@ -481,6 +481,10 @@ impl PlayerView {
                     self.playlist_key_play(window, cx);
                 }
             }
+            "collection_filter" if self.searching_all_collections(cx) => {
+                self.open_collections_search_hit(window, cx);
+                cx.notify();
+            }
             "collection_filter" => {
                 // As Enter in the list: the playlist selected (or the first found).
                 window.focus(&self.collection_panel.focus);
