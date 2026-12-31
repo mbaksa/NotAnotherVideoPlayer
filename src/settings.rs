@@ -982,6 +982,8 @@ pub struct Settings {
     /// The picture beside a playlist (collection panel) or an item (the
     /// playlist) under the pointer, by the side thumbnail modes.
     pub collection_hover_picture: HoverPicture,
+    /// The playlist's filter searches every playlist's items.
+    pub playlist_filter_all: bool,
     pub playlist_hover_picture: HoverPicture,
     pub collection_order_locked: bool,
     /// Playlists whose sub-playlists are folded away in the collection panel.
@@ -1333,6 +1335,7 @@ impl Default for Settings {
             collection_panel_thumbnails: PlaylistThumbnails::StaticInline,
             collection_compact_rows: false,
             collection_hover_picture: HoverPicture::default(),
+            playlist_filter_all: false,
             playlist_hover_picture: HoverPicture::default(),
             collection_order_locked: false,
             collection_collapsed: Vec::new(),

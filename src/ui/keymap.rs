@@ -181,7 +181,8 @@ commands! {
         ToggleTimelineBitrateAudio, "Toggle timeline audio bitrate overlay", ["secondary-alt-shift-a"];
         ToggleAutomaticVideoBitrate, "Analyze video bitrate automatically on playback", [];
         TogglePlaylistScrubBitrate, "Show bitrate while scrubbing playlist items", ["secondary-alt-b"];
-        PlaylistFilter, "Filter playlist", ["f3"];
+        PlaylistFilter, "Filter playlist (again: all playlists)", ["f3"];
+        CollectionFilter, "Search playlists", ["shift-f3"];
         PlaylistExpandAllGroups, "Expand all playlist groups", [];
         PlaylistCollapseAllGroups, "Collapse all playlist groups", [];
         ToggleMenubar, "Show / hide menu bar", ["secondary-alt-m"];
@@ -268,7 +269,7 @@ pub fn apply(cx: &mut App, overrides: &BTreeMap<String, Vec<String>>) {
                 bindings.push((c.bind)(k, Some("BitrateAnalysis")));
             } else if c.id == "ShowBarcodeStatistics" {
                 bindings.push((c.bind)(k, Some("BarcodeStatistics")));
-            } else if c.id == "PlaylistFilter" {
+            } else if matches!(c.id, "PlaylistFilter" | "CollectionFilter") {
                 bindings.push((c.bind)(k, Some(PLAYLIST_CTX)));
                 bindings.push((c.bind)(k, Some("EditingText")));
             }

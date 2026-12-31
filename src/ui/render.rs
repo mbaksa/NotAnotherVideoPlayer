@@ -2874,8 +2874,38 @@ impl PlayerView {
                 .size(px(26.)),
             );
 
+        let all = self.settings.playlist_filter_all;
         let search_row = filter_input.map(|input| {
-            div().px_2().py_1().border_b_1().border_color(t.chrome_border).child(input).into_any_element()
+            div()
+                .px_2()
+                .py_1()
+                .flex()
+                .items_center()
+                .gap_1()
+                .border_b_1()
+                .border_color(t.chrome_border)
+                .child(div().flex_1().min_w_0().child(input))
+                .child(
+                    div()
+                        .id("pl-filter-all")
+                        .flex_none()
+                        .px_2()
+                        .py(px(3.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(if all { t.accent } else { t.border })
+                        .bg(if all { t.accent_soft } else { t.surface_alt })
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .child("All playlists")
+                        .tooltip(super::widgets::tooltip(
+                            &keymap::hint("Search the items of every playlist", &PlaylistFilter),
+                            t,
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_filter_all(cx))),
+                )
+                .into_any_element()
         });
         let current = self.playlist.current;
         let drop_at = self.pl_drop;
@@ -3710,7 +3740,9 @@ impl PlayerView {
             this.drop_playlist_items(&d.ids, at, cx);
         }));
 
-        let body: AnyElement = if count == 0 && total_count == 0 {
+        let body: AnyElement = if self.searching_all(cx) {
+            self.render_all_search(cx)
+        } else if count == 0 && total_count == 0 {
             div()
                 .id("empty-playlist-drop")
                 .flex_1()

@@ -1174,6 +1174,20 @@ impl PlayerView {
         cx.notify();
     }
 
+    /// Shift+F3: the collection panel open, its filter open and typed in.
+    pub(super) fn focus_collection_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.collection_panel.open {
+            self.toggle_collection_panel(window, cx);
+        }
+        if !self.collection_panel.filter_open {
+            return self.toggle_collection_filter(window, cx);
+        }
+        if let Some(input) = self.inputs.get("collection_filter").cloned() {
+            window.focus(&input.focus_handle(cx));
+        }
+        cx.notify();
+    }
+
     pub(super) fn toggle_collection_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_playlist_pan();
         self.collection_panel.clear_scrub();

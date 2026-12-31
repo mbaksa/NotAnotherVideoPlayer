@@ -474,6 +474,7 @@ impl PlayerView {
                 // Valid values were already applied by on_input_changed.
                 cx.notify();
             }
+            "playlist_filter" if self.searching_all(cx) => self.open_all_search_hit(window, cx),
             "playlist_filter" => {
                 if !self.visible_playlist_indices(cx).is_empty() {
                     self.playlist_focus_list(window, cx);

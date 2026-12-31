@@ -880,6 +880,8 @@ pub struct PlayerView {
     pub playlist_hovered: Option<u64>,
     pub playlist_filter_open: bool,
     playlist_filter_cache: RefCell<playlist::FilterCache>,
+    /// The filter's results across every playlist ("All playlists").
+    pub(super) all_search: super::search_all::AllSearch,
     pub ab_loop: (Option<f64>, Option<f64>),
     pub loop_file: bool,
     /// Loop File as it was before an image sequence set its own.
@@ -1498,6 +1500,7 @@ impl PlayerView {
             playlist_hovered: None,
             playlist_filter_open: false,
             playlist_filter_cache: Default::default(),
+            all_search: Default::default(),
             ab_loop: (None, None),
             loop_file: false,
             loop_before_sequences: None,
@@ -3484,10 +3487,11 @@ impl PlayerView {
             self.toggle_collection_filter(window, cx);
             return;
         }
+        // Open: F3 again switches between the playing playlist and all of them.
         if self.playlist_filter_open && self.playlist_shown() {
-            self.playlist_filter_open = false;
-            window.focus(&self.playlist_focus);
-            cx.notify();
+            self.toggle_filter_all(cx);
+            let input = self.input("playlist_filter", "Filter playlist…", window, cx);
+            window.focus(&input.focus_handle(cx));
             return;
         }
         if !self.playlist_enabled() {
@@ -3674,6 +3678,17 @@ impl PlayerView {
             )
         {
             return false;
+        }
+        // Typing in the playlist's filter over every playlist: the keys move
+        // through what was found.
+        if matches!(key.as_str(), "up" | "down" | "pageup" | "pagedown")
+            && !m.shift
+            && self.searching_all(cx)
+            && self.inputs.get("playlist_filter").is_some_and(|i| i.focus_handle(cx).is_focused(window))
+            && self.all_search_key(&key, cx)
+        {
+            cx.stop_propagation();
+            return true;
         }
         // Typing in the playlists' filter: up and down (and pages) move
         // through the playlists found, so Enter takes the one chosen.
@@ -11217,6 +11232,7 @@ impl PlayerView {
             PlaylistUndoReorder => |this, w, cx| this.replay_history_shortcut(false, w, cx),
             PlaylistRedoReorder => |this, w, cx| this.replay_history_shortcut(true, w, cx),
             PlaylistFilter => |this, w, cx| this.playlist_focus_filter(w, cx),
+            CollectionFilter => |this, w, cx| this.focus_collection_filter(w, cx),
             ToggleMenubar => |this, _w, cx| {
                 this.settings.show_menubar = !this.settings.show_menubar;
                 this.settings.save();

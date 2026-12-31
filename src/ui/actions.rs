@@ -154,6 +154,7 @@ actions!(
         PlaylistUndoReorder,
         PlaylistRedoReorder,
         PlaylistFilter,
+        CollectionFilter,
         ToggleMenubar,
         ToggleControlsBeside,
         ToggleControlsAutohide,
