@@ -245,30 +245,87 @@ pub fn backdrop_colors(backdrop: Backdrop) -> ([u8; 3], [u8; 3]) {
     }
 }
 
+const AGX_MIN_EV: f32 = -12.473_93;
+const AGX_MAX_EV: f32 = 4.026_069;
+const AGX_INSET: [[f32; 3]; 3] = [
+    [0.842_479_06, 0.078_433_6, 0.079_223_745],
+    [0.042_328_242, 0.878_468_6, 0.079_166_13],
+    [0.042_375_654, 0.078_433_6, 0.879_143],
+];
+const AGX_OUTSET: [[f32; 3]; 3] = [
+    [1.196_879, -0.098_020_88, -0.099_029_74],
+    [-0.052_896_85, 1.151_903_1, -0.098_961_18],
+    [-0.052_971_635, -0.098_043_45, 1.151_073_7],
+];
+
+fn mul3(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
+}
+
+/// AgX's curve for one channel (after the inset matrix): log2 encoded
+/// between its exposures, then its sigmoid.
+fn agx_curve(x: f32) -> f32 {
+    let x = (x.max(1e-10).log2().clamp(AGX_MIN_EV, AGX_MAX_EV) - AGX_MIN_EV) / (AGX_MAX_EV - AGX_MIN_EV);
+    let (x2, x4) = (x * x, x * x * x * x);
+    15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
+}
+
 /// Blender's AgX view transform (the "minimal AgX" fit of its curve):
 /// linear Rec.709 light to display sRGB, 0–1.
+#[cfg_attr(not(test), allow(dead_code))]
 fn agx(c: [f32; 3]) -> [f32; 3] {
-    const MIN_EV: f32 = -12.473_93;
-    const MAX_EV: f32 = 4.026_069;
-    let inset = [
-        [0.842_479_06, 0.078_433_6, 0.079_223_745],
-        [0.042_328_242, 0.878_468_6, 0.079_166_13],
-        [0.042_375_654, 0.078_433_6, 0.879_143],
-    ];
-    let outset = [
-        [1.196_879, -0.098_020_88, -0.099_029_74],
-        [-0.052_896_85, 1.151_903_1, -0.098_961_18],
-        [-0.052_971_635, -0.098_043_45, 1.151_073_7],
-    ];
-    let mul = |m: [[f32; 3]; 3], v: [f32; 3]| [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2]);
-    let v = mul(inset, c).map(|x| {
-        let x = (x.max(1e-10).log2().clamp(MIN_EV, MAX_EV) - MIN_EV) / (MAX_EV - MIN_EV);
-        let (x2, x4) = (x * x, x * x * x * x);
-        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
-    });
     // The curve's output is display-encoded already (its 2.2 power and the
     // screen's sRGB nearly cancel).
-    mul(outset, v).map(|x| x.clamp(0.0, 1.0))
+    mul3(&AGX_OUTSET, mul3(&AGX_INSET, c).map(agx_curve)).map(|x| x.clamp(0.0, 1.0))
+}
+
+/// [`agx_curve`] by table: a float's bits from its exponent and its top
+/// `AGX_BITS` mantissa bits pick an entry (the curve goes by log2, which
+/// those follow), the rest of the mantissa interpolates. Within 1e-4 of the
+/// curve, about five times faster than log2 and the polynomial.
+struct AgxTable {
+    entries: Vec<f32>,
+    /// The first entry's bits (shifted), and the curve's ends.
+    base: u32,
+    low: f32,
+    high: f32,
+}
+
+const AGX_BITS: u32 = 8;
+const AGX_SHIFT: u32 = 23 - AGX_BITS;
+
+impl AgxTable {
+    fn get() -> &'static Self {
+        static TABLE: std::sync::OnceLock<AgxTable> = std::sync::OnceLock::new();
+        TABLE.get_or_init(|| {
+            let (lo, hi) = (AGX_MIN_EV.exp2(), AGX_MAX_EV.exp2());
+            let base = lo.to_bits() >> AGX_SHIFT;
+            let last = (hi.to_bits() >> AGX_SHIFT) + 1;
+            let entries = (base..=last).map(|k| agx_curve(f32::from_bits(k << AGX_SHIFT))).collect();
+            Self { entries, base, low: lo, high: hi }
+        })
+    }
+
+    #[inline]
+    fn curve(&self, x: f32) -> f32 {
+        if x.is_nan() || x <= self.low {
+            return self.entries[0];
+        }
+        if x >= self.high {
+            return agx_curve(self.high);
+        }
+        let bits = x.to_bits();
+        let i = ((bits >> AGX_SHIFT) - self.base) as usize;
+        let frac = (bits & ((1 << AGX_SHIFT) - 1)) as f32 / (1 << AGX_SHIFT) as f32;
+        let (a, b) = (self.entries[i], self.entries[i + 1]);
+        a + (b - a) * frac
+    }
+
+    /// [`agx`] with the curve by table.
+    #[inline]
+    fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+        mul3(&AGX_OUTSET, mul3(&AGX_INSET, c).map(|x| self.curve(x))).map(|x| x.clamp(0.0, 1.0))
+    }
 }
 
 /// Linear-light RGBA floats (EXR: alpha premultiplied, as OpenEXR stores
@@ -318,9 +375,10 @@ fn encode_rows(
     let (a, b) = (lin(a8), lin(b8));
     let size = square(w, h);
     let encode = |v: f32| table[((v.clamp(0.0, 1.0) * (SRGB_STEPS - 1) as f32) + 0.5) as usize];
-    let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+    let threads = std::thread::available_parallelism().map(|n| n.get().min(16)).unwrap_or(4);
     let rows_each = h.div_ceil(threads).max(1);
     let read = &read;
+    let agx_table = AgxTable::get();
     std::thread::scope(|s| {
         for (chunk_index, chunk) in bytes.chunks_mut(dst_stride * rows_each).enumerate() {
             s.spawn(move || {
@@ -337,9 +395,13 @@ fn encode_rows(
                         let alpha_v = if alpha { f(3).clamp(0.0, 1.0) } else { 1.0 };
                         let checker = (x / size + y / size).is_multiple_of(2);
                         let o = &mut row[x * 4..x * 4 + 4];
+                        // Values are 0..1 here, so adding a half and truncating
+                        // rounds (`round` is a libm call on baseline x86-64).
+                        let byte = |v: f32| (v * 255.0 + 0.5) as u8;
+                        let unpremultiply = if alpha_v > 0.0 { 1.0 / alpha_v } else { 0.0 };
                         if keep {
                             // EXR color is premultiplied: taken out here.
-                            let color = |c: usize| if alpha_v > 0.0 { f(c) / alpha_v } else { 0.0 };
+                            let color = |c: usize| f(c) * unpremultiply;
                             match view {
                                 LinearView::Standard => {
                                     for (c, o) in o[..3].iter_mut().enumerate() {
@@ -347,13 +409,13 @@ fn encode_rows(
                                     }
                                 }
                                 LinearView::AgX => {
-                                    let shown = agx([color(0), color(1), color(2)]);
+                                    let shown = agx_table.apply([color(0), color(1), color(2)]);
                                     for (o, v) in o[..3].iter_mut().zip(shown) {
-                                        *o = (v * 255.0).round().clamp(0.0, 255.0) as u8;
+                                        *o = byte(v);
                                     }
                                 }
                             }
-                            o[3] = (alpha_v * 255.0).round() as u8;
+                            o[3] = byte(alpha_v);
                             continue;
                         }
                         match view {
@@ -366,13 +428,13 @@ fn encode_rows(
                             LinearView::AgX => {
                                 let bg = if checker { a8 } else { b8 };
                                 let shown = if alpha_v > 0.0 {
-                                    agx([f(0) / alpha_v, f(1) / alpha_v, f(2) / alpha_v])
+                                    agx_table.apply([f(0), f(1), f(2)].map(|v| v * unpremultiply))
                                 } else {
                                     [0.0; 3]
                                 };
                                 for c in 0..3 {
-                                    let v = shown[c] * 255.0 * alpha_v + bg[c] as f32 * (1.0 - alpha_v);
-                                    o[c] = v.round().clamp(0.0, 255.0) as u8;
+                                    let v = shown[c] * alpha_v + bg[c] as f32 / 255.0 * (1.0 - alpha_v);
+                                    o[c] = byte(v.clamp(0.0, 1.0));
                                 }
                             }
                         }
@@ -527,6 +589,14 @@ mod tests {
         encode_linear(&px, 32, &mut out, 8, 2, 1, true, None, LinearView::Standard);
         assert_eq!(&out, &[127, 127, 127, 255, 255, 255, 255, 128]);
         // AgX: mid grey (0.18) near the middle, and 1.0 well short of white.
+        // The table follows the curve closely everywhere.
+        let table = AgxTable::get();
+        let mut worst = 0f32;
+        for i in 0..200_000 {
+            let x = (i as f32 / 10_000. - 14.).exp2();
+            worst = worst.max((table.curve(x) - agx_curve(x)).abs());
+        }
+        assert!(worst < 1e-4, "{worst}");
         let grey = agx([0.18; 3])[0];
         assert!((0.42..0.52).contains(&grey), "{grey}");
         assert!(agx([1.0; 3])[0] < 0.85);
