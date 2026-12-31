@@ -8,7 +8,6 @@
 use super::player::PlayerView;
 use super::render::{audio_zoom_preview, playlist_side_display_dimensions};
 use super::widgets::format_time;
-use crate::settings::PlaylistThumbnails;
 use gpui::{
     AnyElement, Bounds, Context, Hsla, IntoElement, ParentElement, Pixels, Styled, Window, canvas, deferred, div,
     point, px, size,
@@ -154,12 +153,11 @@ impl PlayerView {
         });
         let mode = super::playlist_thumbnails::PlaylistPreviews::mode(&self.settings);
         let shows = self.hover_picture_allowed(false);
-        let static_side_row =
-            if mode == PlaylistThumbnails::InlineSide && window.is_window_hovered() && shows && self.drag.is_none() {
-                self.playlist_item_at(window.mouse_position())
-            } else {
-                None
-            };
+        let static_side_row = if mode.side() && window.is_window_hovered() && shows && self.drag.is_none() {
+            self.playlist_item_at(window.mouse_position())
+        } else {
+            None
+        };
         let side_thumbnails = mode.side() && shows;
         if !self.playlist_shown()
             || self.dialog.is_some()

@@ -3092,7 +3092,10 @@ impl PlayerView {
                         .collect();
                     this.cache_badges.set_background(all);
                 }
-                if super::playlist_thumbnails::PlaylistPreviews::mode(&this.settings).inline() {
+                // Rows' own pictures: shown in them, or (side preview on hover)
+                // beside them for an item without filmstrip pictures.
+                let mode = super::playlist_thumbnails::PlaylistPreviews::mode(&this.settings);
+                if mode.inline() || mode == PlaylistThumbnails::Hover {
                     use super::playlist_thumbnails::{PREFETCH_ROWS, RepresentativeRow};
                     let row = |i| {
                         item_at(i)
