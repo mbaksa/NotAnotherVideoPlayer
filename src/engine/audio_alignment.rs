@@ -1737,6 +1737,12 @@ fn same_clock(a: &Source, b: &Source) -> bool {
     a.camera == b.camera && a.clock_run == b.clock_run
 }
 
+/// Recording `i` sits where its own camera's clock put it, nothing more.
+fn clock_only(sources: &[Source], i: usize) -> bool {
+    let clip = &sources[i].clip;
+    clip.timestamp_aligned && clip.confidence.is_none() && !clip.file_name_time
+}
+
 /// Whether the clock that placed recording `i` is tied to the timeline by
 /// a sure match: another recording on it found by sound (`ISLAND_MATCH` or
 /// more, not cut together). A clock tied by a weak match (BFS: a desk's
@@ -2663,11 +2669,26 @@ fn assemble(
                 // places (a camera whose clock was lost). Idea Knockout: the
                 // Zoom's takes after the first found the A6500's clips.
                 place_by_recording_times(sources);
-                let waiting = sources.iter().any(|s| !s.clip.placed() && s.features.is_some());
-                let more: Vec<usize> = (0..sources.len())
+                let waiting = (0..sources.len())
+                    .any(|i| sources[i].features.is_some() && (!sources[i].clip.placed() || clock_only(sources, i)));
+                let mut more: Vec<usize> = (0..sources.len())
                     .filter(|&i| sources[i].clip.timestamp_aligned && !clock_anchors.contains(&i))
                     .filter(|&i| clock_is_tied(sources, i))
                     .collect();
+                // One device's clock at a time, the reference's first, then
+                // the one with most such clips: the other devices' clips
+                // their own clock placed are then looked for by sound near
+                // there, rather than all anchoring and nothing being looked
+                // for (Idea Knockout: the gimbal beside the Zoom's takes).
+                let camera = more
+                    .iter()
+                    .find(|&&i| sources[i].camera == sources[reference].camera)
+                    .or_else(|| {
+                        more.iter()
+                            .max_by_key(|&&i| more.iter().filter(|&&j| sources[j].camera == sources[i].camera).count())
+                    })
+                    .map(|&i| sources[i].camera.clone());
+                more.retain(|&i| Some(&sources[i].camera) == camera.as_ref());
                 if !waiting || more.is_empty() {
                     break;
                 }
@@ -2683,14 +2704,26 @@ fn assemble(
             continue;
         }
         let anchor_group = &sources[anchor].group;
-        let candidates: Vec<usize> = (0..sources.len())
-            .filter(|&i| !sources[i].clip.placed())
+        // Once clocks anchor, recordings their own clock alone placed are
+        // looked for too, near where it put them: Idea Knockout's gimbal
+        // clips were found from the Zoom's later takes only by hand.
+        let jobs: Vec<(usize, usize, Option<i64>)> = (0..sources.len())
             .filter(|&i| anchor == reference || sources[i].group != *anchor_group)
+            .filter_map(|i| {
+                if !sources[i].clip.placed() {
+                    Some((anchor, i, None))
+                } else if !clock_anchors.is_empty() && !clock_anchors.contains(&i) && clock_only(sources, i) {
+                    Some((anchor, i, Some(sources[i].clip.start - sources[anchor].clip.start)))
+                } else {
+                    None
+                }
+            })
             .collect();
+        let candidates: Vec<usize> = jobs.iter().map(|j| j.1).collect();
         // Paired on several threads, then placed in turn (a pairing reads
         // only the anchor and the candidate), so the timeline can be
         // watched filling.
-        let pairings = pair_each(sources, anchor, &candidates, directory);
+        let pairings = pair_jobs(sources, &jobs, directory);
         for (index, found) in candidates.into_iter().zip(pairings) {
             if let Some(found) = found
                 && !clashes(sources, index, sources[anchor].clip.start + found.offset, on_timeline)
