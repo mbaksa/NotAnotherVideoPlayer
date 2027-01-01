@@ -169,7 +169,7 @@ actions!(
         ToggleControlsAutohide,
         JumpToTime,
         TogglePreciseTime,
-        ZoomTimeline,
+        ZoomSeekBar,
         CycleAspect,
         CycleDeinterlace,
         ToggleHwdec,

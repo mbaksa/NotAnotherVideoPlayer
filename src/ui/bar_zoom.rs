@@ -4,7 +4,7 @@
 //! then moves along, and a scroll bar under the track shows the stretch
 //! seen. Ctrl+drag on the bar moves the stretch (its edges zoom), and so
 //! do its edges on the whole-file strips and the scroll bar without Ctrl;
-//! View › Zoom Timeline zooms to this run's last zoom (or half the file).
+//! View › Zoom Seek Bar zooms to this run's last zoom (or half the file).
 //! It stays a seek bar: the picture strips above (filmstrip, barcode,
 //! waveform, bitrate) still show the whole file, with the stretch seen
 //! outlined on them.
@@ -43,7 +43,7 @@ pub struct BarZoom {
     /// The pointer is on an edge of the stretch shown (a resize cursor), or
     /// Ctrl is held over a zoomed bar (a hand).
     pub cursor: Option<gpui::CursorStyle>,
-    /// This run's last zoom, for View › Zoom Timeline (not kept across runs).
+    /// This run's last zoom, for View › Zoom Seek Bar (not kept across runs).
     last_span: Option<f64>,
 }
 
@@ -179,7 +179,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    /// View › Zoom Timeline: zoomed (this run's last zoom, else half the
+    /// View › Zoom Seek Bar: zoomed (this run's last zoom, else half the
     /// file) around the playhead, or back to the whole file.
     pub(super) fn bar_zoom_toggle(&mut self, cx: &mut Context<Self>) {
         if self.bar_zoom.view.is_some() {

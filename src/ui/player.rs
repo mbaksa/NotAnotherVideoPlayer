@@ -11431,7 +11431,7 @@ impl PlayerView {
             ToggleControlsBeside => |this, _w, cx| this.toggle_controls_beside(cx),
             ToggleControlsAutohide => |this, _w, cx| this.toggle_controls_autohide(cx),
             JumpToTime => |this, w, cx| this.show_dialog(Dialog::JumpTo, w, cx),
-            ZoomTimeline => |this, _w, cx| this.bar_zoom_toggle(cx),
+            ZoomSeekBar => |this, _w, cx| this.bar_zoom_toggle(cx),
             TogglePreciseTime => |this, _w, cx| {
                 this.settings.precise_time = !this.settings.precise_time;
                 let on = this.settings.precise_time;

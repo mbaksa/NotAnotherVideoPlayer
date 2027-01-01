@@ -1323,7 +1323,7 @@ impl PlayerView {
             M::action("Control Bar in Its Own Window", |this, _, cx| this.toggle_controls_window(cx))
                 .checked(self.controls_detached()),
             act("Precise Time", TogglePreciseTime).checked(self.settings.precise_time),
-            act("Zoom Timeline", ZoomTimeline).checked(self.bar_view().1 < 1.0),
+            act("Zoom Seek Bar", ZoomSeekBar).checked(self.bar_view().1 < 1.0),
             M::action("Collection panel", |this, w, cx| {
                 this.track_fullscreen(w);
                 let was_enabled = this.playlist_enabled();

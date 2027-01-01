@@ -91,7 +91,7 @@ commands! {
         PreviousChapter, "Previous chapter", ["pageup"];
         JumpToTime, "Jump to time or frame…", ["secondary-t", "secondary-g"];
         TogglePreciseTime, "Precise time (to the frame)", [];
-        ZoomTimeline, "Zoom the seek bar", [];
+        ZoomSeekBar, "Zoom the seek bar", [];
         Seek0, "Jump to start", ["0", "home"];
         Seek1, "Jump to 10 %", ["1"];
         Seek2, "Jump to 20 %", ["2"];
