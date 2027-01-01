@@ -827,6 +827,66 @@ impl Default for VideoAdjust {
     }
 }
 
+/// The picture's color and enhancement (Effects & Filters › Picture),
+/// set per file, folder, playlist… like the color transform
+/// (`media_overrides`), or in general; the geometry (flips, rotation,
+/// crop) stays with what plays (`VideoAdjust`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PictureAdjust {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub gamma: f32,
+    pub hue: f32,
+    pub sharpen: f32,
+    pub denoise: bool,
+    pub grayscale: bool,
+    pub negate: bool,
+}
+
+impl Default for PictureAdjust {
+    fn default() -> Self {
+        let a = VideoAdjust::default();
+        Self {
+            brightness: a.brightness,
+            contrast: a.contrast,
+            saturation: a.saturation,
+            gamma: a.gamma,
+            hue: a.hue,
+            sharpen: a.sharpen,
+            denoise: a.denoise,
+            grayscale: a.grayscale,
+            negate: a.negate,
+        }
+    }
+}
+
+impl PictureAdjust {
+    /// Nothing changed.
+    pub fn is_neutral(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl VideoAdjust {
+    /// These geometry settings with `p`'s color and enhancement.
+    pub fn with_picture(&self, p: &PictureAdjust) -> Self {
+        Self {
+            brightness: p.brightness,
+            contrast: p.contrast,
+            saturation: p.saturation,
+            gamma: p.gamma,
+            hue: p.hue,
+            sharpen: p.sharpen,
+            denoise: p.denoise,
+            grayscale: p.grayscale,
+            negate: p.negate,
+            ..self.clone()
+        }
+    }
+}
+
 pub const EQ_BANDS: [f32; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -902,6 +962,8 @@ pub struct EngineConfig {
     pub lut_dir: std::path::PathBuf,
     /// A creative look after the transform (`color::with_style`).
     pub creative_style: super::color::Style,
+    /// The picture's color and enhancement (a file's own, or the general).
+    pub picture: PictureAdjust,
 }
 
 impl Default for EngineConfig {
@@ -937,6 +999,7 @@ impl Default for EngineConfig {
             color_transform: Default::default(),
             log_exposure: 0.0,
             creative_style: Default::default(),
+            picture: Default::default(),
             lut_dir: std::env::temp_dir().join("navp-luts"),
         }
     }

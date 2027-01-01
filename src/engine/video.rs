@@ -444,7 +444,9 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
     // description, serial, picture shape, and graph.
     let mut front: Option<FrontGraph> = None;
     let mut adj_gen = u64::MAX;
-    let mut adj = VideoAdjust::default();
+    // The geometry the player sets (flips, rotation, crop); the picture's
+    // color and enhancement come with the file's settings (`cfg.picture`).
+    let mut geometry = VideoAdjust::default();
     let frame_dur =
         if info.frame_rate.num > 0 && info.frame_rate.den > 0 { 1.0 / av::q2d(info.frame_rate) } else { 0.0 };
     let mut reported_fmt = false;
@@ -691,7 +693,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             let g = ctx.controls.video_adjust.lock();
             if g.0 != adj_gen {
                 adj_gen = g.0;
-                adj = g.1.clone();
+                geometry = g.1.clone();
             }
         }
         cfg_check = cfg_check.wrapping_add(1);
@@ -700,6 +702,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             settings_gen = now_gen;
             cfg = config();
         }
+        let adj = geometry.with_picture(&cfg.picture);
         saw_interlaced |= frame.raw().flags & ff::AV_FRAME_FLAG_INTERLACED as c_int != 0;
         let t = ctx.controls.decode_size();
         if t != pending_target.0 {

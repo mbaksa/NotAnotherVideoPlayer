@@ -7,7 +7,7 @@ use super::widgets::{SCROLLBAR_W, format_size, format_time, icon, parse_time, sc
 use crate::app_name::APP_DISPLAY_NAME;
 use crate::engine::{
     self, Anime4KMode, Anime4KQuality, AudioFx, ChannelMode, Deinterlace, EQ_BANDS, HwDecode, ScaleQuality, TrackKind,
-    Upscaler, VideoAdjust, disc,
+    Upscaler, disc,
 };
 use crate::fuzzy::{SearchField, SearchQuery};
 use crate::icons::Icon;
@@ -791,7 +791,9 @@ impl PlayerView {
                 .id("modal-backdrop")
                 .absolute()
                 .inset_0()
-                .bg(t.backdrop)
+                // Effects & Filters leaves the picture as it is: it is
+                // what the user is adjusting.
+                .when(!matches!(self.dialog, Some(Dialog::Effects(_))), |d| d.bg(t.backdrop))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1012,7 +1014,7 @@ impl PlayerView {
         .into_any_element()
     }
 
-    fn section(&self, title: &str) -> AnyElement {
+    pub(super) fn section(&self, title: &str) -> AnyElement {
         div()
             .pt_4()
             .pb_1()
@@ -1023,7 +1025,7 @@ impl PlayerView {
             .into_any_element()
     }
 
-    fn row(&self, label: &str, desc: Option<&str>, control: AnyElement) -> AnyElement {
+    pub(super) fn row(&self, label: &str, desc: Option<&str>, control: AnyElement) -> AnyElement {
         self.aligned_row(label, desc, control, false)
     }
 
@@ -1138,7 +1140,7 @@ impl PlayerView {
             .into_any_element()
     }
 
-    fn toggle_row(
+    pub(super) fn toggle_row(
         &self,
         id: &str,
         label: &str,
@@ -7752,117 +7754,7 @@ impl PlayerView {
                     ));
             }
             2 => {
-                let a = self.video_adjust.clone();
-                let adj_slider = |this: &Self,
-                                  id: &'static str,
-                                  label: &str,
-                                  value: f32,
-                                  lo: f32,
-                                  hi: f32,
-                                  set: fn(&mut VideoAdjust, f32),
-                                  cx: &mut Context<Self>| {
-                    this.row(
-                        &format!("{label}  {value:.2}"),
-                        None,
-                        div()
-                            .w(px(260.))
-                            .child(this.slider(
-                                id,
-                                (value - lo) / (hi - lo),
-                                false,
-                                this.theme,
-                                move |this, v, _, cx| {
-                                    let mut adj = this.video_adjust.clone();
-                                    set(&mut adj, ((lo + v * (hi - lo)) * 100.0).round() / 100.0);
-                                    this.set_video_adjust(adj, cx);
-                                },
-                                cx,
-                            ))
-                            .into_any_element(),
-                    )
-                };
-                c = c
-                    .child(self.section("Color"))
-                    .child(adj_slider(
-                        self,
-                        "brightness",
-                        "Brightness",
-                        a.brightness,
-                        -1.0,
-                        1.0,
-                        |a, v| a.brightness = v,
-                        cx,
-                    ))
-                    .child(adj_slider(self, "contrast", "Contrast", a.contrast, 0.0, 2.0, |a, v| a.contrast = v, cx))
-                    .child(adj_slider(
-                        self,
-                        "saturation",
-                        "Saturation",
-                        a.saturation,
-                        0.0,
-                        3.0,
-                        |a, v| a.saturation = v,
-                        cx,
-                    ))
-                    .child(adj_slider(self, "gamma", "Gamma", a.gamma, 0.1, 3.0, |a, v| a.gamma = v, cx))
-                    .child(adj_slider(self, "hue", "Hue (°)", a.hue, -180.0, 180.0, |a, v| a.hue = v, cx))
-                    .child(self.section("Enhancement"))
-                    .child(adj_slider(self, "sharpen", "Sharpen", a.sharpen, 0.0, 2.0, |a, v| a.sharpen = v, cx))
-                    .child(self.toggle_row(
-                        "denoise",
-                        "Reduce noise",
-                        None,
-                        a.denoise,
-                        |this, cx| {
-                            let mut adj = this.video_adjust.clone();
-                            adj.denoise = !adj.denoise;
-                            this.set_video_adjust(adj, cx)
-                        },
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        "gray",
-                        "Grayscale",
-                        None,
-                        a.grayscale,
-                        |this, cx| {
-                            let mut adj = this.video_adjust.clone();
-                            adj.grayscale = !adj.grayscale;
-                            this.set_video_adjust(adj, cx)
-                        },
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        "negate",
-                        "Invert colors",
-                        None,
-                        a.negate,
-                        |this, cx| {
-                            let mut adj = this.video_adjust.clone();
-                            adj.negate = !adj.negate;
-                            this.set_video_adjust(adj, cx)
-                        },
-                        cx,
-                    ))
-                    .child(div().pt_3().child(self.text_button(
-                        "adj-reset",
-                        "Reset picture",
-                        false,
-                        |this, _, _, cx| {
-                            let keep = this.video_adjust.clone();
-                            this.set_video_adjust(
-                                VideoAdjust {
-                                    rotation: keep.rotation,
-                                    hflip: keep.hflip,
-                                    vflip: keep.vflip,
-                                    crop: keep.crop,
-                                    ..Default::default()
-                                },
-                                cx,
-                            );
-                        },
-                        cx,
-                    )));
+                c = c.child(self.picture_pane(cx));
             }
             _ => {
                 let ad = self.player.audio_delay();

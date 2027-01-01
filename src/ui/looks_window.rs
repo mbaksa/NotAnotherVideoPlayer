@@ -8,7 +8,6 @@ use super::theme::Theme;
 use crate::engine::MediaSource;
 use crate::engine::color::{CpuLut, Style};
 use crate::engine::looks::{DEFAULT_AMOUNT, Look};
-use crate::media_overrides::Level;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use image::RgbaImage;
@@ -32,12 +31,27 @@ const PLAYING_EVERY: Duration = Duration::from_secs(3);
 /// At most this many LUT files of a folder are shown.
 const FOLDER_MOST: usize = 60;
 
-/// Where the looks window sets the look.
-#[derive(Clone, PartialEq)]
-pub(super) enum At {
-    Level(Level),
-    Everything,
+/// Where the looks window sets the look (the levels every inherited
+/// setting has: `levels`).
+pub(super) use super::levels::At;
+
+/// The creative look, as an inherited setting.
+fn look_own(o: &crate::media_overrides::Overrides) -> Option<Style> {
+    o.style.clone()
 }
+fn look_global(s: &crate::settings::Settings) -> Style {
+    s.creative_style.clone()
+}
+fn look_describe(v: &PlayerView, s: &Style) -> String {
+    v.look_label(s)
+}
+const LOOK: super::levels::Inherited<Style> = super::levels::Inherited {
+    a: "a look",
+    the: "the look",
+    own: look_own,
+    global: look_global,
+    describe: look_describe,
+};
 
 /// A section of the window (see `PlayerView::looks_sections`).
 #[derive(Clone, PartialEq)]
@@ -123,69 +137,30 @@ impl PlayerView {
 
     /// The levels the window offers: the media's, then everything.
     fn looks_levels(&self) -> Vec<(String, At)> {
-        let mut out: Vec<(String, At)> = match self.looks_file() {
-            Some(file) => self.override_levels(&file).into_iter().map(|(l, level)| (l, At::Level(level))).collect(),
-            None => Vec::new(),
-        };
-        out.push(("Global".into(), At::Everything));
-        out
+        self.chain_levels(self.looks_file().as_deref())
     }
 
     /// The level edited: the one chosen (while it is in the chain), else
     /// the file.
     fn looks_at(&self) -> At {
         let levels = self.looks_levels();
-        let source = self.looks_source(&levels);
-        // The one chosen, while it is in the chain that reaches the picture.
-        // (Chosen for this file: another one starts at its own level at
-        // once, not at the next tick.)
-        let file = self.looks_file();
-        if let Some(i) = self
+        let chosen = self
             .looks
             .as_ref()
-            .filter(|w| w.at_file == file)
-            .and_then(|w| w.at.as_ref())
-            .and_then(|at| levels.iter().position(|(_, a)| a == at))
-            && i <= source
-        {
-            return levels[i].1.clone();
-        }
-        // Else the file's own (the user: always the file for a new file).
-        levels.first().map_or(At::Everything, |(_, a)| a.clone())
-    }
-
-    /// Where the look that reaches the picture is set: the first level
-    /// (file first, Global last) with a look of its own.
-    fn looks_source(&self, levels: &[(String, At)]) -> usize {
-        let store = self.media_overrides.read();
-        levels
-            .iter()
-            .position(|(_, a)| match a {
-                At::Level(l) => store.get(l).style.is_some(),
-                At::Everything => true,
-            })
-            .unwrap_or(levels.len().saturating_sub(1))
+            .map(|w| super::levels::Chosen { at: w.at.clone(), file: w.at_file.clone() })
+            .unwrap_or_default();
+        self.chain_at(&levels, &chosen, self.looks_file().as_deref(), &LOOK)
     }
 
     /// A level's own look (None: it inherits).
     fn looks_own(&self, at: &At) -> Option<Style> {
-        match at {
-            At::Level(l) => self.media_overrides.read().get(l).style,
-            At::Everything => Some(self.settings.creative_style.clone()),
-        }
+        self.chain_own(at, &LOOK)
     }
 
     /// The look that applies at `at` (the level edited when None).
     pub(super) fn looks_effective(&self, at: Option<&At>) -> Style {
         let at = at.cloned().unwrap_or_else(|| self.looks_at());
-        let general = self.settings.creative_style.clone();
-        match (&at, self.looks_file()) {
-            (At::Level(level), Some(file)) => {
-                let store = self.media_overrides.read();
-                store.get(level).style.or_else(|| store.inherited(&file, level).style).unwrap_or(general)
-            }
-            _ => general,
-        }
+        self.chain_effective(&self.looks_levels(), &at, &LOOK)
     }
 
     pub(super) fn looks_set(&mut self, at: &At, value: Option<Style>, cx: &mut Context<Self>) {
@@ -494,111 +469,40 @@ impl PlayerView {
         let amount = w.amount;
         let levels = self.looks_levels();
 
-        // The chain of levels (the same icons as in the menus) from the file
-        // to Global: those up to the first with a look of its own (the one
-        // that reaches the picture) can be chosen; those beyond it would
-        // change nothing seen, so they can't. Before them, a switch for the
-        // level chosen: it takes the look from the right (above), or has
-        // its own. Adding a folder of LUTs at the right.
-        let source = self.looks_source(&levels);
-        let source_label = levels.get(source).map(|(l, _)| l.clone()).unwrap_or_default();
-        let mut chips = Vec::new();
-        let mut at_label = String::new();
-        for (i, (label, a)) in levels.into_iter().enumerate() {
-            let on = a == at;
-            let reaches = i <= source;
-            let icon = Self::level_icon(match &a {
-                At::Level(l) => Some(l),
-                At::Everything => None,
-            });
-            if on {
-                at_label = label.clone();
+        // The chain of levels from the file to Global, and the switch that
+        // takes the look from above (`levels`, as every inherited setting).
+        let choose: super::levels::ChooseFn = std::rc::Rc::new(|this, a, cx| {
+            let amount = this.looks_effective(Some(&a)).amount().or_else(|| this.looks.as_ref().map(|w| w.amount));
+            let file = this.looks_file();
+            if let Some(w) = this.looks.as_mut() {
+                w.at = Some(a);
+                w.at_file = file;
+                if let Some(amount) = amount {
+                    w.amount = amount;
+                }
             }
-            let tip = if !reaches {
-                format!("{label} · not in effect here: {source_label} has a look of its own")
-            } else if i == source {
-                format!("{label} · its look is the one seen")
-            } else {
-                // Every level before the source takes its look from it.
-                format!("{label} · takes the look from {source_label}")
-            };
-            let mut chip = icon_chip(SharedString::from(format!("looks-level-{i}")), t, on, reaches, icon, tip);
-            if reaches {
-                chip = chip.on_click(cx.listener(move |this, _, _, cx| {
-                    let amount = {
-                        let mut e = this.looks_effective(Some(&a)).amount();
-                        if e.is_none() {
-                            e = this.looks.as_ref().map(|w| w.amount);
-                        }
-                        e
-                    };
-                    let file = this.looks_file();
-                    if let Some(w) = this.looks.as_mut() {
-                        w.at = Some(a.clone());
-                        w.at_file = file;
-                        if let Some(amount) = amount {
-                            w.amount = amount;
-                        }
-                    }
-                    this.looks_tick(cx);
-                    cx.notify();
-                }));
-            } else {
-                chip = chip.cursor_default().opacity(0.35);
-            }
-            chips.push(chip.into_any_element());
-        }
-        let (from_label, from_style) = self.looks_from_above(&at);
-        let takes = own.is_none();
-        let switch = if matches!(at, At::Level(_)) {
-            let tip = if takes {
-                format!(
-                    "{at_label} takes {from_label}'s look ({}) · click to give it a look of its own, starting from that one",
-                    self.look_label(&from_style)
-                )
-            } else {
-                format!(
-                    "{at_label} has a look of its own · click to take {from_label}'s ({}) instead",
-                    self.look_label(&from_style)
-                )
-            };
-            icon_chip("looks-from-above", t, takes, true, crate::icons::Icon::Inherit, tip).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let at = this.looks_at();
-                    let value = if this.looks_own(&at).is_some() { None } else { Some(this.looks_from_above(&at).1) };
-                    this.looks_set(&at, value, cx);
-                },
-            ))
-        } else {
+            this.looks_tick(cx);
+            cx.notify();
+        });
+        let switch: super::levels::SwitchFn = std::rc::Rc::new(|this, cx| {
+            let at = this.looks_at();
+            let value = if this.looks_own(&at).is_some() { None } else { Some(this.looks_from_above(&at).1) };
+            this.looks_set(&at, value, cx);
+        });
+        let chain = self.chain_row("looks", &levels, &at, &LOOK, choose, switch, cx);
+        let at_label = levels.iter().find(|(_, a)| *a == at).map(|(l, _)| l.clone()).unwrap_or_default();
+        let (from_label, _) = self.looks_from_above(&at);
+        let level_row = div().flex().items_center().gap(px(6.)).child(chain).child(div().flex_1()).child(
             icon_chip(
-                "looks-from-above",
+                "looks-add-folder",
                 t,
                 false,
-                false,
-                crate::icons::Icon::Inherit,
-                "Global has nothing above it to take a look from".into(),
+                true,
+                crate::icons::Icon::Add,
+                "Add LUT folder… (each subfolder with LUTs comes as a folder of its own)".into(),
             )
-            .cursor_default()
-            .opacity(0.35)
-        };
-        let level_row = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(switch)
-            .child(self.scope_group(chips))
-            .child(div().flex_1())
-            .child(
-                icon_chip(
-                    "looks-add-folder",
-                    t,
-                    false,
-                    true,
-                    crate::icons::Icon::Add,
-                    "Add LUT folder… (each subfolder with LUTs comes as a folder of its own)".into(),
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.looks_pick_folder(cx))),
-            );
+            .on_click(cx.listener(|this, _, _, cx| this.looks_pick_folder(cx))),
+        );
 
         let status = match &own {
             None => format!("{at_label}: {} (from {from_label})", self.look_label(&effective)),
@@ -908,17 +812,7 @@ impl PlayerView {
     /// level above it with one, else Global (Preferences); its name and
     /// the look.
     fn looks_from_above(&self, at: &At) -> (String, Style) {
-        let levels = self.looks_levels();
-        let store = self.media_overrides.read();
-        let below = levels.iter().position(|(_, a)| a == at).map_or(levels.len(), |i| i + 1);
-        for (label, a) in &levels[below.min(levels.len())..] {
-            if let At::Level(l) = a
-                && let Some(style) = store.get(l).style
-            {
-                return (label.clone(), style);
-            }
-        }
-        ("Global".into(), self.settings.creative_style.clone())
+        self.chain_from_above(&self.looks_levels(), at, &LOOK)
     }
 
     /// Adds a folder of LUTs: a pack of them in subfolders, each with .cube

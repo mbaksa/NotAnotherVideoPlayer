@@ -18,6 +18,8 @@ pub struct MediaSettings {
     pub style: Option<super::color::Style>,
     /// Exposure compensation for log footage, in stops.
     pub exposure: Option<f32>,
+    /// Color and enhancement of the picture.
+    pub picture: Option<super::types::PictureAdjust>,
 }
 
 impl MediaSettings {
@@ -34,6 +36,9 @@ impl MediaSettings {
         }
         if let Some(ev) = self.exposure {
             cfg.log_exposure = ev;
+        }
+        if let Some(p) = &self.picture {
+            cfg.picture = p.clone();
         }
     }
 }

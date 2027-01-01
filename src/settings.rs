@@ -1216,6 +1216,9 @@ pub struct Settings {
     /// A creative look (a .cube LUT for Rec.709 pictures) after the color
     /// transform, for everything; levels can set their own.
     pub creative_style: crate::engine::color::Style,
+    /// The picture's color and enhancement for everything (Effects &
+    /// Filters › Picture, Global); levels can set their own.
+    pub picture_adjust: crate::engine::PictureAdjust,
     /// The folder whose LUTs the looks window showed (before it kept
     /// several): moved into `creative_lut_folders` when the window opens.
     pub creative_lut_folder: Option<std::path::PathBuf>,
@@ -1552,6 +1555,7 @@ impl Default for Settings {
             color_transform: Default::default(),
             log_exposure: 0.0,
             creative_style: Default::default(),
+            picture_adjust: Default::default(),
             creative_lut_folder: None,
             creative_lut_folders: Vec::new(),
             creative_looks_open: None,
@@ -1866,6 +1870,7 @@ impl Settings {
             color_transform: self.color_transform.clone(),
             log_exposure: self.log_exposure,
             creative_style: self.creative_style.clone(),
+            picture: self.picture_adjust.clone(),
             lut_dir: lut_dir(),
             ..EngineConfig::default()
         }

@@ -739,6 +739,8 @@ pub struct PlayerView {
     pub(super) keyframe_marks: super::lossless_cut::KeyframeMarks,
     /// The looks window, while open (`looks_window.rs`).
     pub(super) looks: Option<super::looks_window::LooksWindow>,
+    /// The level Effects & Filters › Picture sets (`levels`).
+    pub(super) picture_level: super::levels::Chosen,
     /// Exports waiting and running, one at a time.
     pub(super) export_queue: super::export_video::ExportQueue,
     /// The marker table's "Delete all" was clicked once: the next deletes.
@@ -1483,6 +1485,7 @@ impl PlayerView {
             export_draft: None,
             keyframe_marks: Default::default(),
             looks: None,
+            picture_level: Default::default(),
             export_queue: Default::default(),
             markers_delete_armed: false,
             playlist_back: Vec::new(),
