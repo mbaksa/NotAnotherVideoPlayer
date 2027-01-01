@@ -129,6 +129,8 @@ pub enum Icon {
     /// A setting taken from the level above (to the right in the levels'
     /// row): NAVP's own, an arrow to the right out of a bar.
     Inherit,
+    /// This picture as the playlist's: NAVP's own, a picture over list lines.
+    PlaylistThumbnail,
 }
 
 impl Icon {
@@ -222,6 +224,7 @@ impl Icon {
             Everything => "globe",
             Rename => "document-edit",
             Inherit => "navp-inherit",
+            PlaylistThumbnail => "navp-playlist-thumbnail",
             Copy => "edit-copy",
         }
     }
@@ -374,6 +377,7 @@ const ALL: &[Icon] = &[
     Icon::Everything,
     Icon::Rename,
     Icon::Inherit,
+    Icon::PlaylistThumbnail,
     Icon::Detach,
 ];
 
@@ -587,6 +591,10 @@ impl AssetSource for Assets {
             if name == "navp-inherit" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5v14"/><path d="M8 12h12.5"/><path d="M15.5 7l5 5-5 5"/></svg>"#)));
             }
+            // A picture (a hill and a sun in a frame) over the lines of a list.
+            if name == "navp-playlist-thumbnail" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2.5" width="18" height="12" rx="1.5"/><path d="M5.5 12.5l4-4 3 3 2-2 3.5 3.5"/><circle cx="16" cy="6.2" r="1.2" fill="currentColor" stroke="none"/><path d="M3 18h18M3 21.5h12"/></svg>"#)));
+            }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
@@ -681,6 +689,7 @@ impl AssetSource for Assets {
             "navp-audio-follows-video",
             "navp-skip-gaps",
             "navp-inherit",
+            "navp-playlist-thumbnail",
             "navp-sync-target",
             "navp-clock-target",
             "navp-grid-recording",

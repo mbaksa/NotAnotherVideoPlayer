@@ -423,6 +423,40 @@ impl PlayerView {
         })
     }
 
+    /// An action on the item panel's picture: a small icon on its bottom edge.
+    fn picture_action(
+        &self,
+        id: &'static str,
+        icon: Icon,
+        tip: &'static str,
+        enabled: bool,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        div()
+            .id(id)
+            .flex_none()
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.))
+            .child(super::widgets::icon(
+                icon,
+                px(14.),
+                if enabled { gpui::white() } else { gpui::white().opacity(0.35) },
+            ))
+            .tooltip(tooltip(tip, t))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(gpui::rgba(0xffffff30)))
+                    .on_click(cx.listener(move |this, _, w, cx| run(this, w, cx)))
+            })
+            .into_any_element()
+    }
+
     fn playlist_action_button(&self, index: usize, item: &MenuItem, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let (label, ic, enabled, submenu) = match item {
@@ -822,17 +856,14 @@ impl PlayerView {
     ) -> AnyElement {
         let t = self.theme;
         let mut items = menu.items.clone();
-        // The title is edited with the pencil beside it, so "Edit title"
-        // gives its place to "Reset thumbnail" (when there is one).
-        if menu.playlist_item.is_some()
-            && let Some(index) = items
-                .iter()
-                .position(|item| matches!(item, MenuItem::Action { label, .. } if label.as_ref() == "Edit title"))
-        {
-            items.remove(index);
-            if let Some(reset) = menu.playlist_item.and_then(|id| self.playlist_panel_reset_action(id)) {
-                items.insert(index, reset);
-            }
+        // The title is edited with the pencil beside it, played with the
+        // button before it, and the thumbnail's actions are on the picture:
+        // none of them takes a row.
+        if menu.playlist_item.is_some() {
+            items.retain(|item| {
+                !matches!(item, MenuItem::Action { label, .. }
+                    if matches!(label.as_ref(), "Edit title" | "Play" | "Play this item"))
+            });
         }
         let viewport = window.viewport_size();
         let mut width = self.panel_menu_width(menu, window);
@@ -1201,13 +1232,6 @@ impl PlayerView {
                 self.cache_badges.cached_waveform(&entry, t.accent).cloned()
             });
             let artwork_enabled = self.playlist_library.writable && artwork_source.is_some();
-            let set_artwork = MenuItem::action("Set as playlist thumbnail", move |this, window, cx| {
-                if let Some(preview) = &artwork_source {
-                    this.set_playlist_artwork_from_preview(preview, window, cx);
-                }
-            })
-            .icon(Icon::Screenshot)
-            .enabled(artwork_enabled);
             let (title, filename) = item.labels(crate::settings::PlaylistLabels::Both);
             let item_id = item.id;
             let title_editable = self.playlist_library.writable;
@@ -1230,76 +1254,171 @@ impl PlayerView {
                         }
                     }))
                 });
-            body = body
-                .child(
+            // The picture, whichever it is: the video's thumbnail, the sound's
+            // cover art (an image may be dropped on it), or its waveform.
+            let picture: Option<AnyElement> = if let Some((path, shown)) = cover_slot {
+                Some(
                     div()
+                        .id("item-cover-drop")
+                        .size_full()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .p_1()
-                        .when_some(scrub.as_ref().or(preview), |d, p| d.child(p.element(104., 58.)))
-                        .when_some(cover_slot, |d, (path, shown)| {
-                            d.child(
-                                div()
-                                    .id("item-cover-drop")
-                                    .w(px(104.))
-                                    .h(px(58.))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(3.))
-                                    .bg(t.surface_alt)
-                                    .when_some(shown, |d, p| d.child(p))
-                                    .tooltip(tooltip("Drop a JPEG, PNG or WebP image here to set the cover art.", t))
-                                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-                                        this.dropping = false;
-                                        this.pl_drop = None;
-                                        match paths.paths() {
-                                            [image] => this.set_cover_art_file(path.clone(), image.clone(), cx),
-                                            _ => this.osd("Choose one image for the cover art.", cx),
-                                        }
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }))
-                                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.hover)),
-                            )
-                        })
-                        .when_some(audio_preview, |d, p| d.child(p))
+                        .justify_center()
+                        .rounded(px(3.))
+                        .bg(t.surface_alt)
+                        .when_some(shown, |d, p| d.child(p))
+                        .tooltip(tooltip("Drop a JPEG, PNG or WebP image here to set the cover art.", t))
+                        .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                            this.dropping = false;
+                            this.pl_drop = None;
+                            match paths.paths() {
+                                [image] => this.set_cover_art_file(path.clone(), image.clone(), cx),
+                                _ => this.osd("Choose one image for the cover art.", cx),
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.hover))
+                        .into_any_element(),
+                )
+            } else {
+                scrub.as_ref().or(preview).map(|p| p.element(104., 58.)).or(audio_preview)
+            };
+            // Its actions, as icons along its bottom edge while the pointer is
+            // over it: back to the default (thumbnail, or no cover art), cover
+            // art from a file (sounds), this picture as the playlist's.
+            let mut actions: Vec<AnyElement> = Vec::new();
+            let writable = self.playlist_library.writable;
+            if let Some(path) = cover_path.clone() {
+                let clear_path = path.clone();
+                actions.push(self.picture_action(
+                    "item-pic-clear",
+                    Icon::Reset,
+                    "Clear cover art",
+                    cover.is_some(),
+                    move |this, _, cx| this.clear_cover_art(clear_path.clone(), cx),
+                    cx,
+                ));
+                actions.push(self.picture_action(
+                    "item-pic-file",
+                    Icon::OpenFile,
+                    "Cover art from file…",
+                    true,
+                    move |this, w, cx| this.prompt_cover_art_file(path.clone(), w, cx),
+                    cx,
+                ));
+            } else {
+                let reset = self.playlist_panel_reset_action(item_id).and_then(|m| match m {
+                    MenuItem::Action { run, .. } => Some(run),
+                    _ => None,
+                });
+                let enabled = writable && reset.is_some();
+                actions.push(self.picture_action(
+                    "item-pic-reset",
+                    Icon::Reset,
+                    "Reset thumbnail",
+                    enabled,
+                    move |this, w, cx| {
+                        if let Some(run) = &reset {
+                            run(this, w, cx);
+                        }
+                    },
+                    cx,
+                ));
+            }
+            actions.push(self.picture_action(
+                "item-pic-playlist",
+                Icon::PlaylistThumbnail,
+                "Set as playlist thumbnail",
+                artwork_enabled,
+                move |this, w, cx| {
+                    if let Some(preview) = &artwork_source {
+                        this.set_playlist_artwork_from_preview(preview, w, cx);
+                    }
+                },
+                cx,
+            ));
+            let picture = div()
+                .id("item-pic")
+                .group("item-pic")
+                .relative()
+                .w(px(104.))
+                .h(px(58.))
+                .flex_none()
+                .when_some(picture, |d, p| d.child(p))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(2.))
+                        .rounded_b(px(3.))
+                        .bg(gpui::rgba(0x000000a0))
+                        .opacity(0.)
+                        .group_hover("item-pic", |s| s.opacity(1.))
+                        .children(actions),
+                );
+            // Play (or pause the one playing), before the title.
+            let index = self.playlist.items.iter().position(|it| it.id == item_id);
+            let playing_this = index.is_some() && self.playlist.current == index && self.player.is_active();
+            let paused = self.player.paused();
+            let play_icon = if playing_this && !paused { Icon::Pause } else { Icon::Play };
+            let play_tip = if playing_this && !paused {
+                "Pause"
+            } else if playing_this {
+                "Play on"
+            } else {
+                "Play"
+            };
+            let play = div()
+                .id("item-play")
+                .flex_none()
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover))
+                .child(super::widgets::icon(play_icon, px(15.), t.text))
+                .tooltip(tooltip(play_tip, t))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if playing_this {
+                        this.toggle_play(false, w, cx);
+                    } else if let Some(index) = this.playlist.items.iter().position(|it| it.id == item_id) {
+                        this.close_menu(cx);
+                        this.play_index(index, w, cx);
+                    }
+                    cx.notify();
+                }));
+            body = body.child(
+                div().flex().items_center().gap_2().p_1().child(picture).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
                                 .flex()
-                                .flex_col()
+                                .items_center()
                                 .gap_1()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(div().min_w_0().truncate().child(title))
-                                        .child(edit_title),
-                                )
-                                .when_some(filename, |d, name| {
-                                    d.child(div().text_size(px(11.)).text_color(t.text_dim).child(name))
-                                }),
-                        ),
-                )
-                .child(self.playlist_action_button(10002, &set_artwork, cx))
-                .when_some(cover_path, |d, path| {
-                    let choose = MenuItem::action("Cover art from file…", {
-                        let path = path.clone();
-                        move |this, w, cx| this.prompt_cover_art_file(path.clone(), w, cx)
-                    })
-                    .icon(Icon::OpenFile);
-                    let clear =
-                        MenuItem::action("Clear cover art", move |this, _, cx| this.clear_cover_art(path.clone(), cx))
-                            .icon(Icon::Clear)
-                            .enabled(cover.is_some());
-                    d.child(self.playlist_action_button(10013, &choose, cx))
-                        .child(self.playlist_action_button(10014, &clear, cx))
-                });
+                                .child(play)
+                                .child(div().min_w_0().truncate().child(title))
+                                .child(edit_title),
+                        )
+                        .when_some(filename, |d, name| {
+                            d.child(div().pl(px(26.)).text_size(px(11.)).text_color(t.text_dim).child(name))
+                        }),
+                ),
+            );
         }
         let mut sequence_section = menu
             .playlist_item
