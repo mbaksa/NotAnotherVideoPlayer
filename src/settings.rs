@@ -1580,7 +1580,7 @@ impl Default for Settings {
             picture_adjust: Default::default(),
             leveling: Default::default(),
             loudness_target: -14.0,
-            loudness_most_limiting: crate::engine::loudness::MOST_LIMITING,
+            loudness_most_limiting: crate::engine::loudness::DEFAULT_MOST_LIMITING,
             show_normalization_strip: false,
             show_limiter_meter: true,
             creative_lut_folder: None,

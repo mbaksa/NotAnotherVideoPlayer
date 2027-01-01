@@ -47,8 +47,10 @@ pub struct Samples {
     pub rgb: Vec<[u8; 3]>,
 }
 
-/// At most this many samples across and down.
-const MOST: (usize, usize) = (1024, 576);
+/// At most this many samples across and down: every second pixel of a
+/// 1080p picture, every fourth of 4K (FilmCraft takes 480 × 270; more
+/// keeps the traces fine on a large scopes window).
+const MOST: (usize, usize) = (960, 540);
 
 /// Samples BGRA pixels `bgra` (rows of `stride` pixels; the picture is
 /// `width`×`height` at `pad` pixels in from the buffer's top-left), through

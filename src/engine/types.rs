@@ -1021,7 +1021,7 @@ impl Default for EngineConfig {
             picture: Default::default(),
             leveling: Default::default(),
             loudness_target: -14.0,
-            loudness_most_limiting: super::loudness::MOST_LIMITING,
+            loudness_most_limiting: super::loudness::DEFAULT_MOST_LIMITING,
             lut_dir: std::env::temp_dir().join("navp-luts"),
         }
     }

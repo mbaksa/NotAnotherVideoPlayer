@@ -36,6 +36,10 @@ pub struct Loudness {
 /// little quieter rather than sound squashed.
 pub const MOST_LIMITING: f32 = 12.0;
 
+/// How far it may by default: pressing frequent peaks by more sounds
+/// squashed (the user heard 6–12 dB as "TV sound").
+pub const DEFAULT_MOST_LIMITING: f32 = 6.0;
+
 /// The limiter's ceiling, dBTP (`limiter::CEILING`).
 pub const CEILING_DB: f32 = -1.0;
 

@@ -1,9 +1,11 @@
 //! The scopes in a window of their own (View › Scopes): waveform, RGB
 //! parade, vectorscope and histogram of the picture shown, side by side,
-//! each switched on or off in its header. The window reads the player's
-//! latest picture ten times a second and measures a new one off the UI
-//! thread (`scopes::sample`, `scopes::render`), at the size each scope has
-//! on screen.
+//! each switched on or off in its header. The window looks for a new
+//! picture from the player every few milliseconds and measures each one
+//! off the UI thread (`scopes::sample`, then every scope on a thread of its
+//! own: `scopes::render`), at the size each scope has on screen; a picture
+//! that comes while one is being measured waits, the ones between are
+//! left out.
 
 use super::player::{PlayerView, RETIRE_AFTER};
 use super::scopes::{self, ScopeKind};
@@ -20,8 +22,9 @@ use std::time::Duration;
 
 const SIZE: (f32, f32) = (900., 380.);
 const MIN: (f32, f32) = (320., 200.);
-/// How often the player's picture is looked at.
-const EVERY: Duration = Duration::from_millis(100);
+/// How often the player is asked for a new picture (cheap: it compares an
+/// address), so the scopes follow every picture up to 120 a second.
+const EVERY: Duration = Duration::from_millis(8);
 const HEADER_H: f32 = 34.;
 
 /// What a set of scopes was made from: the picture (by its address), the
@@ -90,15 +93,21 @@ impl ScopesWindow {
             let stride = frame.size(0).width.0 as usize;
             let bytes = frame.as_bytes(0).unwrap_or(&[]);
             let samples = scopes::sample(bytes, stride, (w, h), pad, look.as_ref());
-            places
-                .iter()
-                .filter_map(|&(kind, (sw, sh))| {
-                    let px = scopes::render(kind, &samples, sw, sh);
-                    let (sw, sh) = (sw.clamp(16, 4096), sh.clamp(16, 4096));
-                    let buf = image::RgbaImage::from_raw(sw as u32, sh as u32, px)?;
-                    Some((kind, Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]))))
-                })
-                .collect::<Vec<_>>()
+            let samples = &samples;
+            std::thread::scope(|s| {
+                let jobs: Vec<_> = places
+                    .iter()
+                    .map(|&(kind, (sw, sh))| {
+                        s.spawn(move || {
+                            let px = scopes::render(kind, samples, sw, sh);
+                            let (sw, sh) = (sw.clamp(16, 4096), sh.clamp(16, 4096));
+                            let buf = image::RgbaImage::from_raw(sw as u32, sh as u32, px)?;
+                            Some((kind, Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]))))
+                        })
+                    })
+                    .collect();
+                jobs.into_iter().filter_map(|j| j.join().ok().flatten()).collect::<Vec<_>>()
+            })
         });
         cx.spawn(async move |this, cx| {
             let images = task.await;

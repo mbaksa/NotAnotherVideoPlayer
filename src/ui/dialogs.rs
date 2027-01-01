@@ -6588,7 +6588,7 @@ impl PlayerView {
                             vec![
                                 ("Nothing (no limiting)".into(), 0i32),
                                 ("Up to 3 dB".into(), 3),
-                                ("Up to 6 dB".into(), 6),
+                                ("Up to 6 dB (default)".into(), 6),
                                 ("Up to 9 dB".into(), 9),
                                 ("Up to 12 dB".into(), 12),
                             ],
