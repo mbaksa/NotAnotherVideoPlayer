@@ -1,5 +1,6 @@
 //! Compact playlist control panels, using the timeline settings visual style.
 
+use super::generate_table::GenerateFor;
 use super::menu::{MenuItem, OpenMenu, PanelMenuAnchor};
 use super::player::PlayerView;
 use super::theme::Theme;
@@ -1180,6 +1181,7 @@ impl PlayerView {
     ) {
         let mut items = items;
         items.retain(|item| !matches!(item, MenuItem::Action { label, .. } if label.as_ref() == "Rename playlist…"));
+        self.reset_generate_plan(GenerateFor::Playlist(id));
         let width = px(380.);
         let mut pos = pos;
         let mut anchor = None;
@@ -1940,18 +1942,25 @@ impl PlayerView {
                         .child(div().mt_1().h(px(1.)).bg(t.border))
                         .child(self.sequence_commands(&items[start..i], cx));
                 }
-                // The item panel's generate commands: one table.
-                MenuItem::Header(label) if item_panel && label.as_ref() == "GENERATE" => {
+                // Generate commands of an item or a playlist: one table.
+                MenuItem::Header(label)
+                    if label.as_ref() == "GENERATE" && (item_panel || menu.playlist_management.is_some()) =>
+                {
                     if let Some(controls) = sequence_section.take() {
                         body = body.child(controls);
                     }
                     section = label.as_ref();
                     i += 1;
-                    while i < items.len() && !matches!(&items[i], MenuItem::Header(_)) {
+                    while i < items.len() && !matches!(&items[i], MenuItem::Header(_) | MenuItem::Separator) {
                         i += 1;
                     }
-                    if let Some(item) = menu.playlist_item {
-                        body = body.child(div().mt_1().h(px(1.)).bg(t.border)).child(self.generate_table(item, cx));
+                    let target = match (item_panel, menu.playlist_item, menu.playlist_management) {
+                        (true, Some(item), _) => Some(GenerateFor::Item(item)),
+                        (_, _, Some(id)) => Some(GenerateFor::Playlist(id)),
+                        _ => None,
+                    };
+                    if let Some(target) = target {
+                        body = body.child(div().mt_1().h(px(1.)).bg(t.border)).child(self.generate_table(target, cx));
                     }
                 }
                 MenuItem::Header(label) => {

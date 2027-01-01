@@ -1,4 +1,5 @@
-//! The item panel's (RE)GENERATE table: each kind of data NAVP makes for
+//! The (RE)GENERATE table of the item panel and the playlist panel (right
+//! click on a playlist, here or in the collection panel): each kind of data NAVP makes for
 //! media, with No / Missing / Yes (make it only where it is missing, or
 //! again), and Start. Visualizations open into their own rows (bitrates,
 //! source barcodes); their row's choice applies to all of them.
@@ -29,10 +30,18 @@ impl Gen {
     }
 }
 
+/// What a table is for: the items of an item panel (by the item it was
+/// opened on) or a whole playlist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GenerateFor {
+    Item(u64),
+    Playlist(crate::playlist::collections::PlaylistId),
+}
+
 /// What the table will do, for the panel of `item`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct GeneratePlan {
-    pub(super) item: u64,
+    pub(super) item: GenerateFor,
     thumbnail: Gen,
     filmstrip: Gen,
     waveform: Gen,
@@ -103,6 +112,10 @@ struct What {
     audio: bool,
     filmstrip: bool,
     waveform: bool,
+}
+
+impl What {
+    const NONE: What = What { video: false, audio: false, filmstrip: false, waveform: false };
 }
 
 /// The first level's rows (those the media can't have are left out).
@@ -181,6 +194,37 @@ impl PlayerView {
         }
     }
 
+    fn generate_what_for(&self, target: GenerateFor) -> What {
+        match target {
+            GenerateFor::Item(item) => self.generate_what(&self.generate_ids(item)),
+            GenerateFor::Playlist(id) if self.playlist_library.active_playlist_id() == Some(id) => {
+                let all: Vec<u64> = self.playlist.items.iter().map(|it| it.id).collect();
+                let own = self.generate_what(&all);
+                // The playlists in it may hold what its own items don't.
+                if self.generation_scope(id).len() > 1 { self.files_of_playlists(id, own) } else { own }
+            }
+            GenerateFor::Playlist(id) => self.files_of_playlists(id, What::NONE),
+        }
+    }
+
+    /// A playlist not playing: its files aren't probed here, so any file may
+    /// have pictures and sound.
+    fn files_of_playlists(&self, id: crate::playlist::collections::PlaylistId, own: What) -> What {
+        let files = self.generation_scope(id).into_iter().any(|id| {
+            self.playlist_library
+                .playlist_browse_snapshot(id)
+                .is_some_and(|snapshot| snapshot.sources.iter().any(|source| matches!(source, MediaSource::File(_))))
+        });
+        let video = own.video || files;
+        let audio = own.audio || files;
+        What {
+            video,
+            audio,
+            filmstrip: video && self.settings.timeline_thumbnails,
+            waveform: audio && self.settings.timeline_waveform,
+        }
+    }
+
     fn generate_what(&self, ids: &[u64]) -> What {
         let files = || {
             self.playlist.items.iter().filter(|it| ids.contains(&it.id) && matches!(it.source, MediaSource::File(_)))
@@ -196,16 +240,18 @@ impl PlayerView {
         }
     }
 
-    /// The table's choices for a newly opened item panel, from the import
-    /// rules that apply to the playlist.
-    pub(super) fn reset_generate_plan(&mut self, item: u64) {
+    /// The table's choices for a newly opened panel, from the import rules
+    /// that apply to the playlist (the item's, or the one right-clicked).
+    pub(super) fn reset_generate_plan(&mut self, item: GenerateFor) {
         let parent = match self.playlist_library.collection_import_overrides() {
             Ok(overrides) => overrides.resolve(self.settings.import_rules()),
             Err(_) => self.settings.import_rules(),
         };
-        let rules = self
-            .playlist_library
-            .active_playlist_id()
+        let playlist = match item {
+            GenerateFor::Item(_) => self.playlist_library.active_playlist_id(),
+            GenerateFor::Playlist(id) => Some(id),
+        };
+        let rules = playlist
             .and_then(|id| self.playlist_library.playlist_browse_snapshot(id))
             .map_or(parent, |snapshot| snapshot.import_rules.resolve(parent));
         let mut barcodes = [Gen::No; 12];
@@ -226,16 +272,14 @@ impl PlayerView {
         });
     }
 
-    /// The (RE)GENERATE section of the item panel of `item`.
-    pub(super) fn generate_table(&self, item: u64, cx: &mut Context<Self>) -> AnyElement {
+    /// The (RE)GENERATE section of a panel.
+    pub(super) fn generate_table(&self, item: GenerateFor, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let ids = self.generate_ids(item);
-        let what = self.generate_what(&ids);
+        let what = self.generate_what_for(item);
         let Some(plan) = self.generate_plan.clone().filter(|p| p.item == item) else {
             return div().into_any_element();
         };
         let can_start = plan.any(what);
-        let start_ids = ids.clone();
         let start = div()
             .id("generate-start")
             .flex_none()
@@ -254,7 +298,7 @@ impl PlayerView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(can_start, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
-                    this.start_generate(&start_ids, what, cx);
+                    this.start_generate(item, what, cx);
                     this.close_menu(cx);
                     this.note_activity(cx);
                     cx.notify();
@@ -298,6 +342,38 @@ impl PlayerView {
                     table = table.child(self.generate_row(row, &plan, what, 1, cx));
                 }
             }
+        }
+        // A playlist with playlists in it: whether they are done too.
+        if let GenerateFor::Playlist(id) = item
+            && let Some(super::menu::MenuItem::Action { label, checked, run, .. }) = self.sub_playlists_toggle(id)
+        {
+            let on = checked == Some(true);
+            table = table.child(
+                div()
+                    .id("generate-sub-playlists")
+                    .mt_1()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .pl(px(4.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(px(14.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(if on { t.accent } else { t.text_dim })
+                            .when(on, |d| d.bg(t.accent).child(icon(Icon::Check, px(11.), gpui::white()))),
+                    )
+                    .child(label)
+                    .tooltip(tooltip("Generate for the playlists in this one too.", t))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, w, cx| run(this, w, cx))),
+            );
         }
         table.into_any_element()
     }
@@ -417,23 +493,46 @@ impl PlayerView {
         line
     }
 
-    /// Runs what the table says for `ids`.
-    fn start_generate(&mut self, ids: &[u64], what: What, cx: &mut Context<Self>) {
+    /// Runs what the table says.
+    fn start_generate(&mut self, target: GenerateFor, what: What, cx: &mut Context<Self>) {
         let Some(plan) = self.generate_plan.clone() else { return };
         let runs = |g: Gen| g != Gen::No;
         let missing = |g: Gen| g == Gen::Missing;
         let has = |row: Row| available(row, what);
+        let collection = self.playlist_library.collection_id();
+        let ids = match target {
+            GenerateFor::Item(item) => Some(self.generate_ids(item)),
+            GenerateFor::Playlist(_) => None,
+        };
+        // (waveform, single) as the playlist-wide command takes them.
+        let assets = |this: &mut Self, waveform: bool, single: bool, missing_only: bool, cx: &mut Context<Self>| match (
+            &ids, target,
+        ) {
+            (Some(ids), _) if waveform => this.generate_playlist_waveforms(Some(ids), missing_only, cx),
+            (Some(ids), _) if single => this.generate_playlist_representatives_as(Some(ids), missing_only, cx),
+            (Some(ids), _) => this.generate_playlist_items(Some(ids), missing_only, cx),
+            (None, GenerateFor::Playlist(id)) => {
+                this.generate_inactive_playlist_assets(collection, id, waveform, single, missing_only, cx)
+            }
+            (None, GenerateFor::Item(_)) => {}
+        };
         if has(Row::Thumbnail) && runs(plan.thumbnail) {
-            self.generate_playlist_representatives_as(Some(ids), missing(plan.thumbnail), cx);
+            assets(self, false, true, missing(plan.thumbnail), cx);
         }
         if has(Row::Filmstrip) && runs(plan.filmstrip) {
-            self.generate_playlist_items(Some(ids), missing(plan.filmstrip), cx);
+            assets(self, false, false, missing(plan.filmstrip), cx);
         }
         if has(Row::Waveform) && runs(plan.waveform) {
-            self.generate_playlist_waveforms(Some(ids), missing(plan.waveform), cx);
+            assets(self, true, false, missing(plan.waveform), cx);
         }
         if has(Row::Sync) && runs(plan.sync) {
-            self.generate_playlist_audio_sync_as(ids, missing(plan.sync), cx);
+            match (&ids, target) {
+                (Some(ids), _) => self.generate_playlist_audio_sync_as(ids, missing(plan.sync), cx),
+                (None, GenerateFor::Playlist(id)) => {
+                    self.generate_inactive_audio_sync(collection, id, missing(plan.sync), cx)
+                }
+                (None, GenerateFor::Item(_)) => {}
+            }
         }
         // The visualizations: those only missing, then those made again.
         for force in [false, true] {
@@ -447,8 +546,15 @@ impl PlayerView {
             for (i, mode) in BarcodeImportRules::MODES.into_iter().enumerate() {
                 selection.barcodes.set_enabled(mode, wanted(Row::Barcode(i)));
             }
-            if selection.any() {
-                self.generate_playlist_visualizations(ids, selection, force, cx);
+            if !selection.any() {
+                continue;
+            }
+            match (&ids, target) {
+                (Some(ids), _) => self.generate_playlist_visualizations(ids, selection, force, cx),
+                (None, GenerateFor::Playlist(id)) => {
+                    self.generate_inactive_visualizations(collection, id, selection, force, cx)
+                }
+                (None, GenerateFor::Item(_)) => {}
             }
         }
     }

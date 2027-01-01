@@ -2941,8 +2941,14 @@ impl PlayerView {
                 }
                 stream
             });
-            if single {
+            if single && missing_only {
                 self.playlist_previews.generate_representative(path, selected_stream, self.settings.thumbnail_policy());
+            } else if single {
+                self.playlist_previews.regenerate_representative(
+                    path,
+                    selected_stream,
+                    self.settings.thumbnail_policy(),
+                );
             } else if missing_only {
                 self.playlist_previews.generate_missing(path, selected_stream, self.settings.thumbnail_policy());
             } else {
@@ -2985,7 +2991,7 @@ impl PlayerView {
             if waveform {
                 self.generate_playlist_waveforms(None, missing_only, cx);
             } else if single {
-                self.generate_playlist_representatives(None, cx);
+                self.generate_playlist_representatives_as(None, missing_only, cx);
             } else {
                 self.generate_playlist_items(None, missing_only, cx);
             }
@@ -3015,8 +3021,10 @@ impl PlayerView {
         for (path, stream) in jobs {
             if waveform {
                 self.thumbnails.waveform.enqueue(path, stream, &self.settings, !missing_only);
-            } else if single {
+            } else if single && missing_only {
                 self.playlist_previews.generate_representative(path, stream, policy);
+            } else if single {
+                self.playlist_previews.regenerate_representative(path, stream, policy);
             } else if missing_only {
                 self.playlist_previews.generate_missing(path, stream, policy);
             } else {
@@ -3348,6 +3356,50 @@ impl PlayerView {
     /// Audio sync data made where missing, or again.
     pub(super) fn generate_playlist_audio_sync_as(&mut self, ids: &[u64], missing_only: bool, cx: &mut Context<Self>) {
         self.generate_playlist_audio_analysis(Some(ids), missing_only, true, cx);
+    }
+
+    /// Audio sync data for the files of playlist `id` (playing or not), and
+    /// of the playlists in it when generating takes them in.
+    pub(super) fn generate_inactive_audio_sync(
+        &mut self,
+        collection: Option<playlist::collections::CollectionId>,
+        id: playlist::collections::PlaylistId,
+        missing_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.playlist_library.collection_id() != collection {
+            return;
+        }
+        let cfg = self.engine_config();
+        let mut queued = false;
+        for id in self.generation_scope(id) {
+            if self.playlist_library.active_playlist_id() == Some(id) {
+                self.generate_playlist_audio_analysis(None, missing_only, true, cx);
+                continue;
+            }
+            let Some(snapshot) = self.playlist_library.playlist_browse_snapshot(id) else { continue };
+            let jobs: Vec<_> = snapshot
+                .sources
+                .iter()
+                .filter_map(|source| {
+                    let MediaSource::File(path) = source else { return None };
+                    let cached = engine::probe::cached_playlist(source, &cfg);
+                    let stream = cached.as_ref().and_then(|p| p.audio_stream);
+                    if cached.as_ref().is_some_and(|p| p.duration > 0.0) && stream.is_none() {
+                        return None;
+                    }
+                    Some((path.clone(), stream))
+                })
+                .collect();
+            for (path, stream) in jobs {
+                self.thumbnails.waveform.enqueue_with_sync(path, stream, &self.settings, !missing_only, true);
+                queued = true;
+            }
+        }
+        if queued {
+            self.resume_generation_queue_for_manual_request(GenerationQueue::Waveforms, cx);
+            cx.notify();
+        }
     }
 
     fn generate_playlist_audio_analysis(

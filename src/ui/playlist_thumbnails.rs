@@ -734,6 +734,10 @@ impl PlaylistPreviews {
     pub fn generate_representative(&mut self, path: PathBuf, stream: Option<usize>, policy: ThumbnailPolicy) {
         self.enqueue(path, stream, true, true, policy);
     }
+    /// The playlist thumbnail made again, also where one exists.
+    pub fn regenerate_representative(&mut self, path: PathBuf, stream: Option<usize>, policy: ThumbnailPolicy) {
+        self.enqueue(path, stream, true, false, policy);
+    }
     pub fn generate_auto_representative(
         &mut self,
         playlist: PlaylistId,
