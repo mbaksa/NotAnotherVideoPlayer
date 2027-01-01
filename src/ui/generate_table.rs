@@ -358,17 +358,7 @@ impl PlayerView {
                     .pl(px(4.))
                     .text_size(px(12.))
                     .cursor_pointer()
-                    .child(
-                        div()
-                            .size(px(14.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(if on { t.accent } else { t.text_dim })
-                            .when(on, |d| d.bg(t.accent).child(icon(Icon::Check, px(11.), gpui::white()))),
-                    )
+                    .child(super::widgets::check_box(on, t))
                     .child(label)
                     .tooltip(tooltip("Generate for the playlists in this one too.", t))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

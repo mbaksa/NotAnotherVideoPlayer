@@ -5,6 +5,7 @@
 use super::menu::MenuItem as M;
 use super::player::PlayerView;
 use crate::engine::dynamics::{self, Period};
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
 /// At most this many periods (each has two text fields of its own).
@@ -13,6 +14,13 @@ const NAME_KEYS: [&str; MOST] =
     ["period_name_0", "period_name_1", "period_name_2", "period_name_3", "period_name_4", "period_name_5"];
 const START_KEYS: [&str; MOST] =
     ["period_start_0", "period_start_1", "period_start_2", "period_start_3", "period_start_4", "period_start_5"];
+
+/// The table's columns (the name takes the rest).
+const CHECK_W: f32 = 22.;
+const TIME_W: f32 = 64.;
+const TARGET_W: f32 = 112.;
+const RANGE_W: f32 = 92.;
+const REMOVE_W: f32 = 32.;
 
 /// Loudness targets offered (LUFS).
 const TARGETS: [i32; 12] = [-10, -12, -14, -16, -18, -20, -22, -23, -24, -26, -28, -31];
@@ -108,21 +116,103 @@ impl PlayerView {
             cx,
         )];
         let now = self.loudness_period_now().map(|p| p.name);
-        for (i, p) in periods.iter().take(MOST).enumerate() {
-            let heading = div()
+        let head = |text: &'static str, w: Option<f32>| {
+            let d = div().text_size(px(11.)).text_color(t.text_dim).child(text);
+            match w {
+                Some(w) => d.flex_none().w(px(w)),
+                None => d.flex_1(),
+            }
+        };
+        out.push(
+            div()
                 .pt_2()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(self.input_box_sized(NAME_KEYS[i], 150.))
-                .child(div().text_size(px(12.)).text_color(t.text_dim).child("from"))
-                .child(self.input_box_sized(START_KEYS[i], 70.))
-                .children(
-                    (now.as_deref() == Some(p.name.as_str()))
-                        .then(|| div().text_size(px(11.)).text_color(t.accent).child("now")),
+                .child(head("", Some(CHECK_W)))
+                .child(head("Name", None))
+                .child(head("From", Some(TIME_W)))
+                .child(head("Plays at", Some(TARGET_W)))
+                .child(head("Loudness range", Some(RANGE_W)))
+                .child(head("", Some(REMOVE_W)))
+                .into_any_element(),
+        );
+        for (i, p) in periods.iter().take(MOST).enumerate() {
+            let is_now = now.as_deref() == Some(p.name.as_str());
+            let row = div()
+                .pt_1()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("period-on-{i}")))
+                        .flex_none()
+                        .w(px(CHECK_W))
+                        .h(px(30.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(super::widgets::check_box(p.enabled, t))
+                        .tooltip(super::widgets::tooltip(
+                            "Switched off, the period is kept but never in force (the one before it goes on)",
+                            t,
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(p) = this.edited_periods().get_mut(i) {
+                                p.enabled = !p.enabled;
+                            }
+                            this.periods_changed(cx);
+                        })),
                 )
-                .child(div().flex_1())
-                .children((periods.len() > 1).then(|| {
+                .child(div().flex_1().min_w_0().flex().relative().child(self.input_box_fill(NAME_KEYS[i])).when(
+                    is_now,
+                    |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(8.))
+                                .top(px(8.))
+                                .text_size(px(10.))
+                                .text_color(t.accent)
+                                .child("now"),
+                        )
+                    },
+                ))
+                .child(self.input_box_sized(START_KEYS[i], TIME_W))
+                .child(self.narrow_choice(
+                    &format!("period-target-{i}"),
+                    TARGETS.iter().map(|&v| (format!("{} LUFS", super::normalization::fmt_db(v as f32)), v)).collect(),
+                    p.target.round() as i32,
+                    (format!("{} LUFS", super::normalization::fmt_db(p.target)), TARGET_W),
+                    move |this, v, cx| {
+                        if let Some(p) = this.edited_periods().get_mut(i) {
+                            p.target = v as f32;
+                        }
+                        this.periods_changed(cx);
+                    },
+                    cx,
+                ))
+                .child(
+                    self.narrow_choice(
+                        &format!("period-range-{i}"),
+                        RANGES
+                            .iter()
+                            .map(|&r| (r.map_or("Full (as made)".to_owned(), |r| format!("At most {r} LU")), r))
+                            .collect(),
+                        p.range.map(|r| r.round() as i32),
+                        (p.range.map_or("Full".to_owned(), |r| format!("{r:.0} LU")), RANGE_W),
+                        move |this, v, cx| {
+                            if let Some(p) = this.edited_periods().get_mut(i) {
+                                p.range = v.map(|r| r as f32);
+                            }
+                            this.periods_changed(cx);
+                        },
+                        cx,
+                    ),
+                )
+                .child(div().flex_none().w(px(REMOVE_W)).children((periods.len() > 1).then(|| {
                     self.icon_button(
                         SharedString::from(format!("period-remove-{i}")),
                         crate::icons::Icon::Remove,
@@ -137,44 +227,20 @@ impl PlayerView {
                         },
                         cx,
                     )
-                }));
-            out.push(heading.into_any_element());
-            out.push(self.row(
-                "Plays at",
-                None,
-                self.choice(
-                    &format!("period-target-{i}"),
-                    TARGETS.iter().map(|&v| (format!("{} LUFS", super::normalization::fmt_db(v as f32)), v)).collect(),
-                    p.target.round() as i32,
-                    move |this, v, cx| {
-                        if let Some(p) = this.edited_periods().get_mut(i) {
-                            p.target = v as f32;
-                        }
-                        this.periods_changed(cx);
-                    },
-                    cx,
-                ),
-            ));
-            out.push(self.row(
-                "Loudness range at most",
-                (i == 0).then_some(
-                    "How far apart quiet and loud passages may be: a file with a wider range has its quiet \
-                     passages raised and its loud ones lowered, gradually, planned from its measurement",
-                ),
-                self.choice(
-                    &format!("period-range-{i}"),
-                    RANGES.iter().map(|&r| (r.map_or("Full (as made)".to_owned(), |r| format!("{r} LU")), r)).collect(),
-                    p.range.map(|r| r.round() as i32),
-                    move |this, v, cx| {
-                        if let Some(p) = this.edited_periods().get_mut(i) {
-                            p.range = v.map(|r| r as f32);
-                        }
-                        this.periods_changed(cx);
-                    },
-                    cx,
-                ),
-            ));
+                })));
+            out.push(row.opacity(if p.enabled { 1.0 } else { 0.55 }).into_any_element());
         }
+        out.push(
+            div()
+                .pt_2()
+                .text_size(px(11.))
+                .text_color(t.text_dim)
+                .child(
+                    "Loudness range: how far apart quiet and loud passages may be. A file with a wider range has its \
+                     quiet passages raised and its loud ones lowered, gradually, planned from its measurement.",
+                )
+                .into_any_element(),
+        );
         if periods.len() < MOST {
             out.push(
                 div()

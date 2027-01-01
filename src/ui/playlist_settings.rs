@@ -667,17 +667,7 @@ impl PlayerView {
                 .gap_1()
                 .text_size(px(12.))
                 .text_color(if sync_enabled { t.text } else { t.text_disabled })
-                .child(
-                    div()
-                        .size(px(14.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(if checked { t.accent } else { t.text_dim })
-                        .when(checked, |d| d.bg(t.accent).child(icon(Icon::Check, px(11.), gpui::white()))),
-                )
+                .child(super::widgets::check_box(checked, t))
                 .child("This clip as reference")
                 .tooltip(tooltip(
                     "Line the other recordings up to this clip (e.g. the sound desk's) instead of choosing one.",

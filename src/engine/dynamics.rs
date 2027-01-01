@@ -27,20 +27,22 @@ pub struct Period {
     /// How far apart quiet and loud passages may be (loudness range, LU);
     /// none: as far as they are.
     pub range: Option<f32>,
+    /// Off: kept in the list, never in force (the one before it goes on).
+    pub enabled: bool,
 }
 
 impl Default for Period {
     fn default() -> Self {
-        Self { name: "Day".into(), start: 7 * 60, target: -14.0, range: None }
+        Self { name: "Day".into(), start: 7 * 60, target: -14.0, range: None, enabled: true }
     }
 }
 
 /// Day, evening and night, the day's loudness `day` (LUFS).
 pub fn default_periods(day: f32) -> Vec<Period> {
     vec![
-        Period { name: "Day".into(), start: 7 * 60, target: day, range: None },
-        Period { name: "Evening".into(), start: 20 * 60, target: day - 2.0, range: Some(12.0) },
-        Period { name: "Night".into(), start: 22 * 60, target: day - 6.0, range: Some(8.0) },
+        Period { name: "Day".into(), start: 7 * 60, target: day, range: None, enabled: true },
+        Period { name: "Evening".into(), start: 20 * 60, target: day - 2.0, range: Some(12.0), enabled: true },
+        Period { name: "Night".into(), start: 22 * 60, target: day - 6.0, range: Some(8.0), enabled: true },
     ]
 }
 
@@ -83,23 +85,25 @@ pub fn local_minutes(utc: i64) -> u16 {
 
 /// The period of `periods` at `minutes` after midnight: the one that
 /// started last (before the first one of the day, the day's last one).
+/// Periods switched off don't count; with none on, the first is in force.
 pub fn period_at(periods: &[Period], minutes: u16) -> Option<&Period> {
-    periods
-        .iter()
-        .filter(|p| p.start <= minutes)
+    let on = || periods.iter().filter(|p| p.enabled);
+    on().filter(|p| p.start <= minutes)
         .max_by_key(|p| p.start)
-        .or_else(|| periods.iter().max_by_key(|p| p.start))
+        .or_else(|| on().max_by_key(|p| p.start))
+        .or_else(|| periods.first())
 }
 
 /// When the next period starts after `utc` (seconds since 1970); none
 /// with fewer than two periods.
 pub fn next_change(periods: &[Period], utc: i64) -> Option<i64> {
-    if periods.len() < 2 {
+    if periods.iter().filter(|p| p.enabled).count() < 2 {
         return None;
     }
     let now = i64::from(local_minutes(utc));
     let wait = periods
         .iter()
+        .filter(|p| p.enabled)
         .map(|p| (i64::from(p.start) - now).rem_euclid(24 * 60))
         .filter(|&m| m > 0)
         .min()
@@ -122,7 +126,7 @@ pub fn period_for(periods: &[Period], by_time: bool, chosen: Option<&(String, i6
         return Some(p.clone());
     }
     if !by_time {
-        return periods.first().cloned();
+        return periods.iter().find(|p| p.enabled).or(periods.first()).cloned();
     }
     period_at(periods, local_minutes(utc)).cloned()
 }
@@ -327,6 +331,10 @@ mod tests {
         // After midnight, before the day starts: still the night.
         assert_eq!(period_at(&p, 3 * 60).unwrap().name, "Night");
         assert!(period_at(&[], 0).is_none());
+        // The evening switched off: the day goes on until the night.
+        let mut q = p.clone();
+        q[1].enabled = false;
+        assert_eq!(period_at(&q, 21 * 60).unwrap().name, "Day");
     }
 
     /// 100 ms stretches: a minute of quiet talk at −35, then a minute of

@@ -43,6 +43,20 @@ impl Render for Tooltip {
 /// A hint's lines: its own (`\n`), each too long for one line broken in
 /// two or three of even length, at " · " where it has one, else between
 /// words.
+/// A check box's square (ticked or not), the same everywhere.
+pub fn check_box(on: bool, theme: Theme) -> gpui::Div {
+    gpui::div()
+        .flex_none()
+        .size(px(14.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(if on { theme.accent } else { theme.text_dim })
+        .when(on, |d| d.bg(theme.accent).child(icon(Icon::Check, px(11.), gpui::white())))
+}
+
 pub fn wrap_hint(text: &str) -> Vec<String> {
     const LINE: usize = 64;
     let mut out = Vec::new();

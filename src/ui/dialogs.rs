@@ -1796,13 +1796,60 @@ impl PlayerView {
         items: impl Fn(&Self) -> Vec<M> + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.menu_choice_width(id, label, leading, 170., items, cx)
+    }
+
+    /// `choice` `width` wide (in tables), showing the chosen one as `short`
+    /// (the list keeps the full names).
+    pub(super) fn narrow_choice<T: Clone + PartialEq + 'static>(
+        &self,
+        id: &str,
+        options: Vec<(String, T)>,
+        current: T,
+        (short, width): (String, f32),
+        f: impl Fn(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let f = std::rc::Rc::new(f);
+        self.menu_choice_width(
+            id,
+            short,
+            None,
+            width,
+            move |_| {
+                options
+                    .iter()
+                    .map(|(label, value)| {
+                        let (choice, apply) = (value.clone(), f.clone());
+                        M::action(label.clone(), move |this, _, cx| {
+                            apply(this, choice.clone(), cx);
+                            this.apply_settings(cx);
+                        })
+                        .selected(*value == current)
+                    })
+                    .collect()
+            },
+            cx,
+        )
+    }
+
+    fn menu_choice_width(
+        &self,
+        id: &str,
+        label: String,
+        leading: Option<AnyElement>,
+        width: f32,
+        items: impl Fn(&Self) -> Vec<M> + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let anchor = std::rc::Rc::new(std::cell::Cell::new(gpui::point(px(0.), px(0.))));
         let click_anchor = anchor.clone();
         div()
             .id(SharedString::from(format!("ch-{id}")))
             .relative()
-            .min_w(px(170.))
+            .when(width >= 170., |d| d.min_w(px(width)))
+            .when(width < 170., |d| d.flex_none().w(px(width)))
             .h(px(30.))
             .px_3()
             .gap_2()
@@ -1946,6 +1993,25 @@ impl PlayerView {
 
     pub(super) fn input_box(&self, key: &'static str) -> AnyElement {
         self.input_box_width(key, 220.)
+    }
+
+    /// A text field as wide as its parent.
+    pub(super) fn input_box_fill(&self, key: &'static str) -> AnyElement {
+        let t = self.theme;
+        let Some(e) = self.inputs.get(key).cloned() else { return div().into_any_element() };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h(px(30.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded(px(7.))
+            .bg(t.surface_alt)
+            .border_1()
+            .border_color(t.border)
+            .child(e)
+            .into_any_element()
     }
 
     pub(super) fn input_box_sized(&self, key: &'static str, width: f32) -> AnyElement {
