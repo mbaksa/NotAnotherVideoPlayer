@@ -565,6 +565,151 @@ impl PlayerView {
             .into_any_element()
     }
 
+    /// The item panel's SEQUENCE group: each way of making a sequence of
+    /// the chosen items, with what it is for in its tooltip.
+    fn sequence_commands(&self, items: &[MenuItem], cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let find = |f: &dyn Fn(&str) -> bool| {
+            items.iter().find_map(|item| match item {
+                MenuItem::Action { label, enabled, run, .. } if f(label.as_ref()) => {
+                    Some((label.clone(), *enabled, run.clone()))
+                }
+                _ => None,
+            })
+        };
+        let bare = |l: &str| l.trim_end_matches('…').to_owned();
+        let join = find(&|l| bare(l) == "Join");
+        let by_time = find(&|l| bare(l) == "Join by time of day");
+        let sync = find(&|l| bare(l) == "Synchronize by audio");
+        let to_this = find(&|l| bare(l) == "Synchronize by audio to this clip");
+        let button = |id: &'static str,
+                      ic: Icon,
+                      text: &'static str,
+                      tip: &'static str,
+                      found: Option<(SharedString, bool, super::menu::MenuFn)>,
+                      other: Option<super::menu::MenuFn>,
+                      cx: &mut Context<Self>| {
+            let (label, enabled, run) = found?;
+            let color = if enabled { t.text } else { t.text_disabled };
+            // "…": NAVP will ask the new sequence's name.
+            let shown = if label.ends_with('…') { format!("{text}…") } else { text.to_owned() };
+            Some(
+                div()
+                    .id(id)
+                    .flex_none()
+                    .h(px(26.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.surface_alt)
+                    .text_size(px(12.))
+                    .text_color(color)
+                    .child(icon(ic, px(15.), color))
+                    .child(shown)
+                    .tooltip(tooltip(tip, t))
+                    .when(enabled, |d| {
+                        d.cursor_pointer().hover(|s| s.bg(t.hover)).on_click(cx.listener(move |this, _, w, cx| {
+                            let run = match &other {
+                                Some(other) if this.sync_to_this => other.clone(),
+                                _ => run.clone(),
+                            };
+                            this.close_menu(cx);
+                            run(this, w, cx);
+                            this.note_activity(cx);
+                            cx.notify();
+                        }))
+                    }),
+            )
+        };
+        let sync_enabled = sync.as_ref().is_some_and(|(_, on, _)| *on);
+        let join = button(
+            "seq-join",
+            Icon::Join,
+            "Join",
+            "Joins the selected files into a sequence, one after another, respecting their In and Out points.",
+            join,
+            None,
+            cx,
+        );
+        let by_time = button(
+            "seq-join-by-time",
+            Icon::JoinByTime,
+            "By time of day",
+            "Join by time of day · Lays the clips out by the date and time in their file names, gaps and all. \
+             Suitable for surveillance cameras and dashcams.",
+            by_time,
+            None,
+            cx,
+        );
+        let has_to_this = to_this.is_some();
+        let sync = button(
+            "seq-sync",
+            Icon::AudioSync,
+            "Synchronize by audio",
+            "Multicam sync for events: lines the recordings up by their sound. · Works best when the key clips \
+             have their location and a time-of-day camera set (Recorded at).",
+            sync,
+            to_this.map(|(_, _, run)| run),
+            cx,
+        );
+        let checked = self.sync_to_this && has_to_this;
+        let reference = has_to_this.then(|| {
+            div()
+                .id("seq-sync-to-this")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(12.))
+                .text_color(if sync_enabled { t.text } else { t.text_disabled })
+                .child(
+                    div()
+                        .size(px(14.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(if checked { t.accent } else { t.text_dim })
+                        .when(checked, |d| d.bg(t.accent).child(icon(Icon::Check, px(11.), gpui::white()))),
+                )
+                .child("This clip as reference")
+                .tooltip(tooltip(
+                    "Line the other recordings up to this clip (e.g. the sound desk's) instead of choosing one.",
+                    t,
+                ))
+                .when(sync_enabled, |d| {
+                    d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                        this.sync_to_this = !this.sync_to_this;
+                        cx.notify();
+                    }))
+                })
+        });
+        let label =
+            |text: &'static str| div().flex_none().w(px(62.)).text_size(px(11.)).text_color(t.text_dim).child(text);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().flex().items_center().gap_1().child(label("SEQUENCE")).children(join).children(by_time))
+            .when(sync.is_some(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_none().w(px(58.)))
+                        .children(sync)
+                        .children(reference),
+                )
+            })
+            .into_any_element()
+    }
+
     /// A submenu of the item panel as a compact list under its row; its own
     /// submenus open inside it. A choice is applied with the panel staying
     /// (its marks redone), one ending in "…" closes the panel first.
@@ -1778,6 +1923,22 @@ impl PlayerView {
                             cx,
                         )));
                     }
+                }
+                // Sequences of the chosen items: Join, Join by time of day,
+                // Synchronize by audio (to this clip, when ticked).
+                MenuItem::Header(label) if item_panel && label.as_ref() == "SEQUENCE" => {
+                    if let Some(controls) = sequence_section.take() {
+                        body = body.child(controls);
+                    }
+                    section = label.as_ref();
+                    i += 1;
+                    let start = i;
+                    while i < items.len() && !matches!(&items[i], MenuItem::Header(_)) {
+                        i += 1;
+                    }
+                    body = body
+                        .child(div().mt_1().h(px(1.)).bg(t.border))
+                        .child(self.sequence_commands(&items[start..i], cx));
                 }
                 // The item panel's generate commands: one table.
                 MenuItem::Header(label) if item_panel && label.as_ref() == "GENERATE" => {

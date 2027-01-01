@@ -6843,7 +6843,7 @@ impl PlayerView {
                     .child(self.toggle_row(
                         "ask-name-sequence",
                         "Sequence",
-                        Some("Join into a sequence asks the new sequence's name; otherwise it is \"Joined sequence\" with a number. Shift-click does the other"),
+                        Some("Join asks the new sequence's name; otherwise it is \"Joined sequence\" with a number. Shift-click does the other"),
                         s.ask_names.sequence,
                         |t, _| t.settings.ask_names.sequence = !t.settings.ask_names.sequence,
                         cx,

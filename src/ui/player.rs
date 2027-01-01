@@ -879,6 +879,8 @@ pub struct PlayerView {
     pub(super) panel_dropdown_closed: Option<&'static str>,
     /// The item panel's (RE)GENERATE choices (`generate_table.rs`).
     pub(super) generate_plan: Option<super::generate_table::GeneratePlan>,
+    /// The item panel's "This clip as reference" for Synchronize by audio.
+    pub(super) sync_to_this: bool,
     pub(super) panel_buttons: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     /// Items' playlist groups, remembered (`playlist_groups.rs`).
     pub(super) playlist_group_memo: super::playlist_groups::GroupMemo,
@@ -1554,6 +1556,7 @@ impl PlayerView {
             panel_dropdown_asked: None,
             panel_dropdown_closed: None,
             generate_plan: None,
+            sync_to_this: false,
             panel_buttons: Default::default(),
             playlist_group_memo: Default::default(),
             temporary_sync_groups: Default::default(),

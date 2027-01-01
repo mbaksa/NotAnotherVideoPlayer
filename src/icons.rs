@@ -143,6 +143,10 @@ pub enum Icon {
     RecordedAt,
     /// Audio sync data (NAVP's own: two sound waves lined up on a mark).
     AudioSync,
+    /// Join (two clips end to end) and Join by time of day (a clock over
+    /// clips laid out with gaps): NAVP's own.
+    Join,
+    JoinByTime,
 }
 
 impl Icon {
@@ -244,6 +248,8 @@ impl Icon {
             InterpretFootage => "navp-interpret-footage",
             RecordedAt => "navp-recorded-at",
             AudioSync => "navp-audio-sync",
+            Join => "navp-join",
+            JoinByTime => "navp-join-by-time",
             Copy => "edit-copy",
         }
     }
@@ -404,6 +410,8 @@ const ALL: &[Icon] = &[
     Icon::InterpretFootage,
     Icon::RecordedAt,
     Icon::AudioSync,
+    Icon::Join,
+    Icon::JoinByTime,
     Icon::Detach,
 ];
 
@@ -642,6 +650,12 @@ impl AssetSource for Assets {
             if name == "navp-audio-sync" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7h3l1.5-3 2 6 1.5-3H22"/><path d="M2 17h7l1.5-3 2 6 1.5-3H22"/><path d="M12 2v20" stroke-dasharray="2 2"/></svg>"#)));
             }
+            if name == "navp-join" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="8" height="10" rx="1.2"/><rect x="14" y="7" width="8" height="10" rx="1.2"/><path d="M10 12h4"/></svg>"#)));
+            }
+            if name == "navp-join-by-time" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="6"/><path d="M12 5.5V9l2.5 1.5"/><path d="M2 20h5M9.5 20h5M17 20h5"/></svg>"#)));
+            }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
@@ -744,6 +758,8 @@ impl AssetSource for Assets {
             "navp-interpret-footage",
             "navp-recorded-at",
             "navp-audio-sync",
+            "navp-join",
+            "navp-join-by-time",
             "navp-sync-target",
             "navp-clock-target",
             "navp-grid-recording",

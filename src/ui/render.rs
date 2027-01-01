@@ -5054,6 +5054,7 @@ impl PlayerView {
         let Some(index) = self.playlist.items.iter().position(|it| it.id == item_id) else { return };
         self.sequence_rate_dropdown = None;
         self.reset_generate_plan(item_id);
+        self.sync_to_this = false;
         let row_top = self.playlist_item_at(pos).filter(|(id, _)| *id == item_id).map_or(pos.y, |(_, y)| y);
         window.focus(&self.playlist_focus);
         if !self.playlist_selection.contains(item_id) {
@@ -5469,10 +5470,14 @@ impl PlayerView {
         // "…" where NAVP will ask the new sequence's name.
         let asks = |on: bool, label: &str| if on { format!("{label}…") } else { label.to_owned() };
         let ask = self.settings.ask_names;
+        // Sequences made of the chosen items, in a group of their own.
+        if count > 1 || local_sources > 1 {
+            v.push(M::Header("SEQUENCE".into()));
+        }
         if count > 1 {
             let joining = ids.clone();
             v.push(
-                M::action(asks(ask.sequence, "Join into a sequence"), move |this, w, cx| {
+                M::action(asks(ask.sequence, "Join"), move |this, w, cx| {
                     this.make_new(super::naming::NewThing::Join(joining.clone()), w, cx)
                 })
                 .enabled(self.joinable(&ids) > 1),
@@ -5481,14 +5486,14 @@ impl PlayerView {
         if local_sources > 1 {
             let selected = ids.clone();
             v.push(
-                M::action(asks(ask.multicam_sync, "Synchronize by audio into a sequence"), move |this, w, cx| {
+                M::action(asks(ask.multicam_sync, "Synchronize by audio"), move |this, w, cx| {
                     this.make_new(super::naming::NewThing::Sync(selected.clone(), None), w, cx)
                 })
                 .enabled(has_audio && !self.sequence_export_running),
             );
             let selected = ids.clone();
             v.push(
-                M::action(asks(ask.multicam_time, "Arrange by file-name times into a sequence"), move |this, w, cx| {
+                M::action(asks(ask.multicam_time, "Join by time of day"), move |this, w, cx| {
                     this.make_new(super::naming::NewThing::ByTime(selected.clone()), w, cx)
                 })
                 .enabled(!self.sequence_export_running),
@@ -5499,12 +5504,9 @@ impl PlayerView {
                 let selected = ids.clone();
                 let path = path.clone();
                 v.push(
-                    M::action(
-                        asks(ask.multicam_sync, "Synchronize into a sequence using this clip as reference"),
-                        move |this, w, cx| {
-                            this.make_new(super::naming::NewThing::Sync(selected.clone(), Some(path.clone())), w, cx)
-                        },
-                    )
+                    M::action(asks(ask.multicam_sync, "Synchronize by audio to this clip"), move |this, w, cx| {
+                        this.make_new(super::naming::NewThing::Sync(selected.clone(), Some(path.clone())), w, cx)
+                    })
                     .enabled(!self.sequence_export_running),
                 );
             }
