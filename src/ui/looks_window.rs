@@ -466,7 +466,11 @@ impl PlayerView {
             if on {
                 at_label = label.clone();
             }
-            let tip = if set_here { format!("{label} · a look of its own") } else { format!("{label} · inherits") };
+            let tip = if set_here {
+                format!("{label} · a look of its own")
+            } else {
+                format!("{label} · no look of its own (takes the one from above)")
+            };
             chips.push(
                 icon_chip(SharedString::from(format!("looks-level-{i}")), t, on, set_here, icon, tip)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -489,13 +493,37 @@ impl PlayerView {
                     .into_any_element(),
             );
         }
-        let level_row = div().flex().items_center().child(self.scope_group(chips)).child(div().flex_1()).child(
-            icon_chip("looks-add-folder", t, false, true, crate::icons::Icon::Add, "Add LUT folder…".into())
-                .on_click(cx.listener(|this, _, _, cx| this.looks_pick_folder(cx))),
-        );
+        // The level chosen has no look of its own: it takes the one of the
+        // nearest level above with one (else Everything's). This button
+        // says so, and clicked, drops the level's own look to take it.
+        let (from_label, from_style) = self.looks_from_above(&at);
+        let takes = own.is_none();
+        let from_button = matches!(at, At::Level(_)).then(|| {
+            let tip = if takes {
+                format!("{at_label} has no look of its own: it takes {from_label}'s ({})", from_style.label())
+            } else {
+                format!("Take {from_label}'s look ({}) instead of one of its own", from_style.label())
+            };
+            icon_chip("looks-from-above", t, takes, true, crate::icons::Icon::Up, tip).ml(px(6.)).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let at = this.looks_at();
+                    this.looks_set(&at, None, cx);
+                },
+            ))
+        });
+        let level_row = div()
+            .flex()
+            .items_center()
+            .child(self.scope_group(chips))
+            .children(from_button)
+            .child(div().flex_1())
+            .child(
+                icon_chip("looks-add-folder", t, false, true, crate::icons::Icon::Add, "Add LUT folder…".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.looks_pick_folder(cx))),
+            );
 
         let status = match &own {
-            None => format!("{at_label}: inherits {}", effective.label()),
+            None => format!("{at_label}: {} (from {from_label})", effective.label()),
             Some(s) => format!("{at_label}: {}", s.label()),
         };
         // Dragged, the picture follows at once (laid over by hand); let go,
@@ -543,26 +571,6 @@ impl PlayerView {
         );
 
         let mut grid = div().flex().flex_wrap().gap_2().p_2();
-        let inherit = matches!(at, At::Level(_));
-        if inherit {
-            grid = grid.child(
-                div()
-                    .id("looks-inherit")
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .when(own.is_none(), |d| d.bg(t.accent_soft))
-                    .hover(|d| d.bg(t.hover))
-                    .child(format!("Inherit ({})", self.looks_inherited(&at).label()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let at = this.looks_at();
-                        this.looks_set(&at, None, cx);
-                    })),
-            );
-        }
         // Sections, one open at a time (only its previews are made): NAVP's
         // own looks, each folder of LUTs, a LUT in use from elsewhere.
         let open = self.looks_open();
@@ -761,14 +769,21 @@ impl PlayerView {
         )
     }
 
-    fn looks_inherited(&self, at: &At) -> Style {
-        let general = self.settings.creative_style.clone();
-        match (at, self.looks_file()) {
-            (At::Level(level), Some(file)) => {
-                self.media_overrides.read().inherited(&file, level).style.unwrap_or(general)
+    /// Where a level without a look of its own takes one from: the nearest
+    /// level above it with one, else Everything (Preferences); its name and
+    /// the look.
+    fn looks_from_above(&self, at: &At) -> (String, Style) {
+        let levels = self.looks_levels();
+        let store = self.media_overrides.read();
+        let below = levels.iter().position(|(_, a)| a == at).map_or(levels.len(), |i| i + 1);
+        for (label, a) in &levels[below.min(levels.len())..] {
+            if let At::Level(l) = a
+                && let Some(style) = store.get(l).style
+            {
+                return (label.clone(), style);
             }
-            _ => general,
         }
+        ("Everything".into(), self.settings.creative_style.clone())
     }
 
     fn looks_pick_folder(&mut self, cx: &mut Context<Self>) {
