@@ -74,7 +74,7 @@ impl Default for LooksWindow {
 }
 
 impl PlayerView {
-    fn looks_file(&self) -> Option<PathBuf> {
+    pub(super) fn looks_file(&self) -> Option<PathBuf> {
         self.player.with_state(|s| match &s.source {
             Some(MediaSource::File(p)) if s.video.is_some() => Some(p.clone()),
             _ => None,

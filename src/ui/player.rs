@@ -1731,7 +1731,7 @@ impl PlayerView {
             chrome |= self.sequence_saw_frame(f.position);
             self.frame_pad = f.pad;
             self.frame_backdrop = f.backdrop;
-            self.frame_look = f.look.clone();
+            self.frame_look = f.look.clone().or_else(|| self.player.gpu_look());
             if let Some(buf) = image::RgbaImage::from_raw(f.width + 2 * f.pad, f.height + 2 * f.pad, f.bgra) {
                 self.frame_session = f.session_id;
                 let img = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));
@@ -11547,6 +11547,9 @@ impl PlayerView {
                 self.sequence_seek_exact(t, cx);
             }
         } else if self.player.is_active() && self.player.paused() {
+            // A changed transform shows at once, about, until the picture
+            // made again with it comes.
+            self.player.preview_transform();
             let t = self.player.position();
             self.player.seek(t, false, true);
         }

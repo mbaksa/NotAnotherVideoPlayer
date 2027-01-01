@@ -540,7 +540,8 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(d) = self.drag.as_ref() else { return false };
-        if ev.pressed_button != Some(MouseButton::Left) {
+        // (The seek bar's zoomed stretch is also held by the middle button.)
+        if !matches!(ev.pressed_button, Some(MouseButton::Left | MouseButton::Middle)) {
             self.end_drag(window, cx);
             return true;
         }
@@ -1709,12 +1710,14 @@ impl PlayerView {
         let cache = if dur > 0.0 && !local_file { self.bar_fraction(read) } else { 0.0 };
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let (b1, b2, b3, b4) = (bounds.clone(), bounds.clone(), bounds.clone(), bounds.clone());
+        let b_middle = bounds.clone();
         let (b5, b6) = (bounds.clone(), bounds.clone());
         // Zoomed (`bar_zoom`): the track and the strips drawn with it show
         // the stretch (from, span) of the bar, in rows as wide as the whole
         // file would be at this zoom, clipped to the bar.
         let (from, span) = if seekable { self.bar_view() } else { (0.0, 1.0) };
         let zoomed = span < 1.0;
+        let zoom_cursor = self.bar_zoom.cursor;
         let inner = self.bar_zoom.inner.clone();
         let (inner1, inner2, inner3) = (inner.clone(), inner.clone(), inner.clone());
         // Where a label for the pointer goes across the bar.
@@ -1951,6 +1954,20 @@ impl PlayerView {
             .flex()
             .items_center()
             .when(seekable, |d| d.cursor_pointer())
+            // Zoomed: the middle button holds the stretch shown (as Ctrl with
+            // the left one), for those who'd rather not hold Ctrl.
+            .when(seekable && zoomed, |d| {
+                d.on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        let b = b_middle.get();
+                        let x = frac_in(b, ev.position, false);
+                        let hit = this.bar_zoom_hit(x, f32::from(b.size.width));
+                        this.bar_zoom_drag(hit, x, b_middle.clone(), cx);
+                        cx.stop_propagation();
+                    }),
+                )
+            })
             .when_some(self.bar_zoom.cursor.filter(|_| zoomed), |d, c| d.cursor(c))
             .child(
                 canvas(
@@ -2095,7 +2112,7 @@ impl PlayerView {
                         .bottom_0()
                         .w_full()
                         .h(px(6.))
-                        .cursor_default()
+                        .cursor(zoom_cursor.unwrap_or(gpui::CursorStyle::Arrow))
                         .child(
                             div()
                                 .absolute()
@@ -6066,7 +6083,9 @@ impl PlayerView {
                                 });
                                 let up = view.clone();
                                 window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, window, cx| {
-                                    if phase != gpui::DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                                    if phase != gpui::DispatchPhase::Bubble
+                                        || !matches!(ev.button, MouseButton::Left | MouseButton::Middle)
+                                    {
                                         return;
                                     }
                                     let _ = up.update(cx, |this, cx| this.end_drag(window, cx));

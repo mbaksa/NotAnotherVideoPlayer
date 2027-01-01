@@ -118,6 +118,11 @@ impl PlatformAtlas for BladeAtlas {
                 lock.storage[id.kind]
                     .free_list
                     .push(texture.id.index as usize);
+                // Removed before the frame that made it was drawn (NAVP):
+                // nothing is left to initialize or upload into it.
+                let gone = texture.id;
+                lock.initializations.retain(|i| *i != gone);
+                lock.uploads.retain(|u| u.id != gone);
                 texture.destroy(&lock.gpu);
             } else {
                 *texture_slot = Some(texture);
@@ -226,7 +231,7 @@ impl BladeAtlasState {
 
     fn flush_initializations(&mut self, encoder: &mut gpu::CommandEncoder) {
         for id in self.initializations.drain(..) {
-            let texture = &self.storage[id];
+            let Some(texture) = self.storage.get(id) else { continue };
             encoder.init_texture(texture.raw);
         }
     }
@@ -236,7 +241,7 @@ impl BladeAtlasState {
 
         let mut transfers = encoder.transfer("atlas");
         for upload in self.uploads.drain(..) {
-            let texture = &self.storage[upload.id];
+            let Some(texture) = self.storage.get(upload.id) else { continue };
             transfers.copy_buffer_to_texture(
                 upload.data,
                 upload.bounds.size.width.to_bytes(texture.bytes_per_pixel()),
@@ -297,6 +302,15 @@ impl ops::Index<AtlasTextureId> for BladeAtlasStorage {
 }
 
 impl BladeAtlasStorage {
+    /// The texture `id`, unless it was removed meanwhile.
+    fn get(&self, id: AtlasTextureId) -> Option<&BladeAtlasTexture> {
+        let textures = match id.kind {
+            crate::AtlasTextureKind::Monochrome => &self.monochrome_textures,
+            crate::AtlasTextureKind::Polychrome => &self.polychrome_textures,
+        };
+        textures.textures.get(id.index as usize)?.as_ref()
+    }
+
     fn destroy(&mut self, gpu: &gpu::Context) {
         for mut texture in self.monochrome_textures.drain().flatten() {
             texture.destroy(gpu);

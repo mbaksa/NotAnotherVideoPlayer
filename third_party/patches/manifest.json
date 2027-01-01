@@ -27,7 +27,8 @@
         "0011-wayland-first-configure.patch",
         "0012-hit-test-half-open.patch",
         "0013-picture-luts.patch",
-        "0014-wayland-session-management.patch"
+        "0014-wayland-session-management.patch",
+        "0015-atlas-removed-before-drawn.patch"
       ],
       "remove": [
         ".cargo_vcs_info.json",
@@ -72,7 +73,7 @@
         "Cargo.toml": "7c2508268cc99b0a57e80ef9d9c49c4089526857f9ba5d8678a2ba07299a44dc",
         "Cargo.toml.orig": "ca26b59db62632cd1e0a60cc5f5bb06ef47e366cf583a60329efc971ccd981e4",
         "LICENSE-APACHE": "752daf2fb234ca4a1fa372c073fe127f44b7b90fd2529ae44273a64f9d53da7a",
-        "NAVP-PATCH.md": "075480bee5484f1e5ed35c025043401732bfea3e3f9229186c24b06d3b899be8",
+        "NAVP-PATCH.md": "0d6b36318197f9285c9d0e59908c1021041c41c9f3541b7091ad578f0c0a8b99",
         "README.md": "e6224bbb69e7d4e562d8ba0db473c9b1698781a28c04b1cb907a3c818b146c00",
         "build.rs": "1db4ef290cb9b95166d8c15cee72209b445850a1877d7788f79de283b3f46266",
         "docs/contexts.md": "2688efb86472685cf2ea1af254c7c4bc70d53dd369c3d30118bf5e356fe86574",
@@ -124,7 +125,7 @@
         "src/platform/app_menu.rs": "070d9e6b58af32eb29f2504955eb9509a13ac3ad6f7ad3f4cd4ced7ce693687a",
         "src/platform/blade.rs": "d6f51bdfb71cb4b54b143a3e8e183e541b548287782ff0f374f7ef911e695347",
         "src/platform/blade/apple_compat.rs": "ca07e4eaac30fc19b947853bb75264a1ad53e39709644c55b6e96806f34a6f27",
-        "src/platform/blade/blade_atlas.rs": "f7f07f92e3dfc5d94b80f8738eb2bb36a50c56d646629792aabcbd5f2a0addda",
+        "src/platform/blade/blade_atlas.rs": "5cbfc41608657a25fe90ee8349117262c6b6b4582703a44530fbf330004e8bac",
         "src/platform/blade/blade_context.rs": "013bdf6f090e734c077849e654e377b1227939510624216b767c826bcb4f543a",
         "src/platform/blade/blade_renderer.rs": "1bff66c5e19b13843189defdc356ec63e860d3e73ced4fe6cea58fd8aaca5f60",
         "src/platform/blade/shaders.wgsl": "83cdae7bf8949fd597570edfc0a753f6b94e8f042f4059858502bc231da544ef",
@@ -236,7 +237,8 @@
         "0011-wayland-first-configure.patch": "250dd11d22fa88420503f9ffa67e99b09aef20373200bef307ade467debc0f4c",
         "0012-hit-test-half-open.patch": "c7a6926d4eb5eb82048999190f0bc7f927b09f7f3a7fcc446e679b78b7e6e99a",
         "0013-picture-luts.patch": "369b000e1733a49849755f5ff02c30599bb802c8f4cd8aedf714e3e83b946f7e",
-        "0014-wayland-session-management.patch": "a794eacdb1a5526ac5b72d142f4ae2a7f0914d9df042a103d4cb7ca9400fb2e1"
+        "0014-wayland-session-management.patch": "a794eacdb1a5526ac5b72d142f4ae2a7f0914d9df042a103d4cb7ca9400fb2e1",
+        "0015-atlas-removed-before-drawn.patch": "318c02d2bf54aca4b33fe89b768b9595d920b6260ce36f6b4430abb11354a1bd"
       },
       "file_modes": {
         "Cargo.toml": "0644",

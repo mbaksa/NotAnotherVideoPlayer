@@ -321,6 +321,13 @@ pub struct SessionCtx {
     pub look_gen: AtomicU64,
     /// The transform alone, as the "LUT" badge tells it (`color` adds the look).
     pub transform_shown: Mutex<Option<color::Resolved>>,
+    /// Whether the pictures the transform was chosen for are full range.
+    pub transform_full_range: AtomicBool,
+    /// Pictures of this serial (made with a transform since changed) are
+    /// shown through this table instead of `look`: the new transform over
+    /// the old one undone, about, with the look after it, until the
+    /// pictures made with the new one come (`Player::preview_transform`).
+    pub look_preview: Mutex<Option<(i32, Arc<color::LookTable>)>>,
     /// The UI lays a look over the pictures by hand (`Player::set_look`
     /// with `held`, e.g. while its intensity is dragged): the decoder
     /// leaves `look` alone.
@@ -769,6 +776,8 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         look: Mutex::new(None),
         look_gen: AtomicU64::new(0),
         transform_shown: Mutex::new(None),
+        transform_full_range: AtomicBool::new(false),
+        look_preview: Mutex::new(None),
         look_held: AtomicBool::new(false),
         file: match source {
             MediaSource::File(p) => Some(p.clone()),
@@ -1374,9 +1383,84 @@ impl Player {
         *ctx.color.lock() = color::shown(transform, look.as_ref().map(|_| style));
         *ctx.look.lock() = look.clone();
         ctx.look_held.store(held, Ordering::Release);
-        ctx.look_gen.fetch_add(1, Ordering::AcqRel);
-        ctx.wake();
+        // On the GPU the screen draws the picture it has through the new
+        // look (`PlayerView::set_look_now`): nothing to make again here.
+        if !gpu_looks() {
+            ctx.look_gen.fetch_add(1, Ordering::AcqRel);
+            ctx.wake();
+        }
         look
+    }
+
+    /// The creative look for the screen to lay over the pictures it draws
+    /// (when it does so on the GPU; else the presenter has).
+    pub fn gpu_look(&self) -> Option<Arc<color::LookTable>> {
+        if !gpu_looks() {
+            return None;
+        }
+        self.session.as_ref()?.ctx.look.lock().clone()
+    }
+
+    /// The color transform (or its exposure) changed while paused: until
+    /// the picture made again with it comes (a seek, which the caller asks
+    /// for next), the one on screen is shown through the new transform over
+    /// the old one undone, at once. About (the old transform's output is
+    /// 8-bit and clipped), so it only stands in for a moment.
+    pub fn preview_transform(&self) {
+        let Some(s) = self.session.as_ref() else { return };
+        let ctx = s.ctx.clone();
+        let Some(serial) = ctx.last_frame.lock().as_ref().map(|l| l.serial) else { return };
+        std::thread::Builder::new()
+            .name("transform-preview".into())
+            .spawn(move || {
+                let t0 = std::time::Instant::now();
+                let mut cfg = ctx.controls.config.lock().clone();
+                if let Some(file) = &ctx.file {
+                    media_settings::resolve(file).apply(&mut cfg);
+                }
+                let camera = ctx.camera.lock().clone();
+                let full_range = ctx.transform_full_range.load(Ordering::Acquire);
+                let new = color::resolve(
+                    &cfg.color_transform,
+                    &color::Style::Off,
+                    camera.as_ref(),
+                    full_range,
+                    cfg.log_exposure,
+                    &cfg.lut_dir,
+                );
+                let old = ctx.transform_shown.lock().clone().filter(|r| !r.lut.as_os_str().is_empty());
+                if old.as_ref().map(|r| &r.lut) == new.as_ref().map(|r| &r.lut) {
+                    return;
+                }
+                let table = |r: Option<color::Resolved>| {
+                    r.and_then(|r| std::fs::read_to_string(&r.lut).ok()).and_then(|t| color::CpuLut::parse(&t))
+                };
+                let (old, new) = (table(old), table(new));
+                let look = ctx.look.lock().clone();
+                let guess = std::cell::Cell::new([0f32; 3]);
+                let preview = color::CpuLut::from_fn(33, |y| {
+                    let x = match &old {
+                        Some(o) => {
+                            let x = o.invert(y, guess.get());
+                            guess.set(x);
+                            x
+                        }
+                        None => y,
+                    };
+                    let z = new.as_ref().map_or(x, |n| n.sample(x));
+                    look.as_ref().map_or(z, |l| l.sample(z))
+                });
+                // The picture made again may have come meanwhile.
+                if ctx.last_frame.lock().as_ref().is_none_or(|l| l.serial != serial) {
+                    return;
+                }
+                let table = Arc::new(color::LookTable { table: Arc::new(preview), mix: 1.0 });
+                *ctx.look_preview.lock() = Some((serial, table));
+                ctx.look_gen.fetch_add(1, Ordering::AcqRel);
+                ctx.frames.kick();
+                log::debug!("color transform preview in {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+            })
+            .ok();
     }
 
     pub fn color_transform(&self) -> Option<color::Resolved> {

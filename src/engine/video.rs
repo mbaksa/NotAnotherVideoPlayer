@@ -737,6 +737,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             // What the "LUT" badge tells.
             let transform = resolved.clone().filter(|_| can);
             *ctx.transform_shown.lock() = transform.clone();
+            ctx.transform_full_range.store(full_range, Ordering::Release);
             // (A look the UI holds by hand stays.)
             if !ctx.look_held.load(Ordering::Acquire) {
                 *ctx.color.lock() = super::color::shown(transform, look.as_ref().map(|_| &wanted.1));

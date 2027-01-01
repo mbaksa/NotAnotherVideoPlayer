@@ -933,6 +933,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_transform_table_is_undone_for_a_preview() {
+        // Log-like: shadows lifted, channels mixed a little.
+        let t = super::CpuLut::from_fn(33, |c| {
+            let l = c.map(|v| (v * 0.9 + 0.05).powf(0.6));
+            [0.9 * l[0] + 0.1 * l[1], 0.05 * l[0] + 0.9 * l[1] + 0.05 * l[2], 0.1 * l[1] + 0.9 * l[2]]
+        });
+        let mut worst = 0f32;
+        let mut guess = [0f32; 3];
+        for i in 0..1000 {
+            let x = [(i % 10) as f32 / 9.0, ((i / 10) % 10) as f32 / 9.0, (i / 100) as f32 / 9.0];
+            let y = t.sample(x);
+            let back = t.invert(y, guess);
+            guess = back;
+            let again = t.sample(back);
+            worst = worst.max((0..3).map(|k| (again[k] - y[k]).abs()).fold(0.0, f32::max));
+        }
+        assert!(worst < 1.0 / 512.0, "worst {worst}");
+    }
+
+    #[test]
     fn grey_cards_decode_to_eighteen_percent() {
         // Each maker's 18% grey code value (10-bit, as stored).
         for (curve, cv) in [
@@ -1126,6 +1146,52 @@ impl CpuLut {
             }
         }
         out
+    }
+
+    /// The input this table turns into `y`, about (Newton's method from
+    /// `guess`, on the table as sampled); outputs it never gives (clipped)
+    /// come out near the nearest it does.
+    pub fn invert(&self, y: [f32; 3], guess: [f32; 3]) -> [f32; 3] {
+        let h = 0.5 / (self.size - 1) as f32;
+        let mut x = guess;
+        for _ in 0..12 {
+            let t = self.sample(x);
+            let e = [y[0] - t[0], y[1] - t[1], y[2] - t[2]];
+            if e.iter().all(|v| v.abs() < 1e-4) {
+                break;
+            }
+            // The Jacobian, column by column.
+            let mut j = [[0f32; 3]; 3];
+            for (i, col) in j.iter_mut().enumerate() {
+                let (mut lo, mut hi) = (x, x);
+                lo[i] = (x[i] - h).max(0.0);
+                hi[i] = (x[i] + h).min(1.0);
+                let (a, b) = (self.sample(lo), self.sample(hi));
+                let d = (hi[i] - lo[i]).max(1e-6);
+                *col = [0, 1, 2].map(|k| (b[k] - a[k]) / d);
+            }
+            // Solve J·dx = e (columns j[i]) by Cramer's rule.
+            let m = |r: usize, c: usize| j[c][r];
+            let det3 = |a: [[f32; 3]; 3]| {
+                a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+                    + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+            };
+            let rows = [[m(0, 0), m(0, 1), m(0, 2)], [m(1, 0), m(1, 1), m(1, 2)], [m(2, 0), m(2, 1), m(2, 2)]];
+            let det = det3(rows);
+            let dx = if det.abs() > 1e-6 {
+                [0, 1, 2].map(|c| {
+                    let mut a = rows;
+                    for (r, row) in a.iter_mut().enumerate() {
+                        row[c] = e[r];
+                    }
+                    det3(a) / det
+                })
+            } else {
+                e.map(|v| v * 0.5)
+            };
+            x = [0, 1, 2].map(|k| (x[k] + dx[k].clamp(-0.25, 0.25)).clamp(0.0, 1.0));
+        }
+        x
     }
 
     /// The table as RGBA8 (red fastest), for the GPU, and its size.

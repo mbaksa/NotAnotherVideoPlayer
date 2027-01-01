@@ -824,6 +824,8 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
     let mut stats = Stats::new();
     // The look of the picture on screen, and when it was last redone.
     let mut shown_look: Option<Look> = None;
+    // The look change a transform preview was last drawn for.
+    let mut preview_drawn: Option<u64> = None;
     let mut reshown = std::time::Instant::now();
     // The look last seen while paused and since when, and the look a paused
     // picture was last decoded again for.
@@ -909,6 +911,31 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
                     ctx.redo_cover();
                 }
             }
+            // A transform preview came while the picture made again is
+            // still on its way (the queue is empty after the seek): the
+            // picture on screen through it.
+            let look_gen = ctx.look_gen.load(Ordering::Acquire);
+            if preview_drawn != Some(look_gen) && ctx.look_preview.lock().is_some() {
+                preview_drawn = Some(look_gen);
+                let last = ctx.last_frame.lock().as_ref().and_then(|l| {
+                    l.frame.clone_ref().map(|frame| VideoFrame {
+                        frame,
+                        pts: l.pts,
+                        duration: 0.0,
+                        serial: l.serial,
+                        sar: l.sar,
+                        source: l.source,
+                        fitted: l.fitted,
+                    })
+                });
+                if let Some(vf) = last
+                    && let Some(image) = prepare(&ctx, &mut conv, &vf, &mut stats)
+                    && ctx.is_current()
+                {
+                    *ctx.shared.frame_slot.lock() = Some(image);
+                    ctx.wake();
+                }
+            }
             // A new picture ends the wait, stepping and seeking kick it; the
             // rest can take a moment. (Music with cover art spends the whole
             // track here.) From MavPlayer.
@@ -949,12 +976,13 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
                     .last_frame
                     .lock()
                     .as_ref()
-                    .and_then(|l| l.frame.clone_ref().map(|f| (f, l.pts, l.sar, l.source, l.fitted)));
-                if let Some((frame, pts, sar, source, fitted)) = last {
+                    .and_then(|l| l.frame.clone_ref().map(|f| (f, l.pts, l.sar, l.source, l.fitted, l.serial)));
+                if let Some((frame, pts, sar, source, fitted, made)) = last {
                     let pts = if pts.is_finite() { pts } else { ctx.position() + ctx.start_time.get() };
                     // Its own time: the screen shows it as the time now (a 0
                     // here flashed the time to zero at every resize while paused).
-                    let vf = VideoFrame { frame, pts, duration: 0.0, serial, sar, source, fitted };
+                    // Its own serial: a transform preview knows it by that.
+                    let vf = VideoFrame { frame, pts, duration: 0.0, serial: made, sar, source, fitted };
                     if let Some(image) = prepare(&ctx, &mut conv, &vf, &mut stats)
                         && ctx.is_current()
                     {
@@ -1199,6 +1227,12 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
             {
                 *ctx.shared.frame_slot.lock() = Some(image);
             }
+            {
+                let mut preview = ctx.look_preview.lock();
+                if preview.as_ref().is_some_and(|(serial, _)| *serial != vf.serial) {
+                    *preview = None;
+                }
+            }
             *ctx.last_frame.lock() = Some(LastFrame {
                 frame: vf.frame,
                 sar: vf.sar,
@@ -1326,6 +1360,22 @@ fn prepare(ctx: &SessionCtx, conv: &mut Converter, vf: &VideoFrame, stats: &mut 
     // The creative look: the screen lays it over on the GPU, else it is
     // laid over here.
     let mut look = ctx.look.lock().clone();
+    // A transform just changed: this picture, made with the old one, through
+    // the preview (see `Player::preview_transform`; ended when a newer
+    // picture is shown).
+    let mut previewed = false;
+    if let Some((serial, table)) = ctx.look_preview.lock().as_ref()
+        && *serial == vf.serial
+    {
+        look = Some(table.clone());
+        previewed = true;
+    }
+    // On the GPU the screen takes the look in use when it draws the
+    // picture (`Player::gpu_look`), so pictures made ahead with another
+    // don't bring it back; a preview goes with its picture.
+    if super::gpu_looks() && !previewed {
+        look = None;
+    }
     if !super::gpu_looks()
         && let Some(l) = look.take()
     {

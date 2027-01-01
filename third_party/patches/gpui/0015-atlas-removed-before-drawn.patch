@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NAVP patch inventory <patches@localhost>
+Date: Fri, 1 Jan 2027 12:00:00 +0000
+Subject: [PATCH] Atlas: a texture removed before it was drawn takes its
+ pending initialization and upload with it
+
+---
+diff --git a/NAVP-PATCH.md b/NAVP-PATCH.md
+index 01d79c9..a4ab57e 100644
+--- a/NAVP-PATCH.md
++++ b/NAVP-PATCH.md
+@@ -188,3 +188,11 @@ NAVP (`0014-wayland-session-management.patch`):
+   id to keep. A window's session handle goes after its toplevel (KWin
+   stores its state then). Compositors without the protocol ignore it; other
+   platforms too. Checked with KWin 6.8.
++
++NAVP (`0015-atlas-removed-before-drawn.patch`):
++
++- A Blade atlas texture removed before the frame that made it was drawn
++  (an image dropped after two renders, when renders ran ahead of the
++  frames drawn) took its pending initialization and upload with it:
++  `flush_initializations` unwrapped a missing texture and panicked. Its
++  pending work now goes with it, and a flush skips textures gone.
+diff --git a/src/platform/blade/blade_atlas.rs b/src/platform/blade/blade_atlas.rs
+index 9b9299d..4bb14e0 100644
+--- a/src/platform/blade/blade_atlas.rs
++++ b/src/platform/blade/blade_atlas.rs
+@@ -118,6 +118,11 @@ impl PlatformAtlas for BladeAtlas {
+                 lock.storage[id.kind]
+                     .free_list
+                     .push(texture.id.index as usize);
++                // Removed before the frame that made it was drawn (NAVP):
++                // nothing is left to initialize or upload into it.
++                let gone = texture.id;
++                lock.initializations.retain(|i| *i != gone);
++                lock.uploads.retain(|u| u.id != gone);
+                 texture.destroy(&lock.gpu);
+             } else {
+                 *texture_slot = Some(texture);
+@@ -226,7 +231,7 @@ impl BladeAtlasState {
+ 
+     fn flush_initializations(&mut self, encoder: &mut gpu::CommandEncoder) {
+         for id in self.initializations.drain(..) {
+-            let texture = &self.storage[id];
++            let Some(texture) = self.storage.get(id) else { continue };
+             encoder.init_texture(texture.raw);
+         }
+     }
+@@ -236,7 +241,7 @@ impl BladeAtlasState {
+ 
+         let mut transfers = encoder.transfer("atlas");
+         for upload in self.uploads.drain(..) {
+-            let texture = &self.storage[upload.id];
++            let Some(texture) = self.storage.get(upload.id) else { continue };
+             transfers.copy_buffer_to_texture(
+                 upload.data,
+                 upload.bounds.size.width.to_bytes(texture.bytes_per_pixel()),
+@@ -297,6 +302,15 @@ impl ops::Index<AtlasTextureId> for BladeAtlasStorage {
+ }
+ 
+ impl BladeAtlasStorage {
++    /// The texture `id`, unless it was removed meanwhile.
++    fn get(&self, id: AtlasTextureId) -> Option<&BladeAtlasTexture> {
++        let textures = match id.kind {
++            crate::AtlasTextureKind::Monochrome => &self.monochrome_textures,
++            crate::AtlasTextureKind::Polychrome => &self.polychrome_textures,
++        };
++        textures.textures.get(id.index as usize)?.as_ref()
++    }
++
+     fn destroy(&mut self, gpu: &gpu::Context) {
+         for mut texture in self.monochrome_textures.drain().flatten() {
+             texture.destroy(gpu);

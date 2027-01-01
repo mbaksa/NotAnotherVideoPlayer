@@ -317,12 +317,14 @@ impl PlayerView {
     /// The sound already made at another speed would play first when
     /// playback goes on: start it afresh from here.
     fn flush_sound_now(&mut self, cx: &mut Context<Self>) {
-        if let Some(t) = self.shuttle_position() {
-            if self.sequence.is_some() {
-                self.sequence_seek_exact(t, cx);
-            } else {
-                self.player.seek(t, false, true);
-            }
+        let _ = cx;
+        // A sequence: only the player the sound comes from goes back to
+        // where it is (the cameras' pictures stay; sending the whole
+        // sequence there dimmed them, "Seeking…", at every K after L).
+        if self.sequence.is_some() {
+            self.sequence_flush_sound();
+        } else if let Some(t) = self.shuttle_position() {
+            self.player.seek(t, false, true);
         }
     }
 

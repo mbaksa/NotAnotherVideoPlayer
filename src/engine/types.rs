@@ -955,8 +955,10 @@ pub struct PresentedFrame {
     /// pixels larger on each side, clipped to the picture.
     pub pad: u32,
     pub bgra: Vec<u8>,
-    /// The creative look for the screen to lay over it on the GPU (when it
-    /// does, `set_gpu_looks`); else already in `bgra`.
+    /// A color transform's preview for the screen to lay over this picture
+    /// on the GPU (see `Player::preview_transform`); otherwise the screen
+    /// takes the look in use (`Player::gpu_look`), or the presenter has
+    /// laid it over already (`bgra`).
     pub look: Option<std::sync::Arc<super::color::LookTable>>,
     /// Where in the file the picture is, in seconds (as `Player::position`).
     pub position: f64,

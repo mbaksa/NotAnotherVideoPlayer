@@ -12,3 +12,4 @@
 0012-hit-test-half-open.patch
 0013-picture-luts.patch
 0014-wayland-session-management.patch
+0015-atlas-removed-before-drawn.patch

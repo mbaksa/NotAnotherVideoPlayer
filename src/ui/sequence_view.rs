@@ -3365,7 +3365,7 @@ impl PlayerView {
                 tile.shape = f.shape;
                 tile.pad = f.pad;
                 tile.backdrop = f.backdrop;
-                tile.look = f.look.clone();
+                tile.look = f.look.clone().or_else(|| tile.player.gpu_look());
                 tile.frames_taken += 1;
                 drawn = true;
             }
@@ -4180,6 +4180,15 @@ impl PlayerView {
             let track = seq.sound.track;
             seq.sound.go(&model, player, track, t, true);
         }
+    }
+
+    /// Drops the sound made for another speed: the player it comes from
+    /// goes back to where it is; the cameras are left alone.
+    pub(super) fn sequence_flush_sound(&mut self) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let sound = seq.audio_player.as_mut().unwrap_or(&mut self.player);
+        let t = sound.position();
+        sound.seek(t, false, true);
     }
 
     pub(super) fn sequence_seek_exact(&mut self, t: f64, cx: &mut Context<Self>) {

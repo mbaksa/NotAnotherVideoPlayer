@@ -188,3 +188,11 @@ NAVP (`0014-wayland-session-management.patch`):
   id to keep. A window's session handle goes after its toplevel (KWin
   stores its state then). Compositors without the protocol ignore it; other
   platforms too. Checked with KWin 6.8.
+
+NAVP (`0015-atlas-removed-before-drawn.patch`):
+
+- A Blade atlas texture removed before the frame that made it was drawn
+  (an image dropped after two renders, when renders ran ahead of the
+  frames drawn) took its pending initialization and upload with it:
+  `flush_initializations` unwrapped a missing texture and panicked. Its
+  pending work now goes with it, and a flush skips textures gone.
