@@ -260,29 +260,34 @@ impl PlayerView {
                     cx.notify();
                 }))
             });
+        // One row: the heading, Start beside it, and the columns' names over
+        // their radio buttons (the same cell width as the rows').
         let heading = div()
             .flex()
             .items_center()
-            .child(div().flex_1().text_size(px(11.)).text_color(t.text_dim).child("(RE)GENERATE"))
-            .child(start);
-        let columns = div().flex().items_center().child(div().flex_1()).children(Gen::ALL.into_iter().map(|g| {
-            let (name, tip) = match g {
-                Gen::No => ("No", "Leave it as it is"),
-                Gen::Missing => ("Missing", "Make it only where it is missing"),
-                Gen::Yes => ("Yes", "Make it again, also where it exists"),
-            };
-            div()
-                .id(SharedString::from(format!("generate-col-{g:?}")))
-                .flex_none()
-                .w(px(CELL_W))
-                .flex()
-                .justify_center()
-                .text_size(px(10.))
-                .text_color(t.text_dim)
-                .child(name)
-                .tooltip(tooltip(tip, t))
-        }));
-        let mut table = div().flex().flex_col().child(heading).child(columns);
+            .gap_2()
+            .mb_1()
+            .child(div().flex_none().text_size(px(11.)).text_color(t.text_dim).child("(RE)GENERATE"))
+            .child(start)
+            .child(div().flex_1())
+            .child(div().flex_none().flex().children(Gen::ALL.into_iter().map(|g| {
+                let (name, tip) = match g {
+                    Gen::No => ("No", "Leave it as it is"),
+                    Gen::Missing => ("Missing", "Make it only where it is missing"),
+                    Gen::Yes => ("Yes", "Make it again, also where it exists"),
+                };
+                div()
+                    .id(SharedString::from(format!("generate-col-{g:?}")))
+                    .flex_none()
+                    .w(px(CELL_W))
+                    .flex()
+                    .justify_center()
+                    .text_size(px(10.))
+                    .text_color(t.text_dim)
+                    .child(name)
+                    .tooltip(tooltip(tip, t))
+            })));
+        let mut table = div().flex().flex_col().child(heading);
         for row in ROWS.into_iter().filter(|&row| applies(row, what)) {
             table = table.child(self.generate_row(row, &plan, what, 0, cx));
         }
