@@ -140,7 +140,8 @@ impl PlayerView {
     /// The room the strips above the seek bar take (keyframes,
     /// normalization).
     pub(super) fn track_strips_h(&self) -> f32 {
-        self.keyframe_strip_h() + if self.normalization_strip_shown() { STRIP + 2.0 } else { 0.0 }
+        self.keyframe_strip_h()
+            + if self.normalization_strip_shown() { self.normalization_strip_height() + 2.0 } else { 0.0 }
     }
 
     /// The strip's element: painted across the bar's inner width (the whole

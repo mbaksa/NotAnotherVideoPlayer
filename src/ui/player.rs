@@ -971,6 +971,8 @@ pub struct PlayerView {
     pub options_scroll: gpui::ScrollHandle,
     /// The Preferences tab last shown and where each was scrolled (this run).
     pub settings_last_tab: usize,
+    /// Adjusting the heights of the strips above the seek track.
+    pub(super) strips: super::strip_heights::StripAdjust,
     pub settings_places: HashMap<usize, gpui::Point<Pixels>>,
     /// The control bar button being dragged in Preferences, while it is.
     pub bar_drag: gpui::WeakEntity<super::dialogs::BarDrag>,
@@ -1632,6 +1634,7 @@ impl PlayerView {
             modal_scroll: gpui::ScrollHandle::new(),
             options_scroll: gpui::ScrollHandle::new(),
             settings_last_tab: 0,
+            strips: Default::default(),
             settings_places: HashMap::new(),
             bar_drag: gpui::WeakEntity::new_invalid(),
             dvd_titles: None,
@@ -5066,6 +5069,11 @@ impl PlayerView {
                 this.apply_settings(cx);
             })
             .checked(self.settings.show_normalization_strip),
+            M::action(
+                if self.strips.on { "Done Adjusting Strip Heights" } else { "Adjust Strip Heights" },
+                |this, _, cx| this.toggle_strip_adjust(cx),
+            )
+            .enabled(self.any_strip_shown()),
             M::action("Precise time (to the frame)", |this, _, cx| {
                 this.settings.precise_time = !this.settings.precise_time;
                 this.apply_settings(cx);

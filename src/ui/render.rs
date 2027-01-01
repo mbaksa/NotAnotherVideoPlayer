@@ -296,8 +296,6 @@ fn default_media_icon(it: &crate::playlist::PlaylistItem) -> Icon {
 }
 
 const TITLEBAR_H: f32 = 34.0;
-/// The keyframes' strip above the seek bar (Edit › Show Keyframes).
-pub(super) const KEYFRAME_STRIP: f32 = 7.0;
 /// Fullscreen control bar height: seek row (18) + gap (4) + buttons row (38)
 /// + vertical padding (6 + 8). The extra 40 px above it is only a gradient.
 pub(super) const FULLSCREEN_CONTROL_BAR_H: f32 = 74.0;
@@ -1898,10 +1896,12 @@ impl PlayerView {
         // Keyframes: a strip of their own just above the track, there from
         // the moment they are asked for (the bar keeps its height while
         // they are read).
+        let kf_h = self.keyframe_strip_height();
+        let norm_h = self.normalization_strip_height();
         let keyframe_strip = self.keyframe_strip_shown().then(|| {
-            div().absolute().left_0().bottom(px(18.)).w_full().h(px(KEYFRAME_STRIP)).children(self.keyframe_ticks(
+            div().absolute().left_0().bottom(px(18.)).w_full().h(px(kf_h)).children(self.keyframe_ticks(
                 &at,
-                KEYFRAME_STRIP,
+                kf_h,
                 gpui::rgba(0xffffffd8),
             ))
         });
@@ -1941,18 +1941,13 @@ impl PlayerView {
         self.filmstrip_laid_out.set(extra);
         // How the file plays normalized: a strip above the keyframes'.
         let norm_strip = self.normalization_strip_shown().then(|| {
-            let above = 18.0 + if keyframe_strip.is_some() { KEYFRAME_STRIP + 2.0 } else { 0.0 };
-            div()
-                .absolute()
-                .left_0()
-                .bottom(px(above + 1.0))
-                .w_full()
-                .h(px(super::normalization::STRIP))
-                .child(self.normalization_strip())
+            let above = 18.0 + if keyframe_strip.is_some() { kf_h + 2.0 } else { 0.0 };
+            div().absolute().left_0().bottom(px(above + 1.0)).w_full().h(px(norm_h)).child(self.normalization_strip())
         });
         let rows_h = 18.0
-            + if keyframe_strip.is_some() { KEYFRAME_STRIP + 2.0 } else { 0.0 }
-            + if norm_strip.is_some() { super::normalization::STRIP + 2.0 } else { 0.0 };
+            + if keyframe_strip.is_some() { kf_h + 2.0 } else { 0.0 }
+            + if norm_strip.is_some() { norm_h + 2.0 } else { 0.0 };
+        let strip_adjust = self.strip_adjust_overlay(rows_h - 18.0 + 6.0, cx);
         let extra = extra + rows_h - 18.0;
         let resizing = self.drag.is_some()
             && (self.timeline_edge_drag
@@ -2226,9 +2221,23 @@ impl PlayerView {
                         ),
                 )
             })
+            .children(strip_adjust)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    // On the strips between the visualization and the track:
+                    // their own menu (heights, which show).
+                    let b = b4.get();
+                    let on_strips = rows_h > 18.0
+                        && ev.position.y < b.bottom() - px(18.)
+                        && ev.position.y >= b.bottom() - px(rows_h + 2.);
+                    if on_strips {
+                        window.focus(&this.focus);
+                        let items = this.strip_menu();
+                        this.open_menu(items, ev.position, None, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     if this.menu.as_ref().is_some_and(|m| m.timeline_settings) {
                         this.close_menu(cx);
                     } else {

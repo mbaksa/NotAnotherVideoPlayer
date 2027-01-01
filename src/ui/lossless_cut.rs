@@ -360,7 +360,7 @@ impl PlayerView {
 
     /// The room the keyframes' strip takes above the seek bar.
     pub(super) fn keyframe_strip_h(&self) -> f32 {
-        if self.keyframe_strip_shown() { super::render::KEYFRAME_STRIP + 2.0 } else { 0.0 }
+        if self.keyframe_strip_shown() { self.keyframe_strip_height() + 2.0 } else { 0.0 }
     }
 
     /// Marks for the keyframes, `at` placing a time across the bar (0..1),

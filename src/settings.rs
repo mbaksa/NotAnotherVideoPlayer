@@ -1245,6 +1245,10 @@ pub struct Settings {
     /// The strip above the seek bar showing how a file plays normalized:
     /// its loudness over time against the target, and the limiter's work.
     pub show_normalization_strip: bool,
+    /// The strips' heights above the seek track (logical px; adjusted by
+    /// hand, `strip_heights`).
+    pub keyframe_strip_height: f32,
+    pub normalization_strip_height: f32,
     /// The level meter's strip showing the limiter pressing now.
     pub show_limiter_meter: bool,
     /// The folder whose LUTs the looks window showed (before it kept
@@ -1599,6 +1603,8 @@ impl Default for Settings {
             dynamics_method: Default::default(),
             loudness_period_chosen: None,
             show_normalization_strip: false,
+            keyframe_strip_height: 7.0,
+            normalization_strip_height: 22.0,
             show_limiter_meter: true,
             creative_lut_folder: None,
             creative_lut_folders: Vec::new(),

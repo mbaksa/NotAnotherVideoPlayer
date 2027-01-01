@@ -68,6 +68,7 @@ mod sequence_view;
 pub mod shell;
 mod shuttle;
 mod side_card;
+mod strip_heights;
 mod subclipping;
 mod surveillance_frame;
 pub mod text_input;
