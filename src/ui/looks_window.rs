@@ -205,7 +205,7 @@ impl PlayerView {
     /// Lays `style` over the file's pictures at once (see
     /// `Player::set_look`); on the GPU the picture on screen is drawn
     /// through it at the next paint, not when the presenter sends it again.
-    pub(super) fn set_look_now(&mut self, style: &Style, held: bool, cx: &mut Context<Self>) {
+    fn set_look_now(&mut self, style: &Style, held: bool, cx: &mut Context<Self>) {
         let look = self.player.set_look(style, held);
         if crate::engine::gpu_looks() && self.frame.is_some() {
             self.frame_look = look;
@@ -618,7 +618,13 @@ impl PlayerView {
         // own looks, each folder of LUTs, a LUT in use from elsewhere.
         let open = self.looks_open();
         let offered = self.looks_offered(amount);
-        let ready = w.made_for.as_ref().is_some_and(|(_, _, styles)| *styles == offered);
+        // Tiles of these looks at another intensity (being made again for
+        // the new one) stay until the new ones come: the panel doesn't
+        // change size or blink meanwhile.
+        let ready = w.made_for.as_ref().is_some_and(|(_, _, styles)| *styles == offered)
+            || (!offered.is_empty()
+                && w.tiles.len() == offered.len()
+                && w.tiles.iter().zip(&offered).all(|((a, _), b)| a.same_look(b)));
         // The list's height, so the panel is as tall as it needs, down to
         // the control bar at most (a height only capped let the list shrink
         // and scroll with room left below it).
@@ -650,7 +656,11 @@ impl PlayerView {
                 .child(div().flex_none().w(px(10.)).child(if is_open { "▾" } else { "▸" }))
                 .child(div().flex_1().min_w_0().truncate().child(title))
                 .when_some(path, |d, p| d.tooltip(super::widgets::tooltip(p, t)));
-            if let Section::Folder(i) = section {
+            // Only on the folder open: the others can't be closed or renamed
+            // by a slip.
+            if let Section::Folder(i) = section
+                && is_open
+            {
                 header = header
                     .child(
                         small_button(
