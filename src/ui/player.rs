@@ -3671,12 +3671,20 @@ impl PlayerView {
         }
         window.focus(&self.playlist_focus);
         let visible = self.visible_playlist_indices(cx);
-        if !visible.iter().any(|&i| self.playlist_selection.contains(self.playlist.items[i].id))
-            && let Some(&i) = visible.first()
-        {
-            self.playlist_selection.single(self.playlist.items[i].id);
-            self.pl_scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        // Nothing chosen: the item playing (else the first), brought into view.
+        if !visible.iter().any(|&i| self.playlist_selection.contains(self.playlist.items[i].id)) {
+            let place = self
+                .playlist
+                .current
+                .and_then(|current| visible.iter().position(|&i| i == current))
+                .or((!visible.is_empty()).then_some(0));
+            if let Some(place) = place {
+                self.playlist_selection.single(self.playlist.items[visible[place]].id);
+                let row = self.playlist_list_row(place, cx);
+                self.pl_scroll.scroll_to_item(row, gpui::ScrollStrategy::Center);
+            }
         }
+        cx.notify();
     }
 
     /// The playlist's search button: its filter shown or hidden. Only one

@@ -1265,6 +1265,8 @@ impl PlayerView {
         if key == "enter" {
             let id = self.collection_panel.headers[visible[current.unwrap_or(0)]].id;
             self.activate_collection_playlist(id, window, cx);
+            // On into the playlist, so Up/Down go on from its item.
+            self.playlist_focus_list(window, cx);
             return;
         }
         // Right opens a playlist's sub-playlists, left closes them, and
