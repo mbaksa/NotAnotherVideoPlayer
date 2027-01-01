@@ -101,7 +101,7 @@ impl Style {
     pub fn name(&self) -> String {
         match self {
             Style::Off => "Off".into(),
-            Style::Lut { path, .. } => format!("“{}”", path.file_stem().unwrap_or_default().to_string_lossy()),
+            Style::Lut { path, .. } => format!("“{}”", lut_title(path)),
             Style::Builtin { look, .. } => look.name().into(),
         }
     }
@@ -151,6 +151,36 @@ impl Style {
 /// A creative look in memory: its table and how much of it (0..1). The
 /// player lays it over each picture as it is drawn (`present.rs`), and
 /// thumbnails through theirs; no file is written for it.
+/// A .cube file's name for people: its `TITLE` line when it has one (read
+/// once per file and change), else the file's name.
+pub fn lut_title(path: &Path) -> String {
+    use std::collections::HashMap;
+    type Titles = HashMap<PathBuf, (u128, Option<String>)>;
+    static TITLES: parking_lot::Mutex<Option<Titles>> = parking_lot::Mutex::new(None);
+    let stem = || path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let time = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |t| t.as_nanos());
+    if let Some((t, title)) = TITLES.lock().get_or_insert_with(HashMap::new).get(path)
+        && *t == time
+    {
+        return title.clone().unwrap_or_else(stem);
+    }
+    // TITLE comes before the numbers: the first few lines are enough.
+    let title = std::fs::File::open(path).ok().and_then(|f| {
+        use std::io::BufRead;
+        std::io::BufReader::new(f).lines().take(40).map_while(Result::ok).find_map(|line| {
+            let rest = line.trim().strip_prefix("TITLE")?;
+            let t = rest.trim().trim_matches('"').trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        })
+    });
+    TITLES.lock().get_or_insert_with(HashMap::new).insert(path.to_path_buf(), (time, title.clone()));
+    title.unwrap_or_else(stem)
+}
+
 /// Looks' tables kept in memory for reuse beyond those in use.
 const TABLES_KEPT: usize = 8;
 
@@ -1472,14 +1502,15 @@ mod cpu_tests {
         std::fs::write(&look, table(17, |[r, g, b]| [(r * 1.1).min(1.0), g, b * 0.9])).unwrap();
         let style = Style::Lut { path: look.clone(), amount: 100 };
         // Without a transform: the look's own file.
+        // (Named by the file's TITLE, not its file name.)
         let alone = with_style(None, &style, &dir).unwrap();
         assert_eq!(alone.lut, look);
-        assert_eq!(alone.label, "look “Warm”");
+        assert_eq!(alone.label, "look “test”");
         // With one: a LUT of both, made once.
         let b = Resolved { lut: base.clone(), label: "S-Log3".into(), log: None };
         let both = with_style(Some(b.clone()), &style, &dir).unwrap();
         assert_ne!(both.lut, base);
-        assert_eq!(both.label, "S-Log3 + look “Warm”");
+        assert_eq!(both.label, "S-Log3 + look “test”");
         assert_eq!(with_style(Some(b.clone()), &style, &dir).unwrap().lut, both.lut);
         let (t, w, l) = (
             CpuLut::parse(&std::fs::read_to_string(&base).unwrap()).unwrap(),

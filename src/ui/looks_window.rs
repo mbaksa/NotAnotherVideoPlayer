@@ -502,10 +502,10 @@ impl PlayerView {
             let tip = if takes {
                 format!(
                     "{at_label} takes {from_label}'s look ({}) · click to give it a look of its own, starting from that one",
-                    from_style.label()
+                    self.look_label(&from_style)
                 )
             } else {
-                format!("{at_label} has a look of its own · click to take {from_label}'s ({}) instead", from_style.label())
+                format!("{at_label} has a look of its own · click to take {from_label}'s ({}) instead", self.look_label(&from_style))
             };
             // A switch: taken from above, or its own (starting as the one
             // it took, then changed with the tiles and the intensity).
@@ -530,8 +530,8 @@ impl PlayerView {
             );
 
         let status = match &own {
-            None => format!("{at_label}: {} (from {from_label})", effective.label()),
-            Some(s) => format!("{at_label}: {}", s.label()),
+            None => format!("{at_label}: {} (from {from_label})", self.look_label(&effective)),
+            Some(s) => format!("{at_label}: {}", self.look_label(s)),
         };
         // Dragged, the picture follows at once (laid over by hand); let go,
         // the intensity is kept and the tiles made again.
@@ -774,6 +774,24 @@ impl PlayerView {
             .with_priority(1)
             .into_any_element(),
         )
+    }
+
+    /// A look as the window names it: a LUT file's title (or name) with its
+    /// folder after it, as the folder is named in the window.
+    fn look_label(&self, style: &Style) -> String {
+        let Style::Lut { path, .. } = style else { return style.label() };
+        let dir = path.parent();
+        let folder = self
+            .settings
+            .creative_lut_folders
+            .iter()
+            .find(|f| Some(f.path.as_path()) == dir)
+            .map(crate::settings::LutFolder::label)
+            .or_else(|| dir.and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()));
+        match folder {
+            Some(f) => format!("{} ({f})", style.label()),
+            None => style.label(),
+        }
     }
 
     /// Where a level without a look of its own takes one from: the nearest
