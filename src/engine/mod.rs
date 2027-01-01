@@ -1376,18 +1376,21 @@ impl Player {
     /// Returns the look, for a screen laying it over on the GPU to draw the
     /// picture it has through it at once.
     pub fn set_look(&self, style: &color::Style, held: bool) -> Option<Arc<color::LookTable>> {
-        let s = self.session.as_ref()?;
-        let ctx = &s.ctx;
+        self.session.as_ref()?;
         let look = style.in_memory().map(Arc::new);
-        let transform = ctx.transform_shown.lock().clone();
-        *ctx.color.lock() = color::shown(transform, look.as_ref().map(|_| style));
-        *ctx.look.lock() = look.clone();
-        ctx.look_held.store(held, Ordering::Release);
-        // On the GPU the screen draws the picture it has through the new
-        // look (`PlayerView::set_look_now`): nothing to make again here.
-        if !gpu_looks() {
-            ctx.look_gen.fetch_add(1, Ordering::AcqRel);
-            ctx.wake();
+        // The preloaded next item too (a loop's next round), which read the
+        // look as it was when it opened.
+        for ctx in self.sessions() {
+            let transform = ctx.transform_shown.lock().clone();
+            *ctx.color.lock() = color::shown(transform, look.as_ref().map(|_| style));
+            *ctx.look.lock() = look.clone();
+            ctx.look_held.store(held, Ordering::Release);
+            // On the GPU the screen draws the picture it has through the new
+            // look (`PlayerView::set_look_now`): nothing to make again here.
+            if !gpu_looks() {
+                ctx.look_gen.fetch_add(1, Ordering::AcqRel);
+                ctx.wake();
+            }
         }
         look
     }

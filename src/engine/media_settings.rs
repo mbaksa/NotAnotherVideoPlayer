@@ -46,6 +46,20 @@ static RESOLVER: parking_lot::RwLock<Option<Resolver>> = parking_lot::RwLock::ne
 /// while a file plays, so changes apply without reopening it).
 pub fn set_resolver(resolver: Resolver) {
     *RESOLVER.write() = Some(resolver);
+    changed();
+}
+
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Tells the sessions that what `resolve` gives may have changed, so they
+/// read it again at their next picture (else they do every 30 pictures).
+pub fn changed() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+/// Counts `changed` calls.
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// The settings for `path` (nothing without a resolver).

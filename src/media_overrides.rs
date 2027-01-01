@@ -137,11 +137,13 @@ impl Store {
             Level::Playlist(k) => put(&mut self.playlists, k.clone(), value),
             Level::Collection(k) => put(&mut self.collections, k.clone(), value),
         }
+        crate::engine::media_settings::changed();
     }
 
     /// The playlist playing now (`None`: none), its id and name.
     pub fn set_playlist(&mut self, playlist: Option<(String, String)>) {
         self.playlist = playlist;
+        crate::engine::media_settings::changed();
     }
 
     pub fn playlist(&self) -> Option<&(String, String)> {
@@ -152,6 +154,7 @@ impl Store {
     /// temporary session), its id and name.
     pub fn set_collection(&mut self, collection: Option<(String, String)>) {
         self.collection = collection;
+        crate::engine::media_settings::changed();
     }
 
     pub fn collection(&self) -> Option<&(String, String)> {
@@ -161,6 +164,7 @@ impl Store {
     /// Which camera each file of the sequence open now plays as (empty: none open).
     pub fn set_sequence(&mut self, files: HashMap<PathBuf, String>) {
         self.in_sequence = files;
+        crate::engine::media_settings::changed();
     }
 
     /// The camera `file` plays as in the open sequence.

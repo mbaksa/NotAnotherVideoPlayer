@@ -1082,6 +1082,7 @@ pub struct Boot {
     restored_position: Option<Option<f64>>,
     /// The selected startup item is already loading.
     started: bool,
+    media_overrides: crate::media_overrides::Shared,
 }
 
 impl Boot {
@@ -1118,6 +1119,10 @@ impl Boot {
         player.set_volume(settings.volume);
         player.set_muted(settings.muted);
         player.set_audio_fx(settings.audio_fx.clone());
+        // Each file's own settings (a look, a transform) found from the first
+        // picture of the first file on.
+        let media_overrides = Arc::new(parking_lot::RwLock::new(crate::media_overrides::Store::load()));
+        crate::media_overrides::install(&media_overrides);
         let resume = ResumeStore::load();
         let mut playlist_library = PlaylistLibrary::load(collection);
         let (start_index, restored_position) = if sources.is_empty() {
@@ -1159,6 +1164,7 @@ impl Boot {
             start_index,
             restored_position,
             started,
+            media_overrides,
         }
     }
 }
@@ -1178,6 +1184,7 @@ impl PlayerView {
             start_index,
             restored_position,
             started,
+            media_overrides,
         } = boot;
         log::debug!("startup: creating player view at {:.0} ms", crate::ms_since_start());
         // Engine → UI wake-ups. The engine sends one only after the previous
@@ -1565,11 +1572,7 @@ impl PlayerView {
             program_switching: false,
             resolve_last_node_written: true,
             resolve_managed_written: false,
-            media_overrides: {
-                let store = Arc::new(parking_lot::RwLock::new(crate::media_overrides::Store::load()));
-                crate::media_overrides::install(&store);
-                store
-            },
+            media_overrides,
             thumbnails: Default::default(),
             playlist_previews: super::playlist_thumbnails::PlaylistPreviews::with_wake(preview_tx.clone()),
             import_pack_targets: Vec::new(),

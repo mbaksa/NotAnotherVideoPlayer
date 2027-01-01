@@ -440,6 +440,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         }
         cfg
     };
+    let mut settings_gen = super::media_settings::generation();
     let mut cfg = config();
     let mut cfg_check = 0u32;
     // The color transform resolved for the settings and range it was for.
@@ -677,7 +678,9 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             }
         }
         cfg_check = cfg_check.wrapping_add(1);
-        if cfg_check.is_multiple_of(30) || info.attached_pic {
+        let now_gen = super::media_settings::generation();
+        if cfg_check.is_multiple_of(30) || info.attached_pic || now_gen != settings_gen {
+            settings_gen = now_gen;
             cfg = config();
         }
         saw_interlaced |= frame.raw().flags & ff::AV_FRAME_FLAG_INTERLACED as c_int != 0;
