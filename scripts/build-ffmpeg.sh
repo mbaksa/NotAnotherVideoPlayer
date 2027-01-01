@@ -166,8 +166,8 @@ cd "$SRC/ffmpeg-$FFMPEG_VERSION"
     --disable-programs --disable-doc --disable-debug \
     --disable-avdevice --disable-encoders --disable-muxers --disable-outdevs --disable-indevs \
     --enable-encoder=png --enable-muxer=image2 \
-    --enable-encoder=prores_ks,ffv1,aac,flac,pcm_s24le,subrip,mov_text,ass,webvtt,h264_nvenc,hevc_nvenc,av1_nvenc,h264_vaapi,hevc_vaapi,av1_vaapi,h264_videotoolbox,hevc_videotoolbox \
-    --enable-muxer=mp4,mov,matroska \
+    --enable-encoder=prores_ks,ffv1,mjpeg,aac,flac,pcm_s24le,subrip,mov_text,ass,webvtt,h264_nvenc,hevc_nvenc,av1_nvenc,h264_vaapi,hevc_vaapi,av1_vaapi,h264_videotoolbox,hevc_videotoolbox \
+    --enable-muxer=mp4,mov,matroska,wav \
     --enable-zlib --enable-iconv \
     --enable-libdav1d --enable-libzimg --enable-libdvdread --enable-libdvdnav \
     "${HW_FLAGS[@]}" ||

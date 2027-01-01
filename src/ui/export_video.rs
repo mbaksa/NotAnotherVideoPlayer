@@ -413,7 +413,8 @@ impl PlayerView {
             ));
         }
         if draft.codec.ten_bit_choice() && draft.usable().is_some_and(|e| e.ten_bit) {
-            quality = quality.child(div().w(px(16.))).child(label("10-bit")).child(self.toggle(
+            let deep = if draft.codec == VideoCodec::Png { "16-bit" } else { "10-bit" };
+            quality = quality.child(div().w(px(16.))).child(label(deep)).child(self.toggle(
                 "export-ten-bit",
                 draft.ten_bit,
                 |this, cx| {
@@ -610,6 +611,16 @@ impl PlayerView {
                     super::widgets::format_time(length)
                 )
             }));
+        if let Some(ext) = draft.codec.picture_extension() {
+            body = body.child(note(format!(
+                "The pictures go into a folder of their own, numbered from 0 (\"<name>_000000.{ext}\"){}.",
+                if matches!(draft.source, ExportSource::File { sound: false, .. }) {
+                    ""
+                } else {
+                    ", the sound beside them as \"<name>.wav\""
+                }
+            )));
+        }
         if draft.matte && source_alpha {
             body = body.child(note(
                 "The matte: the alpha channel as a picture (white where opaque), beside it as \"<name> matte\"."
@@ -668,7 +679,10 @@ impl PlayerView {
             .or_else(dirs::video_dir)
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
-        let filename = format!("{name}.{}", draft.container.extension());
+        let filename = match draft.container.extension() {
+            "" => name,
+            ext => format!("{name}.{ext}"),
+        };
         let picker = cx.prompt_for_new_path(&directory, Some(&filename));
         self.close_dialog(window, cx);
         cx.spawn(async move |this, cx| {
@@ -683,8 +697,29 @@ impl PlayerView {
             self.osd("Nothing recorded to export", cx);
             return;
         };
+        if draft.container == Container::Images {
+            // A folder of pictures: without the pictures' extension if one
+            // was typed, and never one holding anything already (pictures
+            // left from an earlier, longer export would look like its own).
+            if out.extension().is_some_and(|e| ["png", "jpg", "jpeg"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
+                out.set_extension("");
+            }
+            let busy = |p: &std::path::Path| p.is_file() || std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_some());
+            if busy(&out) {
+                let base = out.clone().into_os_string();
+                let mut n = 2;
+                out = loop {
+                    let mut name = base.clone();
+                    name.push(format!(" {n}"));
+                    let candidate = PathBuf::from(name);
+                    if !busy(&candidate) {
+                        break candidate;
+                    }
+                    n += 1;
+                };
+            }
         // The container chosen decides: its extension, whatever was typed.
-        if out.extension().is_none_or(|e| !e.eq_ignore_ascii_case(draft.container.extension())) {
+        } else if out.extension().is_none_or(|e| !e.eq_ignore_ascii_case(draft.container.extension())) {
             let mut name = out.into_os_string();
             name.push(".");
             name.push(draft.container.extension());

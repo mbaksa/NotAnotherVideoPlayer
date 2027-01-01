@@ -49,27 +49,42 @@ pub enum VideoCodec {
     ProRes4444,
     /// FFV1: lossless, with alpha.
     Ffv1,
+    /// A PNG a picture: lossless, with alpha, 8 or 16 bits.
+    Png,
+    /// A JPEG a picture.
+    Jpeg,
 }
 
 impl VideoCodec {
     /// HEVC first: the usual choice.
-    pub const ALL: [VideoCodec; 6] = [
+    pub const ALL: [VideoCodec; 8] = [
         VideoCodec::Hevc,
         VideoCodec::Av1,
         VideoCodec::H264,
         VideoCodec::ProRes,
         VideoCodec::ProRes4444,
         VideoCodec::Ffv1,
+        VideoCodec::Png,
+        VideoCodec::Jpeg,
     ];
 
     /// Whether it can carry transparency.
     pub fn alpha(self) -> bool {
-        matches!(self, Self::ProRes4444 | Self::Ffv1)
+        matches!(self, Self::ProRes4444 | Self::Ffv1 | Self::Png)
     }
 
     /// Whether the quality levels mean anything (FFV1 is lossless).
     pub fn has_quality(self) -> bool {
-        self != Self::Ffv1
+        !matches!(self, Self::Ffv1 | Self::Png)
+    }
+
+    /// A picture a file ([`Container::Images`]): the pictures' extension.
+    pub fn picture_extension(self) -> Option<&'static str> {
+        match self {
+            Self::Png => Some("png"),
+            Self::Jpeg => Some("jpg"),
+            _ => None,
+        }
     }
 
     pub fn label(self) -> &'static str {
@@ -80,6 +95,8 @@ impl VideoCodec {
             Self::ProRes => "ProRes 422",
             Self::ProRes4444 => "ProRes 4444",
             Self::Ffv1 => "FFV1",
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
         }
     }
 
@@ -90,6 +107,7 @@ impl VideoCodec {
             Self::Av1 => &[Container::Mp4, Container::Mkv],
             Self::ProRes | Self::ProRes4444 => &[Container::Mov, Container::Mkv],
             Self::Ffv1 => &[Container::Mkv],
+            Self::Png | Self::Jpeg => &[Container::Images],
         }
     }
 
@@ -124,18 +142,22 @@ impl VideoCodec {
         ];
         const PRORES: &[EncoderInfo] = &[e("prores_ks", "Software", false)];
         const FFV1: &[EncoderInfo] = &[e("ffv1", "Software", false)];
+        const PNG: &[EncoderInfo] = &[e("png", "Software", false)];
+        const JPEG: &[EncoderInfo] = &[e("mjpeg", "Software", false)];
         match self {
             Self::Hevc => HEVC,
             Self::Av1 => AV1,
             Self::H264 => H264,
             Self::ProRes | Self::ProRes4444 => PRORES,
             Self::Ffv1 => FFV1,
+            Self::Png => PNG,
+            Self::Jpeg => JPEG,
         }
     }
 
-    /// Whether it can be 10-bit (ProRes always is).
+    /// Whether it can be 10-bit (ProRes always is; PNG: 16-bit).
     pub fn ten_bit_choice(self) -> bool {
-        matches!(self, Self::Hevc | Self::Av1 | Self::Ffv1)
+        matches!(self, Self::Hevc | Self::Av1 | Self::Ffv1 | Self::Png)
     }
 
     /// The encoders that work here (a GPU one is tried once: FFmpeg has
@@ -150,8 +172,8 @@ impl VideoCodec {
                     return None;
                 }
                 let ten_bit = match self {
-                    Self::ProRes | Self::ProRes4444 | Self::Ffv1 => true,
-                    Self::H264 => false,
+                    Self::ProRes | Self::ProRes4444 | Self::Ffv1 | Self::Png => true,
+                    Self::H264 | Self::Jpeg => false,
                     _ => !info.hardware || probe(info.name, true),
                 };
                 (!info.hardware || probe(info.name, false) || ten_bit).then_some(Usable {
@@ -353,6 +375,9 @@ pub enum Container {
     Mp4,
     Mov,
     Mkv,
+    /// A picture a file, numbered, in a folder of their own (the
+    /// output's path), the sound beside them as a WAV.
+    Images,
 }
 
 impl Container {
@@ -361,14 +386,17 @@ impl Container {
             Self::Mp4 => "MP4",
             Self::Mov => "MOV",
             Self::Mkv => "MKV",
+            Self::Images => "Image sequence",
         }
     }
 
+    /// The output file's extension (none: a folder of pictures).
     pub fn extension(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
             Self::Mov => "mov",
             Self::Mkv => "mkv",
+            Self::Images => "",
         }
     }
 
@@ -377,6 +405,7 @@ impl Container {
             Self::Mp4 => "mp4",
             Self::Mov => "mov",
             Self::Mkv => "matroska",
+            Self::Images => "image2",
         }
     }
 }
@@ -442,6 +471,8 @@ impl AudioCodec {
         Self::ALL
             .into_iter()
             .filter(|a| container != Container::Mov || !matches!(a, Self::Flac | Self::Opus))
+            // Pictures: the sound as a WAV beside them.
+            .filter(|a| container != Container::Images || *a == Self::Pcm)
             .filter(|a| {
                 let name = av::cstr(a.encoder());
                 !unsafe { ff::avcodec_find_encoder_by_name(name.as_ptr()) }.is_null()
@@ -573,8 +604,43 @@ fn known_encoder<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str,
 /// Where the matte of `out` goes: `<name> matte.<ext>` beside it.
 pub fn matte_path(out: &Path) -> PathBuf {
     let stem = out.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = out.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    out.with_file_name(format!("{stem} matte.{ext}"))
+    match out.extension() {
+        Some(ext) => out.with_file_name(format!("{stem} matte.{}", ext.to_string_lossy())),
+        // A folder of pictures: the matte's pictures in one beside it.
+        None => out.with_file_name(format!("{stem} matte")),
+    }
+}
+
+/// An image sequence's pictures in folder `dir`: `<folder name>_000000.<ext>`
+/// on (numbered from 0, as NAVP counts frames), as FFmpeg's pattern.
+fn picture_pattern(dir: &Path, ext: &str) -> PathBuf {
+    let stem = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    dir.join(format!("{}_%06d.{ext}", stem.replace('%', "%%")))
+}
+
+/// An image sequence's sound: `<folder name>.wav` in it.
+fn sound_beside(dir: &Path) -> PathBuf {
+    let stem = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    dir.join(format!("{stem}.wav"))
+}
+
+/// Deletes what an image sequence export wrote into `dir` (its pictures
+/// and sound, nothing else), and the folder when that leaves it empty.
+fn remove_pictures(dir: &Path, ext: &str) {
+    let stem = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ours = |name: &str| {
+        name == format!("{stem}.wav")
+            || name
+                .strip_prefix(&format!("{stem}_"))
+                .and_then(|r| r.strip_suffix(&format!(".{ext}")))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if ours(&entry.file_name().to_string_lossy()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 const RATE: i32 = 48_000;
@@ -588,9 +654,19 @@ pub fn run(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &
     }
     let result = render(spec, cfg, stop, progress);
     if result.is_err() {
-        let _ = std::fs::remove_file(&spec.out);
-        if spec.matte {
-            let _ = std::fs::remove_file(matte_path(&spec.out));
+        match spec.codec.picture_extension().filter(|_| spec.container == Container::Images) {
+            Some(ext) => {
+                remove_pictures(&spec.out, ext);
+                if spec.matte {
+                    remove_pictures(&matte_path(&spec.out), ext);
+                }
+            }
+            None => {
+                let _ = std::fs::remove_file(&spec.out);
+                if spec.matte {
+                    let _ = std::fs::remove_file(matte_path(&spec.out));
+                }
+            }
         }
     }
     result
@@ -625,8 +701,18 @@ fn encoder_pix_fmt(spec: &ExportSpec, alpha: bool) -> ff::AVPixelFormat {
     use ff::AVPixelFormat::*;
     // GPU encoders take NV12/P010 (VAAPI surfaces nothing else).
     let software = spec.encoder.starts_with("lib")
-        || matches!(spec.codec, VideoCodec::ProRes | VideoCodec::ProRes4444 | VideoCodec::Ffv1);
+        || matches!(
+            spec.codec,
+            VideoCodec::ProRes | VideoCodec::ProRes4444 | VideoCodec::Ffv1 | VideoCodec::Png | VideoCodec::Jpeg
+        );
     match (spec.codec, spec.ten_bit) {
+        (VideoCodec::Png, true) if alpha => AV_PIX_FMT_RGBA64BE,
+        (VideoCodec::Png, true) => AV_PIX_FMT_RGB48BE,
+        (VideoCodec::Png, false) if alpha => AV_PIX_FMT_RGBA,
+        (VideoCodec::Png, false) => AV_PIX_FMT_RGB24,
+        // Full range (JPEG's own), 4:4:4 at the top.
+        (VideoCodec::Jpeg, _) if spec.quality == Quality::NearLossless => AV_PIX_FMT_YUV444P,
+        (VideoCodec::Jpeg, _) => AV_PIX_FMT_YUV420P,
         (VideoCodec::ProRes, _) => AV_PIX_FMT_YUV422P10LE,
         (VideoCodec::ProRes4444, _) if alpha => AV_PIX_FMT_YUVA444P10LE,
         (VideoCodec::ProRes4444, _) => AV_PIX_FMT_YUV444P10LE,
@@ -641,8 +727,12 @@ fn encoder_pix_fmt(spec: &ExportSpec, alpha: bool) -> ff::AVPixelFormat {
 
 /// An output file opened for writing, its streams added by the caller.
 fn open_output(path: &Path, container: Container) -> anyhow::Result<(Output, bool)> {
+    open_output_as(path, container.muxer())
+}
+
+fn open_output_as(path: &Path, muxer: &str) -> anyhow::Result<(Output, bool)> {
     let cpath = av::cstr(&path.to_string_lossy());
-    let muxer = av::cstr(container.muxer());
+    let muxer = av::cstr(muxer);
     let mut out = Output { ctx: ptr::null_mut(), opened: false };
     av::check(
         unsafe { ff::avformat_alloc_output_context2(&mut out.ctx, ptr::null(), muxer.as_ptr(), cpath.as_ptr()) },
@@ -653,7 +743,7 @@ fn open_output(path: &Path, container: Container) -> anyhow::Result<(Output, boo
     Ok((out, global))
 }
 
-fn write_header(out: &mut Output, path: &Path, container: Container) -> anyhow::Result<()> {
+fn write_header(out: &mut Output, path: &Path, container: Option<Container>) -> anyhow::Result<()> {
     let cpath = av::cstr(&path.to_string_lossy());
     unsafe {
         if (*(*out.ctx).oformat).flags & ff::AVFMT_NOFILE as c_int == 0 {
@@ -661,8 +751,11 @@ fn write_header(out: &mut Output, path: &Path, container: Container) -> anyhow::
             out.opened = true;
         }
         let mut opts = Dict::new();
-        if container != Container::Mkv {
-            opts.set("movflags", "+faststart");
+        match container {
+            Some(Container::Mp4 | Container::Mov) => opts.set("movflags", "+faststart"),
+            // Numbered from 0, as NAVP counts frames.
+            Some(Container::Images) => opts.set("start_number", "0"),
+            Some(Container::Mkv) | None => {}
         }
         av::check(ff::avformat_write_header(out.ctx, &mut opts.0), "write header")?;
     }
@@ -786,6 +879,24 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
     // converts them. Over black, the reader lays them over at once.
     let work_alpha = keep_alpha || spec.matte || spec.backdrop != super::Backdrop::Black;
     let pix_fmt = encoder_pix_fmt(spec, keep_alpha);
+    // Pictures (PNG, JPEG) are made as video (BT.709, video range, 4:4:4
+    // 10-bit) and turned into their RGB or full-range YUV last (`finish`).
+    let images = spec.container == Container::Images;
+    let picture_ext = spec.codec.picture_extension().filter(|_| images);
+    let made_fmt = match (images, keep_alpha) {
+        (false, _) => pix_fmt,
+        (true, true) => ff::AVPixelFormat::AV_PIX_FMT_YUVA444P10LE,
+        (true, false) => ff::AVPixelFormat::AV_PIX_FMT_YUV444P10LE,
+    };
+    let to_pictures = |fmt: ff::AVPixelFormat| match spec.codec {
+        // JPEG's usual YUV: BT.601, full range (what every viewer assumes).
+        VideoCodec::Jpeg => format!(
+            "scale=in_color_matrix=bt709:in_range=tv:out_color_matrix=bt601:out_range=pc,format={}",
+            av::pix_fmt_name(fmt as c_int)
+        ),
+        _ => format!("scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format={}", av::pix_fmt_name(fmt as c_int)),
+    };
+    let mut finish = images.then(|| Convert::new(to_pictures(pix_fmt)));
     // NVENC: on the decoders' CUDA device, so their pictures stay on the GPU.
     let cuda = spec
         .encoder
@@ -795,26 +906,68 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
         .and_then(|choice| super::decoder::export_cuda_device(&choice))
         .map(DeviceRef);
     let cuda_ptr = cuda.as_ref().map(|d| d.0);
-    let (mut out, global) = open_output(&spec.out, spec.container)?;
+    // Pictures go into a folder of their own, numbered.
+    let target = |path: &Path| -> anyhow::Result<PathBuf> {
+        Ok(match picture_ext {
+            Some(ext) => {
+                std::fs::create_dir_all(path)?;
+                picture_pattern(path, ext)
+            }
+            None => path.to_path_buf(),
+        })
+    };
+    let out_file = target(&spec.out)?;
+    let (mut out, global) = open_output(&out_file, spec.container)?;
     let video = open_video_encoder(out.ctx, spec, (w, h), fps, pix_fmt, global, cuda_ptr)?;
-    // Nothing to hear (pictures alone): no sound track at all.
-    let audio = if spec.audio.is_empty() { None } else { Some(open_audio_encoder(out.ctx, spec.audio_codec, global)?) };
-    write_header(&mut out, &spec.out, spec.container)?;
-    let matte_file = matte_path(&spec.out);
+    // Nothing to hear (pictures alone): no sound track at all. Pictures'
+    // sound: a WAV beside them.
+    let mut sound_out = None;
+    let audio = match (spec.audio.is_empty(), images) {
+        (true, _) => None,
+        (false, false) => Some(open_audio_encoder(out.ctx, spec.audio_codec, global)?),
+        (false, true) => {
+            let wav = sound_beside(&spec.out);
+            let (mut o, global) = open_output_as(&wav, "wav")?;
+            let enc = open_audio_encoder(o.ctx, AudioCodec::Pcm, global)?;
+            write_header(&mut o, &wav, None)?;
+            sound_out = Some(o);
+            Some(enc)
+        }
+    };
+    write_header(&mut out, &out_file, Some(spec.container))?;
+    let sound_ctx = sound_out.as_ref().map_or(out.ctx, |o| o.ctx);
     let mut matte = None;
     if spec.matte {
+        let matte_file = target(&matte_path(&spec.out))?;
         let (mut m, global) = open_output(&matte_file, spec.container)?;
-        let fmt = encoder_pix_fmt(spec, false);
+        // Alpha is full range: white where opaque.
+        let (fmt, chain) = match spec.codec {
+            VideoCodec::Png => {
+                let fmt = if spec.ten_bit {
+                    ff::AVPixelFormat::AV_PIX_FMT_GRAY16BE
+                } else {
+                    ff::AVPixelFormat::AV_PIX_FMT_GRAY8
+                };
+                (fmt, format!("alphaextract,setrange=pc,format={}", av::pix_fmt_name(fmt as c_int)))
+            }
+            VideoCodec::Jpeg => {
+                let fmt = encoder_pix_fmt(spec, false);
+                (fmt, format!("alphaextract,setrange=pc,scale=out_range=pc,format={}", av::pix_fmt_name(fmt as c_int)))
+            }
+            _ => {
+                let fmt = encoder_pix_fmt(spec, false);
+                (fmt, format!("alphaextract,format={}", av::pix_fmt_name(fmt as c_int)))
+            }
+        };
         let enc = open_video_encoder(m.ctx, spec, (w, h), fps, fmt, global, cuda_ptr)?;
-        write_header(&mut m, &matte_file, spec.container)?;
-        let convert = Convert::new(format!("alphaextract,format={}", av::pix_fmt_name(fmt as c_int)));
-        matte = Some((m, enc, convert));
+        write_header(&mut m, &matte_file, Some(spec.container))?;
+        matte = Some((m, enc, Convert::new(chain)));
     }
     // The output itself: as made, or laid over the backdrop.
     let mut fill = (work_alpha && !keep_alpha).then(|| {
-        (Convert::new(format!("format={}", av::pix_fmt_name(pix_fmt as c_int))), Underlay::new(spec.backdrop, h))
+        (Convert::new(format!("format={}", av::pix_fmt_name(made_fmt as c_int))), Underlay::new(spec.backdrop, h))
     });
-    let work_fmt = if work_alpha { ff::AVPixelFormat::AV_PIX_FMT_YUVA444P10LE } else { pix_fmt };
+    let work_fmt = if work_alpha { ff::AVPixelFormat::AV_PIX_FMT_YUVA444P10LE } else { made_fmt };
     let total_frames = (spec.duration * f64::from(fps.num) / f64::from(fps.den)).round().max(1.0) as i64;
     // The encoder's own frame size (Opus 960, AAC 1024, FLAC 4608); PCM has none.
     let frame_size = match audio.as_ref().map(|a| unsafe { (*a.ctx.0).frame_size }) {
@@ -852,6 +1005,9 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
                 Some((convert, backdrop)) => convert.apply(&backdrop.under(&made)?)?,
                 None => made,
             };
+            if let Some(convert) = finish.as_mut() {
+                frame = convert.apply(&frame)?;
+            }
             unsafe { (*frame.0).pts = n };
             encode(&video, Some(&mut frame), out.ctx, &mut packet)?;
             n += 1;
@@ -860,7 +1016,7 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
             let data = sound.samples(audio_t, count)?;
             let mut frame = to_frame(&data, count, unsafe { (*audio.ctx.0).sample_fmt })?;
             unsafe { (*frame.0).pts = s };
-            encode(audio, Some(&mut frame), out.ctx, &mut packet)?;
+            encode(audio, Some(&mut frame), sound_ctx, &mut packet)?;
             s += i64::from(count);
         }
         let sound_done = if total_samples > 0 { s as f64 / total_samples as f64 } else { 1.0 };
@@ -872,9 +1028,12 @@ fn render(spec: &ExportSpec, cfg: &EngineConfig, stop: &AtomicBool, progress: &d
     }
     encode(&video, None, out.ctx, &mut packet)?;
     if let Some(audio) = &audio {
-        encode(audio, None, out.ctx, &mut packet)?;
+        encode(audio, None, sound_ctx, &mut packet)?;
     }
     av::check(unsafe { ff::av_write_trailer(out.ctx) }, "write trailer")?;
+    if let Some(o) = &sound_out {
+        av::check(unsafe { ff::av_write_trailer(o.ctx) }, "write trailer")?;
+    }
     if let Some((m, enc, _)) = matte.as_mut() {
         encode(enc, None, m.ctx, &mut packet)?;
         av::check(unsafe { ff::av_write_trailer(m.ctx) }, "write trailer")?;
@@ -910,6 +1069,18 @@ fn open_video_encoder(
         c.color_trc = ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
         c.colorspace = ff::AVColorSpace::AVCOL_SPC_BT709;
         c.color_range = ff::AVColorRange::AVCOL_RANGE_MPEG;
+        if matches!(spec.codec, VideoCodec::Png | VideoCodec::Jpeg) {
+            // No color chunks: viewers take the values as sRGB, as the
+            // player shows them (a BT.709 cICP would have some convert).
+            c.color_primaries = ff::AVColorPrimaries::AVCOL_PRI_UNSPECIFIED;
+            c.color_trc = ff::AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED;
+            c.colorspace = if spec.codec == VideoCodec::Png {
+                ff::AVColorSpace::AVCOL_SPC_RGB
+            } else {
+                ff::AVColorSpace::AVCOL_SPC_BT470BG
+            };
+            c.color_range = ff::AVColorRange::AVCOL_RANGE_JPEG;
+        }
         c.gop_size = (fps.num / fps.den.max(1)).clamp(1, 60) * 2;
         c.thread_count = 0;
         if global {
@@ -947,8 +1118,7 @@ fn open_video_encoder(
         if !name.starts_with("lib")
             && !name.contains("nvenc")
             && !is_vaapi(name)
-            && name != "prores_ks"
-            && name != "ffv1"
+            && !matches!(name, "prores_ks" | "ffv1" | "png" | "mjpeg")
         {
             // GPU encoders without a quality scale of their own: bits a
             // pixel, as many as NVENC's HEVC spends at the same level
@@ -1020,6 +1190,18 @@ fn encoder_options(name: &str, codec: VideoCodec, quality: Quality) -> Vec<(&'st
         // Lossless, every picture on its own (as archives and editors want),
         // checksummed slices decoded on threads.
         "ffv1" => vec![("level", "3".into()), ("slices", "16".into()), ("slicecrc", "1".into()), ("g", "1".into())],
+        // Paeth: nearly as small as trying every filter, much faster.
+        "png" => vec![("pred", "paeth".into())],
+        // A fixed quantizer (2–31; 1 with qmin 1).
+        "mjpeg" => {
+            let q = level(4, 2, 1);
+            vec![
+                ("flags", "+qscale".into()),
+                ("qmin", "1".into()),
+                ("qmax", q.clone()),
+                ("global_quality", (q.parse::<i32>().unwrap_or(2) * ff::FF_QP2LAMBDA).to_string()),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -1775,6 +1957,35 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_image_sequence_takes_only_its_own_files() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("navp-pictures-{}", std::process::id()));
+        let dir = root.join("Show");
+        std::fs::create_dir_all(&dir)?;
+        for name in ["Show_000000.png", "Show_000001.png", "Show.wav"] {
+            std::fs::write(dir.join(name), b"x")?;
+        }
+        // Not its own: left, and the folder with them.
+        for name in ["Show_notes.png", "Other_000000.png", "Show_000002.jpg"] {
+            std::fs::write(dir.join(name), b"x")?;
+        }
+        remove_pictures(&dir, "png");
+        let mut left: Vec<_> =
+            std::fs::read_dir(&dir)?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["Other_000000.png", "Show_000002.jpg", "Show_notes.png"]);
+        // Only its own: the folder goes too.
+        let own = root.join("Own");
+        std::fs::create_dir_all(&own)?;
+        std::fs::write(own.join("Own_000000.jpg"), b"x")?;
+        remove_pictures(&own, "jpg");
+        assert!(!own.exists());
+        assert_eq!(matte_path(&dir), root.join("Show matte"));
+        assert_eq!(matte_path(Path::new("/a/b.mov")), Path::new("/a/b matte.mov"));
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
     #[ignore]
     fn export_of_real_files() -> anyhow::Result<()> {
         let a = PathBuf::from(std::env::var("NAVP_EXPORT_A")?);
@@ -1792,6 +2003,8 @@ mod tests {
             Ok("av1") => VideoCodec::Av1,
             Ok("h264") => VideoCodec::H264,
             Ok("ffv1") => VideoCodec::Ffv1,
+            Ok("png") => VideoCodec::Png,
+            Ok("jpeg") => VideoCodec::Jpeg,
             _ => codec,
         };
         let container = if codec.containers().contains(&container) { container } else { codec.containers()[0] };
@@ -1816,7 +2029,7 @@ mod tests {
             codec,
             encoder,
             container,
-            ten_bit: true,
+            ten_bit: std::env::var("NAVP_EXPORT_8BIT").is_err(),
             quality: Quality::VeryHigh,
             alpha: std::env::var("NAVP_EXPORT_KEEP_ALPHA").is_ok(),
             matte: std::env::var("NAVP_EXPORT_MATTE").is_ok(),
@@ -1862,7 +2075,20 @@ mod tests {
         let started = std::time::Instant::now();
         run(&spec, &EngineConfig::default(), &AtomicBool::new(false), &|_| {})?;
         eprintln!("exported in {:.1} s", started.elapsed().as_secs_f64());
-        assert!(std::fs::metadata(&out)?.len() > 10_000);
+        if container == Container::Images {
+            // A picture a frame, numbered from 0, and the sound beside them.
+            let ext = codec.picture_extension().expect("pictures");
+            let frames =
+                std::fs::read_dir(&out)?.flatten().filter(|e| e.path().extension().is_some_and(|x| x == ext)).count();
+            assert_eq!(frames, 225);
+            assert!(picture_pattern(&out, ext).to_string_lossy().ends_with(&format!("_%06d.{ext}")));
+            let name = out.file_name().expect("name").to_string_lossy().into_owned();
+            assert!(out.join(format!("{name}_000000.{ext}")).is_file());
+            assert!(out.join(format!("{name}_000224.{ext}")).is_file());
+            assert!(std::fs::metadata(sound_beside(&out))?.len() > 100_000);
+        } else {
+            assert!(std::fs::metadata(&out)?.len() > 10_000);
+        }
         Ok(())
     }
 }
