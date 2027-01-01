@@ -449,6 +449,14 @@ struct CallbackState {
     /// a new value (a measurement that came in while playing) instead of
     /// jumping, and starts at once with a new file.
     level: Option<(u64, f32)>,
+    /// The volume as heard now (linear, the cubic curve applied).
+    volume: f32,
+    /// Peaks a raised file would lift over full scale are pressed here
+    /// (`limiter.rs`); it always delays the sound by its look-ahead, so
+    /// turning it on or off changes nothing else.
+    limiter: super::limiter::Limiter,
+    /// Nothing is in the limiter (reset since the last sound).
+    limiter_empty: bool,
     scratch: Vec<f32>,
     /// (session id, media pts after the last written sample, serial, speed)
     last_end: Option<(u64, f64, i32, f64)>,
@@ -456,6 +464,9 @@ struct CallbackState {
 
 impl CallbackState {
     fn run(&mut self, out: &mut [f32], latency: f64) {
+        // What is written now is heard after the limiter's look-ahead too.
+        let latency = latency + self.limiter.delay_secs(self.rate);
+        let before = self.last_end;
         let (cur, next) = self.link.snapshot();
         let ctx = &cur.ctx;
         // Nothing was audible: a fade-out of pre-seek audio would only be heard now.
@@ -472,6 +483,11 @@ impl CallbackState {
                 ramp(part, self.channels, self.gain, 0.0);
             }
             self.gain = 0.0;
+            self.volume = 0.0;
+            if !self.limiter_empty {
+                self.limiter.reset();
+                self.limiter_empty = true;
+            }
             return;
         }
         let finished = |c: &SessionCtx| c.audio_finished.load(Ordering::Acquire) == c.aq.serial();
@@ -526,6 +542,10 @@ impl CallbackState {
         let v = ctx.controls.volume.get() as f32;
         let silent = ctx.controls.muted.load(Ordering::Relaxed) || ctx.controls.hushed.load(Ordering::Relaxed);
         let wanted = ctx.level_gain.get() as f32;
+        let level_before = match self.level {
+            Some((id, now)) if id == ctx.id => now,
+            _ => wanted,
+        };
         let level = match self.level {
             Some((id, now)) if id == ctx.id && now > 0.0 && wanted > 0.0 => {
                 // At most 12 dB a second.
@@ -536,28 +556,59 @@ impl CallbackState {
             _ => wanted,
         };
         self.level = Some((ctx.id, level));
-        let target = if silent { 0.0 } else { v * v * v * level };
-        ramp(out, self.channels, self.gain, target);
-        self.gain = target;
+        // After a seek the limiter's few milliseconds of sound from before
+        // it are not heard.
+        if let (Some((id, _, was, _)), Some((_, serial, _))) = (before, r.first)
+            && id == ctx.id
+            && was != serial
+        {
+            self.limiter.reset();
+        }
+        // The file's level, the limiter, then the volume.
+        ramp_unclamped(out, self.channels, level_before, level);
+        self.limiter.run(out, ctx.level_limit.load(Ordering::Relaxed));
+        self.limiter_empty = false;
+        let volume = if silent { 0.0 } else { v * v * v };
+        ramp(out, self.channels, self.volume, volume);
+        self.volume = volume;
+        self.gain = volume * level;
     }
 }
 
 /// The gain (dB) the session's file plays with: as set for it, or what
-/// brings it to the chosen loudness once it is measured (0 until then).
-fn level_db(ctx: &SessionCtx) -> f32 {
-    let Some(file) = &ctx.file else { return 0.0 };
+/// brings it to the chosen loudness once it is measured (0 until then);
+/// and whether the limiter presses the peaks (not as recorded).
+fn level_db(ctx: &SessionCtx) -> (f32, bool) {
+    let Some(file) = &ctx.file else { return (0.0, false) };
     let mut cfg = ctx.controls.config.lock().clone();
     super::media_settings::resolve(file).apply(&mut cfg);
     match cfg.leveling {
-        super::loudness::Leveling::AsRecorded => 0.0,
-        super::loudness::Leveling::Gain { db } => db.clamp(-40.0, 24.0),
+        super::loudness::Leveling::AsRecorded => (0.0, false),
+        super::loudness::Leveling::Gain { db } => (db.clamp(-40.0, 24.0), true),
         super::loudness::Leveling::Normalized => {
             let stream = ctx.audio_stream.load(Ordering::Acquire);
-            match (usize::try_from(stream), &cfg.keyframe_cache_dir) {
+            let db = match (usize::try_from(stream), &cfg.keyframe_cache_dir) {
                 (Ok(stream), Some(dir)) => super::loudness::known_or_measure(file, stream, dir)
                     .map_or(0.0, |l| super::loudness::gain_db(l, cfg.loudness_target)),
                 _ => 0.0,
-            }
+            };
+            (db, true)
+        }
+    }
+}
+
+/// Scales `out` by a gain moving linearly from `from` to `to` across it,
+/// leaving samples over full scale as they are (for the limiter).
+fn ramp_unclamped(out: &mut [f32], channels: usize, from: f32, to: f32) {
+    if from == 1.0 && to == 1.0 {
+        return;
+    }
+    let ch = channels.max(1);
+    let frames = (out.len() / ch).max(1) as f32;
+    for (i, frame) in out.chunks_exact_mut(ch).enumerate() {
+        let g = from + (to - from) * (i as f32 + 1.0) / frames;
+        for s in frame {
+            *s *= g;
         }
     }
 }
@@ -735,6 +786,9 @@ fn callback_state(link: &Arc<OutputLink>, fmt: &OutFormat) -> CallbackState {
         rate: fmt.rate as f64,
         gain: 0.0,
         level: None,
+        volume: 0.0,
+        limiter: super::limiter::Limiter::new(fmt.channels as usize, fmt.rate as f64),
+        limiter_empty: true,
         scratch: Vec::new(),
         last_end: None,
     }
@@ -933,7 +987,9 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, tb: ff::AVRational, o
         if now_gen != level_gen || level_check.elapsed() > Duration::from_secs(2) {
             level_gen = now_gen;
             level_check = std::time::Instant::now();
-            let gain = 10f64.powf(f64::from(level_db(&ctx)) / 20.0);
+            let (db, limit) = level_db(&ctx);
+            let gain = 10f64.powf(f64::from(db) / 20.0);
+            ctx.level_limit.store(limit, Ordering::Relaxed);
             if (gain - ctx.level_gain.get()).abs() > 1e-4 {
                 log::debug!("sound level: {:+.1} dB", 20.0 * gain.log10());
             }

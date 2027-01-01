@@ -1,5 +1,5 @@
 //! How loud a file's sound is (ITU-R BS.1770-4 / EBU R128 integrated
-//! loudness, in LUFS, and its sample peak), so files can be played at a
+//! loudness, in LUFS, and its true peak), so files can be played at a
 //! common loudness: measured once, kept in a cache beside the waveforms,
 //! and turned into a gain by [`gain_db`].
 
@@ -26,17 +26,86 @@ pub enum Leveling {
 pub struct Loudness {
     /// Integrated loudness, LUFS (−70 and below: silence).
     pub lufs: f32,
-    /// The loudest sample, dBFS.
+    /// True peak (BS.1770 annex 2: the samples 4× oversampled), dBTP.
     pub peak_db: f32,
 }
 
-/// The gain (dB) that brings `l` to `target` LUFS, kept so the loudest
-/// sample stays 1 dB below full scale, within ±24 dB. Silence: none.
+/// How far a file's peaks may be pressed by the limiter (dB) to bring it to
+/// the common loudness: past that, a quiet file stays a little quieter
+/// rather than sound squashed.
+pub const MOST_LIMITING: f32 = 12.0;
+
+/// The gain (dB) that brings `l` to `target` LUFS, within ±24 dB; the
+/// peaks it lifts over the limiter's ceiling (−1 dBTP) are pressed by it,
+/// at most [`MOST_LIMITING`]. Silence: none.
 pub fn gain_db(l: Loudness, target: f32) -> f32 {
     if l.lufs <= -70.0 {
         return 0.0;
     }
-    (target - l.lufs).min(-1.0 - l.peak_db).clamp(-24.0, 24.0)
+    (target - l.lufs).min(-1.0 - l.peak_db + MOST_LIMITING).clamp(-24.0, 24.0)
+}
+
+/// BS.1770's true peak: each channel 4× oversampled (a windowed-sinc
+/// interpolator, 12 taps a phase), the highest of the samples and the
+/// points between them.
+#[derive(Clone)]
+struct TruePeak {
+    history: [[f32; TAPS]; 2],
+    at: usize,
+    peak: f32,
+}
+
+const TAPS: usize = 12;
+const PHASES: usize = 4;
+
+/// The interpolator's coefficients per phase (each phase sums to 1).
+fn phases() -> &'static [[f32; TAPS]; PHASES] {
+    static P: std::sync::OnceLock<[[f32; TAPS]; PHASES]> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let n = TAPS * PHASES;
+        let mut out = [[0f32; TAPS]; PHASES];
+        for (p, phase) in out.iter_mut().enumerate() {
+            for (k, c) in phase.iter_mut().enumerate() {
+                let i = k * PHASES + p;
+                // Centred between taps; in input samples.
+                let t = (i as f64 - (n as f64 - 1.0) / 2.0) / PHASES as f64;
+                let sinc =
+                    if t.abs() < 1e-12 { 1.0 } else { (std::f64::consts::PI * t).sin() / (std::f64::consts::PI * t) };
+                // Blackman–Harris window.
+                let x = std::f64::consts::TAU * i as f64 / (n as f64 - 1.0);
+                let w = 0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos();
+                *c = (sinc * w) as f32;
+            }
+            let sum: f32 = phase.iter().sum();
+            for c in phase.iter_mut() {
+                *c /= sum;
+            }
+        }
+        out
+    })
+}
+
+impl TruePeak {
+    fn new() -> Self {
+        Self { history: [[0.0; TAPS]; 2], at: 0, peak: 0.0 }
+    }
+
+    fn push(&mut self, frame: [f32; 2]) {
+        let taps = phases();
+        self.at = (self.at + 1) % TAPS;
+        for (c, &s) in frame.iter().enumerate() {
+            self.peak = self.peak.max(s.abs());
+            let h = &mut self.history[c];
+            h[self.at] = s;
+            for phase in taps {
+                let mut y = 0f32;
+                for (k, coeff) in phase.iter().enumerate() {
+                    y += coeff * h[(self.at + TAPS - k) % TAPS];
+                }
+                self.peak = self.peak.max(y.abs());
+            }
+        }
+    }
 }
 
 /// The rate and layout the meter takes (K-weighting's coefficients are
@@ -51,7 +120,7 @@ pub struct Meter {
     stretches: Vec<f64>,
     sum: f64,
     count: usize,
-    peak: f32,
+    peak: TruePeak,
 }
 
 #[derive(Clone, Copy)]
@@ -85,15 +154,15 @@ impl Meter {
             z: [0.0; 2],
         };
         let high_pass = Biquad { b: [1.0, -2.0, 1.0], a: [-1.990_047_454_833_98, 0.990_072_250_366_21], z: [0.0; 2] };
-        Self { filters: [[shelf, high_pass]; 2], stretches: Vec::new(), sum: 0.0, count: 0, peak: 0.0 }
+        Self { filters: [[shelf, high_pass]; 2], stretches: Vec::new(), sum: 0.0, count: 0, peak: TruePeak::new() }
     }
 
     /// Adds interleaved stereo samples.
     pub fn push(&mut self, samples: &[f32]) {
         for frame in samples.as_chunks::<2>().0 {
             let mut energy = 0.0;
+            self.peak.push(*frame);
             for (c, &s) in frame.iter().enumerate() {
-                self.peak = self.peak.max(s.abs());
                 let [f1, f2] = &mut self.filters[c];
                 let y = f2.run(f1.run(f64::from(s)));
                 energy += y * y;
@@ -117,7 +186,8 @@ impl Meter {
         let relative = lufs(mean(&audible)) - 10.0;
         let gated: Vec<f64> = audible.into_iter().filter(|&e| lufs(e) > relative).collect();
         let integrated = if gated.is_empty() { -70.0 } else { lufs(mean(&gated)).max(-70.0) };
-        let peak_db = if self.peak > 0.0 { 20.0 * self.peak.log10() } else { -120.0 };
+        let peak = self.peak.peak;
+        let peak_db = if peak > 0.0 { 20.0 * peak.log10() } else { -120.0 };
         Loudness { lufs: integrated as f32, peak_db }
     }
 }
@@ -207,7 +277,7 @@ fn cache_file(path: &Path, stream: usize, cache_dir: &Path) -> Option<PathBuf> {
         meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
     );
     let hash = stamp.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    Some(cache_dir.join("loudness").join(format!("v1-{hash:016x}.json")))
+    Some(cache_dir.join("loudness").join(format!("v2-{hash:016x}.json")))
 }
 
 /// The measurement kept for `path`'s stream, if any.
@@ -301,7 +371,7 @@ pub fn known_or_measure(path: &Path, stream: usize, cache_dir: &Path) -> Option<
         match measure(&path, stream, &cache_dir, &AtomicBool::new(false)) {
             Ok(l) => {
                 log::debug!(
-                    "loudness of {}: {:.1} LUFS, peak {:.1} dBFS ({:.0} ms)",
+                    "loudness of {}: {:.1} LUFS, true peak {:.1} dBTP ({:.0} ms)",
                     path.display(),
                     l.lufs,
                     l.peak_db,
@@ -359,10 +429,28 @@ mod tests {
     }
 
     #[test]
-    fn the_gain_keeps_a_peak_below_full_scale() {
-        // Quiet but with a loud peak: raised only up to 1 dB below full scale.
-        assert_eq!(gain_db(Loudness { lufs: -30.0, peak_db: -6.0 }, -14.0), 5.0);
+    fn the_gain_reaches_the_target_unless_the_limiter_would_press_too_hard() {
+        // Quiet with a loud peak: the limiter takes the peak, the file reaches the target.
+        assert!((gain_db(Loudness { lufs: -24.9, peak_db: 0.0 }, -14.0) - 10.9).abs() < 1e-4);
         assert_eq!(gain_db(Loudness { lufs: -20.0, peak_db: -20.0 }, -14.0), 6.0);
         assert_eq!(gain_db(Loudness { lufs: -8.0, peak_db: 0.0 }, -14.0), -6.0);
+        // Would need more than MOST_LIMITING dB pressed: it stops there.
+        assert_eq!(gain_db(Loudness { lufs: -40.0, peak_db: -2.0 }, -14.0), 13.0);
+    }
+
+    #[test]
+    fn the_true_peak_is_found_between_the_samples() {
+        // A quarter of the rate, 45° off: every sample at ±0.707 (−3 dB),
+        // the wave itself reaching 1.0 (0 dBTP) between them.
+        let mut m = Meter::new();
+        let samples: Vec<f32> = (0..48_000)
+            .flat_map(|i| {
+                let s = (std::f64::consts::FRAC_PI_2 * i as f64 + std::f64::consts::FRAC_PI_4).sin() as f32;
+                [s, s]
+            })
+            .collect();
+        m.push(&samples);
+        let l = m.finish();
+        assert!(l.peak_db > -0.3 && l.peak_db < 0.2, "{l:?}");
     }
 }

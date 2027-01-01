@@ -395,11 +395,18 @@ impl PlayerView {
             let text = if l.lufs <= -70.0 {
                 "This file: silent".to_owned()
             } else {
+                // Peaks the gain lifts over −1 dBTP are pressed by the limiter.
+                let pressed = l.peak_db + gain + 1.0;
                 format!(
-                    "This file: {} LUFS, peak {} dBFS; normalized it plays {} dB",
+                    "This file: {} LUFS, true peak {} dBTP; normalized it plays {} dB{}",
                     fmt_db(l.lufs),
                     fmt_db(l.peak_db),
-                    fmt_db(gain)
+                    fmt_db(gain),
+                    if pressed > 0.05 {
+                        format!(", its peaks limited by up to {pressed:.1} dB")
+                    } else {
+                        String::new()
+                    }
                 )
             };
             div().pt_1().text_size(px(11.)).text_color(self.theme.text_dim).child(text)

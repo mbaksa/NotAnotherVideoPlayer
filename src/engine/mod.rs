@@ -33,6 +33,7 @@ pub mod export;
 mod filters;
 pub mod gpu;
 pub(crate) mod key_path;
+pub mod limiter;
 pub mod looks;
 pub mod lossless;
 pub mod loudness;
@@ -315,6 +316,9 @@ pub struct SessionCtx {
     /// The file's own gain (loudness normalization or set by hand), linear;
     /// the output ramps to it.
     pub level_gain: AtomicF64,
+    /// The output's limiter presses peaks over −1 dBFS (the file's loudness
+    /// is adjusted: normalized or a gain set by hand).
+    pub level_limit: AtomicBool,
     /// `LoadOptions::shape`, or NaN.
     pub shape: AtomicF64,
     /// The file's camera metadata (log curve, gamut), once the demuxer has read it.
@@ -778,6 +782,7 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         solo_channel: AtomicI32::new(-1),
         audio_stream: AtomicI32::new(-1),
         level_gain: AtomicF64::new(1.0),
+        level_limit: AtomicBool::new(false),
         shape: AtomicF64::new(f64::NAN),
         camera: Mutex::new(None),
         color: Mutex::new(None),
