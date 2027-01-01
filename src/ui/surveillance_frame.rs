@@ -26,6 +26,8 @@ const STRIP_H: f32 = 22.;
 /// The recordings laid over the whole sequence, once per model.
 pub struct Overview {
     model: usize,
+    /// The frame's length it was made for (it reaches to the frame's end).
+    span: Option<f64>,
     /// From the first recording's midnight to the last recording's end.
     pub lo: f64,
     pub hi: f64,
@@ -44,12 +46,17 @@ pub struct Calendar {
 impl SequencePlayback {
     /// The time frame (from, to), when the sequence is only a stretch of
     /// time: it ends at `window_end`, or at the last recording's end; it
-    /// never reaches before the first recording's day nor past the end.
+    /// never reaches before the first recording's day nor past the end,
+    /// except when every recording fits in it: then it starts at the first
+    /// recording's midnight (room for the recordings to come).
     pub(super) fn frame(&self) -> Option<(f64, f64)> {
         let span = self.window?;
         let last = self.model.duration();
         let lo = self.midnight_before(self.first_start());
-        let end = self.window_end.unwrap_or(last).min(last).max((lo + span).min(last));
+        if last - lo <= span {
+            return Some((lo, lo + span));
+        }
+        let end = self.window_end.unwrap_or(last).clamp(lo + span, last);
         Some((end - span, end))
     }
 
@@ -68,7 +75,11 @@ impl SequencePlayback {
         let Some(span) = self.window else { return };
         let last = self.model.duration();
         let lo = self.midnight_before(self.first_start());
-        let end = end.clamp((lo + span).min(last), last);
+        if last - lo <= span {
+            // Every recording in it: it doesn't move.
+            return;
+        }
+        let end = end.clamp(lo + span, last);
         let wanted = (end < last - 0.5).then_some(end);
         if wanted == self.window_end {
             return;
@@ -85,11 +96,11 @@ impl SequencePlayback {
     /// The overview's data, worked out again when the model changed.
     fn overview_data(&mut self) -> Rc<Overview> {
         let key = std::sync::Arc::as_ptr(&self.model) as usize;
-        if let Some(o) = self.overview.as_ref().filter(|o| o.model == key) {
+        if let Some(o) = self.overview.as_ref().filter(|o| o.model == key && o.span == self.window) {
             return o.clone();
         }
         let lo = self.midnight_before(self.first_start());
-        let hi = self.model.duration().max(lo + 60.0);
+        let hi = self.model.duration().max(lo + 60.0).max(self.frame().map_or(0.0, |f| f.1));
         let width = (hi - lo) / BINS as f64;
         let mut bins = vec![0f32; BINS];
         let mut days = BTreeSet::new();
@@ -112,7 +123,7 @@ impl SequencePlayback {
             let (d0, d1) = (((wall + a) / DAY).floor() as i64, ((wall + b - 1e-3) / DAY).floor() as i64);
             days.extend(d0..=d1);
         }
-        let o = Rc::new(Overview { model: key, lo, hi, bins, days });
+        let o = Rc::new(Overview { model: key, span: self.window, lo, hi, bins, days });
         self.overview = Some(o.clone());
         o
     }

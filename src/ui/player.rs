@@ -833,6 +833,7 @@ pub struct PlayerView {
     /// The playlist a playlist being named (New sub-playlist…) goes into.
     pub(super) new_playlist_parent: Option<playlist::collections::PlaylistId>,
     pub(super) live_watch: super::live_playlists::LiveWatch,
+    pub(super) camera_folders: super::camera_folders::CameraFolders,
     /// The multicam sequence playing, when the current item is an .otio timeline.
     pub(super) sequence: Option<super::sequence_view::SequencePlayback>,
     pub(super) bitrate_panel: Option<super::bitrate_panel::BitratePanel>,
@@ -1536,6 +1537,7 @@ impl PlayerView {
             dialog: None,
             new_playlist_parent: None,
             live_watch: Default::default(),
+            camera_folders: Default::default(),
             sequence: None,
             bitrate_panel: None,
             visualization_target: None,

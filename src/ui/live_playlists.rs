@@ -315,9 +315,13 @@ impl PlayerView {
             self.generate_folder_thumbnails(id, cx);
         }
         let subfolders = live.subfolders;
+        let cameras = live.cameras;
         let folder = live.path.clone();
         if let Err(err) = self.playlist_library.set_playlist_place(id, |p| *p = place) {
             self.osd(format!("Could not update the playlist - {err}"), cx);
+        }
+        if cameras {
+            self.keep_camera_sequence(id, folder.clone(), cx);
         }
         if subfolders {
             self.add_subfolder_playlists(id, folder, read.below, cx);
@@ -327,7 +331,7 @@ impl PlayerView {
 
     /// Makes the playing playlist's items these, keeping the items that stay
     /// (and so their titles, thumbnails and the one playing).
-    fn set_playlist_sources(&mut self, out: &[MediaSource], cx: &mut Context<Self>) {
+    pub(super) fn set_playlist_sources(&mut self, out: &[MediaSource], cx: &mut Context<Self>) {
         self.invalidate_untracked_playlist_edit();
         let keep: HashSet<&MediaSource> = out.iter().collect();
         let removed: HashSet<u64> =
@@ -382,6 +386,7 @@ impl PlayerView {
                             flatten: false,
                             seen: scan.files,
                             generated: true,
+                            cameras: false,
                         }),
                         play_children: None,
                         search: None,
@@ -528,6 +533,14 @@ impl PlayerView {
                 cx.notify();
             })
             .checked(hide),
+        );
+        let cameras = live.cameras;
+        items.push(
+            M::action("Surveillance cameras: one sequence by time", move |this, _, cx| {
+                this.set_camera_folder(id, !cameras, cx)
+            })
+            .checked(cameras)
+            .enabled(writable),
         );
         let on = live.subfolders;
         let flat = live.flatten;

@@ -31,6 +31,7 @@ mod image_sequences;
 mod interpret_panel;
 pub mod scopes;
 pub use scopes::ScopeKind;
+mod camera_folders;
 mod joining;
 pub mod keymap;
 mod levels;

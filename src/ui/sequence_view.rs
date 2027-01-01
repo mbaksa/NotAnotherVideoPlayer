@@ -1658,7 +1658,13 @@ impl PlayerView {
         playback.track_order = self.settings.sequence_track_order.get(&playback.key).cloned().unwrap_or_default();
         playback.set_rows();
         if playback.surveillance() {
-            playback.window = self.settings.surveillance_windows.get(&playback.key).copied();
+            // As chosen for it (0: every recording); a cameras' folder's
+            // sequence starts at its last two days.
+            let camera_folder = source.is_some_and(|p| self.is_camera_folder_sequence(p));
+            playback.window = match self.settings.surveillance_windows.get(&playback.key).copied() {
+                Some(span) => Some(span).filter(|s| *s > 0.0),
+                None => camera_folder.then_some(2.0 * 86_400.0),
+            };
         }
         playback.content_only = if playback.surveillance() {
             self.settings.surveillance_content_only
@@ -1851,6 +1857,39 @@ impl PlayerView {
         }
         self.sequence_seek(position.min(end), cx);
         self.sequence_slide_frames(cx);
+    }
+
+    /// The open sequence's file was made again (a cameras' folder got new
+    /// recordings): its model is swapped in place, players, the camera
+    /// chosen, the view and the playhead kept.
+    pub(super) fn sequence_reload_in_place(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut().filter(|seq| seq.source.as_deref() == Some(path)) else { return };
+        let Ok(model) = Sequence::load(path) else { return };
+        let chosen = seq.cameras.get(seq.active).map(|c| c.name.clone());
+        let cameras = model.cameras();
+        seq.active = chosen
+            .and_then(|name| cameras.iter().position(|c| c.name == name))
+            .or_else(|| cameras.iter().position(|c| c.video.is_some()))
+            .unwrap_or(0);
+        if let AudioSource::Camera(i) = seq.audio
+            && i >= cameras.len()
+        {
+            seq.set_audio(AudioSource::FollowVideo, None);
+        }
+        let was_latest = seq.window.is_some() && seq.window_end.is_none();
+        let (a, b) = seq.view;
+        let end_before = seq.model.duration();
+        seq.cameras = cameras;
+        seq.model = Arc::new(model);
+        seq.set_rows();
+        // A view at the latest recordings moves on with the new ones.
+        let grown = seq.model.duration() - end_before;
+        seq.view = if was_latest && b >= end_before - 1.0 {
+            seq.clamp_view((a + grown, b + grown))
+        } else {
+            seq.clamp_view((a, b))
+        };
+        cx.notify();
     }
 
     /// Redraws the timeline each frame while clips slide (`sequence_reopen_placed`).
@@ -6367,10 +6406,9 @@ impl PlayerView {
         let position = self.sequence_position();
         let Some(seq) = self.sequence.as_mut() else { return };
         seq.window = span;
-        match span {
-            Some(span) => drop(self.settings.surveillance_windows.insert(seq.key.clone(), span)),
-            None => drop(self.settings.surveillance_windows.remove(&seq.key)),
-        }
+        // Every recording is kept as 0 (a cameras' folder's sequence would
+        // otherwise start at two days again).
+        self.settings.surveillance_windows.insert(seq.key.clone(), span.unwrap_or(0.0));
         self.settings.save();
         seq.view = seq.fit_all();
         seq.panned = Some(Instant::now());

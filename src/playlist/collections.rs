@@ -203,6 +203,10 @@ pub(crate) struct LiveFolder {
     /// Made by its parent's folder for a subfolder (and removed with it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub generated: bool,
+    /// Surveillance cameras' recordings: NAVP keeps them as one sequence by
+    /// the times in their names (`ui/camera_folders.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cameras: bool,
 }
 
 /// Which item searches beyond a playlist itself (`ui/search_all.rs`) look
