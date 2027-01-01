@@ -200,7 +200,14 @@ impl SearchCombo {
                             .rounded(px(4.))
                             .hover(|s| s.bg(t.hover))
                             .child(icon(Icon::WindowClose, px(16.), t.text))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_menu(cx))),
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                // Under an item panel's button only the list closes.
+                                if this.close_panel_dropdown(cx) {
+                                    w.focus(&this.playlist_focus);
+                                } else {
+                                    this.close_menu(cx);
+                                }
+                            })),
                     ),
             )
             .child(

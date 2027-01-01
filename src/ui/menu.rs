@@ -168,6 +168,9 @@ pub struct OpenMenu {
     /// The item panel's transfer picker, a dropdown under the button that
     /// opened it (the panel stays): the button and where the list goes.
     pub(super) panel_dropdown: Option<(&'static str, Point<Pixels>)>,
+    /// The item panel's submenu open as a list under its row: its label and
+    /// the path of the submenus opened inside it.
+    pub(super) panel_sub: Option<(SharedString, Vec<usize>)>,
     pub(super) playlist_context: bool,
     pub(super) playlist_settings: bool,
     pub(super) playlist_properties: bool,
@@ -228,6 +231,7 @@ impl PlayerView {
             recovery_choices: false,
             copy_choice: None,
             panel_dropdown: None,
+            panel_sub: None,
             playlist_context: false,
             playlist_settings: false,
             playlist_properties: false,
@@ -247,6 +251,19 @@ impl PlayerView {
             scrolls: Default::default(),
         });
         cx.notify();
+    }
+
+    /// Closes a list open under an item panel's button, the panel staying;
+    /// false when there was none.
+    pub(super) fn close_panel_dropdown(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.menu.as_mut() else { return false };
+        let Some((open, _)) = menu.panel_dropdown.take() else { return false };
+        menu.playlist_switch = None;
+        menu.collection_choices = None;
+        menu.copy_choice = None;
+        self.panel_dropdown_closed = Some(open);
+        cx.notify();
+        true
     }
 
     pub fn close_menu(&mut self, cx: &mut Context<Self>) {

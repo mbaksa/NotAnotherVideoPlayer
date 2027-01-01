@@ -5335,7 +5335,7 @@ impl PlayerView {
         Some(M::submenu(label, sub))
     }
 
-    fn playlist_item_menu(&self, i: usize, cx: &App) -> Vec<M> {
+    pub(super) fn playlist_item_menu(&self, i: usize, cx: &App) -> Vec<M> {
         let Some(item) = self.playlist.items.get(i) else {
             return Vec::new();
         };

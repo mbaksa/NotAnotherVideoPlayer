@@ -137,6 +137,10 @@ pub enum Icon {
     MoveToPlaylist,
     CopyToCollection,
     MoveToCollection,
+    /// Interpret Footage (NAVP's own: a tone curve in a square) and
+    /// Recorded at (a pin).
+    InterpretFootage,
+    RecordedAt,
 }
 
 impl Icon {
@@ -235,6 +239,8 @@ impl Icon {
             MoveToPlaylist => "navp-move-to-playlist",
             CopyToCollection => "navp-copy-to-collection",
             MoveToCollection => "navp-move-to-collection",
+            InterpretFootage => "navp-interpret-footage",
+            RecordedAt => "navp-recorded-at",
             Copy => "edit-copy",
         }
     }
@@ -392,6 +398,8 @@ const ALL: &[Icon] = &[
     Icon::MoveToPlaylist,
     Icon::CopyToCollection,
     Icon::MoveToCollection,
+    Icon::InterpretFootage,
+    Icon::RecordedAt,
     Icon::Detach,
 ];
 
@@ -621,6 +629,12 @@ impl AssetSource for Assets {
             if name == "navp-move-to-collection" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12.5h5.5M4 10l2.5 2.5L4 15"/><path d="M12 3h8.5A1.5 1.5 0 0 1 22 4.5V16"/><rect x="8.5" y="6" width="11" height="15.5" rx="1.5"/><path d="M11.5 10.5h5M11.5 13.5h5M11.5 16.5h3.5"/></svg>"#)));
             }
+            if name == "navp-interpret-footage" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M6 18c4-.5 5-3.5 6-6s2.5-5.5 6-6"/><path d="M6 18L18 6" stroke-dasharray="1.5 2.2" stroke-width="1.2"/></svg>"#)));
+            }
+            if name == "navp-recorded-at" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21.5s-6.5-6.2-6.5-11.5a6.5 6.5 0 0 1 13 0c0 5.3-6.5 11.5-6.5 11.5z"/><circle cx="12" cy="10" r="2.4"/></svg>"#)));
+            }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
@@ -720,6 +734,8 @@ impl AssetSource for Assets {
             "navp-move-to-playlist",
             "navp-copy-to-collection",
             "navp-move-to-collection",
+            "navp-interpret-footage",
+            "navp-recorded-at",
             "navp-sync-target",
             "navp-clock-target",
             "navp-grid-recording",

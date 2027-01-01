@@ -10200,14 +10200,9 @@ impl PlayerView {
             InputEvent::Cancel if key == "volume" => this.finish_volume_edit(false, window, cx),
             InputEvent::Cancel if key == "playlist_switch" => {
                 // A list under an item panel's button closes alone.
-                if let Some(menu) = this.menu.as_mut()
-                    && menu.panel_dropdown.take().is_some()
-                {
-                    menu.playlist_switch = None;
-                    menu.collection_choices = None;
-                    menu.copy_choice = None;
+                if this.close_panel_dropdown(cx) {
+                    this.panel_dropdown_closed = None;
                     window.focus(&this.playlist_focus);
-                    cx.notify();
                     return;
                 }
                 this.close_menu(cx);
