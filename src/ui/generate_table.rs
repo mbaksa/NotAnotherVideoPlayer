@@ -81,7 +81,7 @@ impl GeneratePlan {
             Row::BitrateAudio => self.bitrate_audio = value,
             Row::Barcode(i) => self.barcodes[i] = value,
             Row::Visualizations => {
-                for row in visualization_rows(what) {
+                for row in visualization_rows().into_iter().filter(|&row| available(row, what)) {
                     self.set(row, value, what);
                 }
             }
@@ -89,7 +89,10 @@ impl GeneratePlan {
     }
 
     fn any(&self, what: What) -> bool {
-        rows(what).into_iter().chain(visualization_rows(what)).any(|row| self.get(row).is_some_and(|g| g != Gen::No))
+        ROWS.into_iter()
+            .chain(visualization_rows())
+            .filter(|&row| available(row, what))
+            .any(|row| self.get(row).is_some_and(|g| g != Gen::No))
     }
 }
 
@@ -102,35 +105,54 @@ struct What {
     waveform: bool,
 }
 
-fn rows(what: What) -> Vec<Row> {
-    let mut rows = Vec::new();
-    if what.video {
-        rows.push(Row::Thumbnail);
-    }
-    if what.filmstrip {
-        rows.push(Row::Filmstrip);
-    }
-    if what.waveform {
-        rows.push(Row::Waveform);
-    }
-    if what.audio {
-        rows.push(Row::Sync);
-    }
+/// The first level's rows (those the media can't have are left out).
+const ROWS: [Row; 4] = [Row::Thumbnail, Row::Filmstrip, Row::Waveform, Row::Sync];
+
+fn visualization_rows() -> Vec<Row> {
+    let mut rows = vec![Row::BitrateVideo, Row::BitrateAudio];
+    rows.extend((0..BarcodeImportRules::MODES.len()).map(Row::Barcode));
     rows
 }
 
-fn visualization_rows(what: What) -> Vec<Row> {
-    let mut rows = Vec::new();
-    if what.video {
-        rows.push(Row::BitrateVideo);
+/// Whether the chosen items can have it.
+fn available(row: Row, what: What) -> bool {
+    match row {
+        Row::Thumbnail | Row::BitrateVideo | Row::Barcode(_) => what.video,
+        Row::Filmstrip => what.filmstrip,
+        Row::Waveform => what.waveform,
+        Row::Sync | Row::BitrateAudio => what.audio,
+        Row::Visualizations => what.video || what.audio,
     }
-    if what.audio {
-        rows.push(Row::BitrateAudio);
+}
+
+/// Whether the chosen items' media can have it at all: rows of sound are
+/// left out for pictures alone, rows of pictures for sound alone. What a
+/// setting turns off is shown dimmed instead (`available`).
+fn applies(row: Row, what: What) -> bool {
+    match row {
+        Row::Thumbnail | Row::Filmstrip | Row::BitrateVideo | Row::Barcode(_) => what.video,
+        Row::Waveform | Row::Sync | Row::BitrateAudio => what.audio,
+        Row::Visualizations => what.video || what.audio,
     }
-    if what.video {
-        rows.extend((0..BarcodeImportRules::MODES.len()).map(Row::Barcode));
+}
+
+/// Why a row is dimmed.
+fn unavailable_why(row: Row) -> &'static str {
+    match row {
+        Row::Filmstrip => "Timeline thumbnails are off in Preferences.",
+        _ => "Audio waveforms are off in Preferences.",
     }
-    rows
+}
+
+fn row_icon(row: Row) -> Option<Icon> {
+    match row {
+        Row::Thumbnail => Some(Icon::PlaylistThumbnail),
+        Row::Filmstrip => Some(Icon::Filmstrip),
+        Row::Waveform => Some(Icon::Waveform),
+        Row::Sync => Some(Icon::AudioSync),
+        Row::Visualizations => Some(Icon::Barcode),
+        _ => None,
+    }
 }
 
 fn row_label(row: Row) -> SharedString {
@@ -261,14 +283,13 @@ impl PlayerView {
                 .tooltip(tooltip(tip, t))
         }));
         let mut table = div().flex().flex_col().child(heading).child(columns);
-        for row in rows(what) {
+        for row in ROWS.into_iter().filter(|&row| applies(row, what)) {
             table = table.child(self.generate_row(row, &plan, what, 0, cx));
         }
-        let vis = visualization_rows(what);
-        if !vis.is_empty() {
+        if applies(Row::Visualizations, what) {
             table = table.child(self.generate_row(Row::Visualizations, &plan, what, 0, cx));
             if plan.open {
-                for row in vis {
+                for row in visualization_rows().into_iter().filter(|&row| applies(row, what)) {
                     table = table.child(self.generate_row(row, &plan, what, 1, cx));
                 }
             }
@@ -282,15 +303,27 @@ impl PlayerView {
         let marks: Vec<(Gen, bool)> = match plan.get(row) {
             Some(g) => Gen::ALL.into_iter().map(|c| (c, c == g)).collect(),
             None => {
-                let values: Vec<Gen> = visualization_rows(what).into_iter().filter_map(|r| plan.get(r)).collect();
+                let values: Vec<Gen> = visualization_rows()
+                    .into_iter()
+                    .filter(|&r| available(r, what))
+                    .filter_map(|r| plan.get(r))
+                    .collect();
                 Gen::ALL.into_iter().map(|c| (c, values.contains(&c))).collect()
             }
         };
         let all_one = marks.iter().filter(|(_, on)| *on).count() == 1;
         let label = row_label(row);
         let mut head = div().flex_1().min_w_0().flex().items_center().gap_1().pl(px(4. + depth as f32 * 16.));
-        if row == Row::Visualizations {
-            head = head.child(icon(if plan.open { Icon::DropDown } else { Icon::ChevronRight }, px(10.), t.text_dim));
+        let on = available(row, what);
+        let color = if on { t.text } else { t.text_disabled };
+        if depth == 0 {
+            // The fold arrow's column, so every first-level icon lines up.
+            head = head.child(div().flex_none().w(px(10.)).when(row == Row::Visualizations, |d| {
+                d.child(icon(if plan.open { Icon::DropDown } else { Icon::ChevronRight }, px(10.), t.text_dim))
+            }));
+        }
+        if let Some(ic) = row_icon(row) {
+            head = head.child(icon(ic, px(14.), color));
         }
         head = head.child(div().min_w_0().truncate().child(label));
         let id_base = match row {
@@ -302,9 +335,9 @@ impl PlayerView {
             .items_center()
             .h(px(if depth > 0 { 20. } else { 22. }))
             .text_size(px(if depth > 0 { 11. } else { 12. }))
-            .text_color(t.text)
+            .text_color(color)
             .rounded(px(4.))
-            .hover(|s| s.bg(t.hover));
+            .when(on, |d| d.hover(|s| s.bg(t.hover)));
         if row == Row::Visualizations {
             let item = plan.item;
             line = line.child(
@@ -323,8 +356,23 @@ impl PlayerView {
                         cx.notify();
                     })),
             );
-        } else {
+        } else if on {
             line = line.child(head);
+        } else {
+            let why = unavailable_why(row);
+            line = line.child(
+                div()
+                    .id(SharedString::from(format!("{id_base}-why")))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .child(head)
+                    .tooltip(tooltip(why, t)),
+            );
+        }
+        if !on {
+            // Nothing to choose: the columns stay empty.
+            return line.child(div().flex_none().w(px(CELL_W * 3.)));
         }
         for (g, on) in marks {
             let item = plan.item;
@@ -369,8 +417,7 @@ impl PlayerView {
         let Some(plan) = self.generate_plan.clone() else { return };
         let runs = |g: Gen| g != Gen::No;
         let missing = |g: Gen| g == Gen::Missing;
-        let offered = rows(what);
-        let has = |row: Row| offered.contains(&row);
+        let has = |row: Row| available(row, what);
         if has(Row::Thumbnail) && runs(plan.thumbnail) {
             self.generate_playlist_representatives_as(Some(ids), missing(plan.thumbnail), cx);
         }
@@ -384,10 +431,9 @@ impl PlayerView {
             self.generate_playlist_audio_sync_as(ids, missing(plan.sync), cx);
         }
         // The visualizations: those only missing, then those made again.
-        let vis = visualization_rows(what);
         for force in [false, true] {
             let wanted =
-                |row: Row| vis.contains(&row) && plan.get(row) == Some(if force { Gen::Yes } else { Gen::Missing });
+                |row: Row| available(row, what) && plan.get(row) == Some(if force { Gen::Yes } else { Gen::Missing });
             let mut selection = VisualizationSelection {
                 bitrate_video: wanted(Row::BitrateVideo),
                 bitrate_audio: wanted(Row::BitrateAudio),

@@ -141,6 +141,8 @@ pub enum Icon {
     /// Recorded at (a pin).
     InterpretFootage,
     RecordedAt,
+    /// Audio sync data (NAVP's own: two sound waves lined up on a mark).
+    AudioSync,
 }
 
 impl Icon {
@@ -241,6 +243,7 @@ impl Icon {
             MoveToCollection => "navp-move-to-collection",
             InterpretFootage => "navp-interpret-footage",
             RecordedAt => "navp-recorded-at",
+            AudioSync => "navp-audio-sync",
             Copy => "edit-copy",
         }
     }
@@ -400,6 +403,7 @@ const ALL: &[Icon] = &[
     Icon::MoveToCollection,
     Icon::InterpretFootage,
     Icon::RecordedAt,
+    Icon::AudioSync,
     Icon::Detach,
 ];
 
@@ -635,6 +639,9 @@ impl AssetSource for Assets {
             if name == "navp-recorded-at" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21.5s-6.5-6.2-6.5-11.5a6.5 6.5 0 0 1 13 0c0 5.3-6.5 11.5-6.5 11.5z"/><circle cx="12" cy="10" r="2.4"/></svg>"#)));
             }
+            if name == "navp-audio-sync" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7h3l1.5-3 2 6 1.5-3H22"/><path d="M2 17h7l1.5-3 2 6 1.5-3H22"/><path d="M12 2v20" stroke-dasharray="2 2"/></svg>"#)));
+            }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
@@ -736,6 +743,7 @@ impl AssetSource for Assets {
             "navp-move-to-collection",
             "navp-interpret-footage",
             "navp-recorded-at",
+            "navp-audio-sync",
             "navp-sync-target",
             "navp-clock-target",
             "navp-grid-recording",
