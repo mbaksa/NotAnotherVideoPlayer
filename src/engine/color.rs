@@ -1437,18 +1437,11 @@ pub fn thumbnail_lut(path: &Path) -> Option<std::sync::Arc<CpuLut>> {
     if let Some(t) = TABLES.lock().get_or_insert_with(HashMap::new).get(&key) {
         return t.clone();
     }
-    let transform = if choice == ColorTransform::Off { None } else { for_file(path, &choice, exposure, &dir) };
-    let transform = transform.and_then(|r| {
-        let t = std::fs::read_to_string(&r.lut).ok().and_then(|text| CpuLut::parse(&text));
-        if t.is_none() {
-            log::warn!("could not read LUT {}", r.lut.display());
-        }
-        t
-    });
+    let transform = thumbnail_transform(path, &choice, exposure, &dir, true).flatten();
     let look = style.in_memory();
     let table = match (transform, look) {
         (None, None) => None,
-        (Some(t), None) => Some(Arc::new(t)),
+        (Some(t), None) => Some(t),
         (t, Some(l)) => {
             let n = t.as_ref().map_or(33, |t| t.size.max(33));
             Some(Arc::new(CpuLut::from_fn(n, |c| {
@@ -1465,6 +1458,97 @@ pub fn thumbnail_lut(path: &Path) -> Option<std::sync::Arc<CpuLut>> {
     }
     kept.insert(key, table.clone());
     table
+}
+
+/// `path`'s color transform as a table, kept (per file, transform and
+/// exposure). `None` when it isn't made yet and `make` is false (making it
+/// may write a .cube file: not on the UI's thread); `Some(None)`: none.
+fn thumbnail_transform(
+    path: &Path,
+    choice: &ColorTransform,
+    exposure: f32,
+    dir: &Path,
+    make: bool,
+) -> Option<Option<std::sync::Arc<CpuLut>>> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    type Kept = HashMap<(PathBuf, String), Option<Arc<CpuLut>>>;
+    static KEPT: parking_lot::Mutex<Option<Kept>> = parking_lot::Mutex::new(None);
+    if *choice == ColorTransform::Off {
+        return Some(None);
+    }
+    let key =
+        (path.to_path_buf(), format!("{} {}", serde_json::to_string(choice).unwrap_or_default(), stops(exposure)));
+    if let Some(t) = KEPT.lock().get_or_insert_with(HashMap::new).get(&key) {
+        return Some(t.clone());
+    }
+    if !make {
+        return None;
+    }
+    let table = for_file(path, choice, exposure, dir).and_then(|r| {
+        let t = std::fs::read_to_string(&r.lut).ok().and_then(|text| CpuLut::parse(&text));
+        if t.is_none() {
+            log::warn!("could not read LUT {}", r.lut.display());
+        }
+        t.map(Arc::new)
+    });
+    let mut kept = KEPT.lock();
+    let kept = kept.get_or_insert_with(HashMap::new);
+    if kept.len() >= 64 {
+        kept.retain(|_, t| t.as_ref().is_some_and(|t| Arc::strong_count(t) > 1));
+    }
+    kept.insert(key, table.clone());
+    Some(table)
+}
+
+/// What `path`'s timeline pictures are drawn through now: its transform
+/// and look as one table (the look's intensity as its mix when there is no
+/// transform). Made at once (a look over a transform already made is
+/// about a millisecond), so it changes with the video's picture; `None`
+/// while the transform isn't made yet ([`thumbnail_lut`] makes it, off the
+/// UI's thread), `Some(None)` when nothing applies.
+pub fn thumbnail_table_now(path: &Path, look: Option<&Style>) -> Option<Option<std::sync::Arc<LookTable>>> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    // The parts are held with it, so their addresses stay theirs.
+    type Both = HashMap<(usize, usize, u32), (Arc<LookTable>, Arc<CpuLut>, Arc<CpuLut>)>;
+    static BOTH: parking_lot::Mutex<Option<Both>> = parking_lot::Mutex::new(None);
+    let Some((mut choice, mut style, mut exposure, dir)) = DEFAULTS.lock().clone() else { return Some(None) };
+    let own = super::media_settings::resolve(path);
+    if let Some(c) = own.color {
+        choice = c;
+    }
+    if let Some(s) = own.style {
+        style = s;
+    }
+    if let Some(ev) = own.exposure {
+        exposure = ev;
+    }
+    if let Some(look) = look {
+        style = look.clone();
+    }
+    let transform = thumbnail_transform(path, &choice, exposure, &dir, false)?;
+    let look = style.in_memory();
+    Some(match (transform, look) {
+        (None, None) => None,
+        (Some(t), None) => Some(Arc::new(LookTable { table: t, mix: 1.0 })),
+        (None, Some(l)) => Some(Arc::new(l)),
+        (Some(t), Some(l)) => {
+            let key = (Arc::as_ptr(&t) as usize, Arc::as_ptr(&l.table) as usize, l.mix.to_bits());
+            if let Some((both, ..)) = BOTH.lock().get_or_insert_with(HashMap::new).get(&key) {
+                return Some(Some(both.clone()));
+            }
+            let n = t.size.max(33);
+            let table = Arc::new(CpuLut::from_fn(n, |c| l.sample(t.sample(c).map(|v| v.clamp(0.0, 1.0)))));
+            let both = Arc::new(LookTable { table, mix: 1.0 });
+            let mut kept = BOTH.lock();
+            let kept = kept.get_or_insert_with(HashMap::new);
+            // Those no picture is drawn through any more go.
+            kept.retain(|_, (b, ..)| Arc::strong_count(b) > 1);
+            kept.insert(key, (both.clone(), t, l.table));
+            Some(both)
+        }
+    })
 }
 
 /// What `path`'s thumbnails are colored with now (transform, look,

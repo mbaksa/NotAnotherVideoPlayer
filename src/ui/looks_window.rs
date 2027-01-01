@@ -21,6 +21,12 @@ use std::time::{Duration, Instant};
 const TILE_PX: u32 = 320;
 const TILE_W: f32 = 166.;
 const PANEL_W: f32 = 376.;
+/// Heights in the list (to size the panel): a section's name, a line of
+/// text, a tile (picture, name, padding, border); and everything above the list.
+const SECTION_H: f32 = 22.;
+const LINE_H: f32 = 24.;
+const TILE_H: f32 = (TILE_W - 8.) * 9. / 16. + 30.;
+const TOP_H: f32 = 150.;
 /// While playing, the picture is taken again this often.
 const PLAYING_EVERY: Duration = Duration::from_secs(3);
 /// At most this many LUT files of a folder are shown.
@@ -199,13 +205,15 @@ impl PlayerView {
     /// Lays `style` over the file's pictures at once (see
     /// `Player::set_look`); on the GPU the picture on screen is drawn
     /// through it at the next paint, not when the presenter sends it again.
-    fn set_look_now(&mut self, style: &Style, held: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_look_now(&mut self, style: &Style, held: bool, cx: &mut Context<Self>) {
         let look = self.player.set_look(style, held);
         if crate::engine::gpu_looks() && self.frame.is_some() {
             self.frame_look = look;
             self.picture.update(cx, |_, cx| cx.notify());
-            cx.notify();
         }
+        // The seek bar's pictures with it, in the same frame.
+        self.thumbnails.held_look = held.then(|| style.clone());
+        cx.notify();
     }
 
     /// The creative look the file playing has now (its own settings, else
@@ -601,15 +609,22 @@ impl PlayerView {
             cx,
         );
 
-        // As wide as the panel (inside the scroll area it would take its
-        // content's width, and a long folder name widened it past the panel).
-        let mut grid = div().w_full().flex().flex_wrap().gap_2().p_2();
+        // As wide as the panel, in pixels: inside the scroll area a
+        // percentage has nothing to go by, so a long folder name widened it
+        // and section names shared a row with the tiles.
+        const GRID_W: f32 = PANEL_W - 12.;
+        let mut grid = div().w(px(GRID_W)).flex_none().flex().flex_wrap().gap_2().p_2();
         // Sections, one open at a time (only its previews are made): NAVP's
         // own looks, each folder of LUTs, a LUT in use from elsewhere.
         let open = self.looks_open();
         let offered = self.looks_offered(amount);
         let ready = w.made_for.as_ref().is_some_and(|(_, _, styles)| *styles == offered);
+        // The list's height, so the panel is as tall as it needs, down to
+        // the control bar at most (a height only capped let the list shrink
+        // and scroll with room left below it).
+        let mut list_h = 16.;
         for (n, section) in self.looks_sections().into_iter().enumerate() {
+            list_h += SECTION_H + 8.;
             let is_open = open.as_ref() == Some(&section);
             let (title, path) = match &section {
                 Section::Internal => ("Internal LUTs".to_owned(), None),
@@ -621,7 +636,9 @@ impl PlayerView {
             };
             let mut header = div()
                 .id(SharedString::from(format!("looks-section-{n}")))
-                .w_full()
+                // A row of its own.
+                .w(px(GRID_W - 16.))
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap_1()
@@ -664,20 +681,37 @@ impl PlayerView {
                 continue;
             }
             if !ready {
-                grid = grid.child(div().w_full().px_2().py_1().text_size(px(12.)).text_color(t.text_dim).child(
-                    if w.picture.is_none() {
-                        if self.looks_file().is_some() { "Reading the picture…" } else { "Nothing playing" }
-                    } else if offered.is_empty() {
-                        "No .cube files here"
-                    } else {
-                        "Making previews…"
-                    },
-                ));
+                list_h += LINE_H + 8.;
+                grid = grid.child(
+                    div()
+                        .w(px(GRID_W - 16.))
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(12.))
+                        .text_color(t.text_dim)
+                        .child(if w.picture.is_none() {
+                            if self.looks_file().is_some() { "Reading the picture…" } else { "Nothing playing" }
+                        } else if offered.is_empty() {
+                            "No .cube files here"
+                        } else {
+                            "Making previews…"
+                        }),
+                );
                 continue;
             }
+            list_h += (w.tiles.len().div_ceil(2) as f32) * (TILE_H + 8.);
             if offered.is_empty() {
+                list_h += LINE_H + 8.;
                 grid = grid.child(
-                    div().w_full().px_2().py_1().text_size(px(12.)).text_color(t.text_dim).child("No .cube files here"),
+                    div()
+                        .w(px(GRID_W - 16.))
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(12.))
+                        .text_color(t.text_dim)
+                        .child("No .cube files here"),
                 );
             }
             for (i, (style, image)) in w.tiles.iter().enumerate() {
@@ -724,6 +758,7 @@ impl PlayerView {
             f32::from(window.viewport_size().height) - 8.
         };
         let height = (bottom - menubar).max(200.);
+        let height = (TOP_H + list_h).min(height);
         Some(
             deferred(
                 div()
@@ -732,7 +767,7 @@ impl PlayerView {
                     .top(px(menubar))
                     .right(px(8.))
                     .w(px(PANEL_W))
-                    .max_h(px(height))
+                    .h(px(height))
                     .flex()
                     .flex_col()
                     .bg(t.popup)

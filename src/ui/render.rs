@@ -2160,7 +2160,7 @@ impl PlayerView {
                         None => self.format_bar_time(time),
                     },
                     hover_bitrate.as_ref().map(|(_, label)| label.as_str()),
-                    self.thumbnails.gpu_look(),
+                    self.thumbnails.timeline_look(),
                 ))
             })
             .when_some(hover_bitrate.as_ref().filter(|_| hover_preview.is_none()), |d, (f, label)| {
