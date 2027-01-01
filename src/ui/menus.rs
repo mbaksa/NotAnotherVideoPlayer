@@ -806,7 +806,10 @@ impl PlayerView {
             .checked(self.settings.video_track_info),
             M::Separator,
             act("Take Screenshot", Screenshot).icon(Icon::Screenshot).enabled(self.player.has_frame()),
-            M::action("Picture Adjustments…", |this, w, cx| this.show_dialog(Dialog::Effects(2), w, cx)),
+            M::action("Picture Adjustments…", |this, _, cx| {
+                this.show_looks_tab(super::looks_window::Tab::Picture, cx)
+            })
+            .checked(self.looks.as_ref().is_some_and(|w| w.tab == super::looks_window::Tab::Picture)),
         ]
     }
 

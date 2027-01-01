@@ -134,7 +134,7 @@ fn place_bar_control(list: &mut [BarControl], c: BarControl, to: usize) -> bool 
 
 /// The Preferences category that lists (and edits) every keyboard shortcut.
 pub const SHORTCUTS_TAB: usize = 7;
-const EFFECT_TABS: &[&str] = &["Equalizer", "Audio Effects", "Picture", "Synchronization"];
+const EFFECT_TABS: &[&str] = &["Equalizer", "Audio Effects", "Synchronization"];
 
 pub const EQ_PRESETS: &[(&str, [f32; 10])] = &[
     ("Flat", [0.0; 10]),
@@ -791,8 +791,8 @@ impl PlayerView {
                 .id("modal-backdrop")
                 .absolute()
                 .inset_0()
-                // Effects & Filters leaves the picture as it is: it is
-                // what the user is adjusting.
+                // Effects & Filters leaves the picture as it is (its
+                // audio, speed and delays are heard against it).
                 .when(!matches!(self.dialog, Some(Dialog::Effects(_))), |d| d.bg(t.backdrop))
                 .flex()
                 .items_center()
@@ -7752,9 +7752,6 @@ impl PlayerView {
                         },
                         cx,
                     ));
-            }
-            2 => {
-                c = c.child(self.picture_pane(cx));
             }
             _ => {
                 let ad = self.player.audio_delay();

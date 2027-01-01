@@ -67,7 +67,16 @@ pub(super) enum Section {
 /// (file, time, picture, transform, backdrop beneath transparent pictures)
 type Taken = (PathBuf, f64, Arc<RgbaImage>, Option<Arc<CpuLut>>, crate::engine::Backdrop);
 
+/// The window's tabs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Looks,
+    /// The picture's color and enhancement (`picture_adjust`).
+    Picture,
+}
+
 pub(super) struct LooksWindow {
+    pub(super) tab: Tab,
     at: Option<At>,
     /// The file `at` was chosen for: another file starts at its own level.
     at_file: Option<PathBuf>,
@@ -91,6 +100,7 @@ pub(super) struct LooksWindow {
 impl Default for LooksWindow {
     fn default() -> Self {
         Self {
+            tab: Tab::Looks,
             at: None,
             at_file: None,
             amount: DEFAULT_AMOUNT,
@@ -113,6 +123,24 @@ impl PlayerView {
             Some(MediaSource::File(p)) if s.video.is_some() => Some(p.clone()),
             _ => None,
         })
+    }
+
+    /// Opens the window on `tab`, switches to it, or closes the window
+    /// when it shows it already.
+    pub(super) fn show_looks_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        match self.looks.as_mut() {
+            Some(w) if w.tab != tab => {
+                w.tab = tab;
+                cx.notify();
+            }
+            Some(_) => self.toggle_looks_window(cx),
+            None => {
+                self.toggle_looks_window(cx);
+                if let Some(w) = self.looks.as_mut() {
+                    w.tab = tab;
+                }
+            }
+        }
     }
 
     pub(super) fn toggle_looks_window(&mut self, cx: &mut Context<Self>) {
@@ -461,6 +489,10 @@ impl PlayerView {
         if !w.retired.is_empty() {
             window.request_animation_frame();
         }
+        if w.tab == Tab::Picture {
+            let (content, wanted) = self.picture_panel(cx);
+            return Some(self.looks_frame(window, wanted, vec![content], cx));
+        }
         let t = self.theme;
         let at = self.looks_at();
         let own = self.looks_own(&at);
@@ -702,6 +734,41 @@ impl PlayerView {
             }
         }
         let scroll = w.scroll.clone();
+        let content = vec![
+            div().px_3().pt_2().child(level_row).into_any_element(),
+            div().px_3().pt_1().text_size(px(11.)).text_color(t.text_dim).child(status).into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .pt_1()
+                .child(div().text_size(px(12.)).child("Intensity"))
+                .child(div().flex_1().child(slider))
+                .child(div().w(px(36.)).text_size(px(12.)).text_right().child(format!("{amount}%")))
+                .into_any_element(),
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(div().id("looks-grid").size_full().overflow_y_scroll().track_scroll(&scroll).child(grid))
+                .child(super::widgets::scrollbar("looks-bar", &scroll, t))
+                .into_any_element(),
+        ];
+        Some(self.looks_frame(window, TOP_H + list_h, content, cx))
+    }
+
+    /// The window's frame: at the picture's right, as tall as `wanted`
+    /// down to the control bar at most, its tabs and close button above
+    /// `content`.
+    fn looks_frame(
+        &self,
+        window: &mut Window,
+        wanted: f32,
+        content: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
         let menubar = if self.menubar_visible(window) { 34. } else { 8. };
         // Down to the control bar (when it is in this window), not over it.
         let bar = self.control_bounds.get();
@@ -710,84 +777,79 @@ impl PlayerView {
         } else {
             f32::from(window.viewport_size().height) - 8.
         };
-        let height = (bottom - menubar).max(200.);
-        let height = (TOP_H + list_h).min(height);
-        Some(
-            deferred(
-                div()
-                    .id("looks-window")
-                    .absolute()
-                    .top(px(menubar))
-                    .right(px(8.))
-                    .w(px(PANEL_W))
-                    .h(px(height))
-                    .flex()
-                    .flex_col()
-                    .bg(t.popup)
-                    .border_1()
-                    .border_color(t.border)
-                    .rounded_lg()
-                    .shadow_lg()
-                    .text_color(t.text)
-                    .text_size(px(13.))
-                    .occlude()
-                    // (It hides the window beneath from the pointer: a held
-                    // slider follows it here.)
-                    .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
-                        this.handle_drag_move(ev, window, cx);
-                    }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .px_3()
-                            .pt_2()
-                            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Creative Looks"))
-                            .child(
-                                div()
-                                    .id("looks-close")
-                                    .px_2()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .hover(|d| d.bg(t.hover))
-                                    .child("✕")
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_looks_window(cx))),
-                            ),
-                    )
-                    .child(div().px_3().pt_2().child(level_row))
-                    .child(div().px_3().pt_1().text_size(px(11.)).text_color(t.text_dim).child(status))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .pt_1()
-                            .child(div().text_size(px(12.)).child("Intensity"))
-                            .child(div().flex_1().child(slider))
-                            .child(div().w(px(36.)).text_size(px(12.)).text_right().child(format!("{amount}%"))),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .child(
-                                div()
-                                    .id("looks-grid")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&scroll)
-                                    .child(grid),
-                            )
-                            .child(super::widgets::scrollbar("looks-bar", &scroll, t)),
-                    ),
-            )
-            .with_priority(1)
-            .into_any_element(),
+        let height = wanted.min((bottom - menubar).max(200.));
+        let current = self.looks.as_ref().map_or(Tab::Looks, |w| w.tab);
+        let tab = |id: &'static str, label: &'static str, which: Tab| {
+            let on = current == which;
+            div()
+                .id(id)
+                .px_2()
+                .py(px(3.))
+                .rounded_md()
+                .cursor_pointer()
+                .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                .text_color(if on { t.text } else { t.text_dim })
+                .when(on, |d| d.bg(t.accent_soft))
+                .when(!on, |d| d.hover(|d| d.bg(t.hover).text_color(t.text)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(w) = this.looks.as_mut() {
+                        w.tab = which;
+                    }
+                    this.looks_tick(cx);
+                    cx.notify();
+                }))
+        };
+        deferred(
+            div()
+                .id("looks-window")
+                .absolute()
+                .top(px(menubar))
+                .right(px(8.))
+                .w(px(PANEL_W))
+                .h(px(height))
+                .flex()
+                .flex_col()
+                .bg(t.popup)
+                .border_1()
+                .border_color(t.border)
+                .rounded_lg()
+                .shadow_lg()
+                .text_color(t.text)
+                .text_size(px(13.))
+                .occlude()
+                // (It hides the window beneath from the pointer: a held
+                // slider follows it here.)
+                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                    this.handle_drag_move(ev, window, cx);
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .pt_2()
+                        .child(tab("looks-tab-looks", "Creative Looks", Tab::Looks))
+                        .child(tab("looks-tab-picture", "Picture", Tab::Picture))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("looks-close")
+                                .px_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(t.hover))
+                                .child("✕")
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_looks_window(cx))),
+                        ),
+                )
+                .children(content),
         )
+        .with_priority(1)
+        .into_any_element()
     }
 
     /// A look as the window names it: a LUT file's title (or name) with its
