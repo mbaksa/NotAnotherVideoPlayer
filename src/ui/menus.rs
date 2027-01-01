@@ -1184,11 +1184,8 @@ impl PlayerView {
             }
         }
         items.push(
-            M::submenu(
-                format!("Everything: {}", general.label()),
-                level_menu(At::Everything, Some(general.clone()), None),
-            )
-            .icon(Icon::Everything),
+            M::submenu(format!("Global: {}", general.label()), level_menu(At::Everything, Some(general.clone()), None))
+                .icon(Icon::Everything),
         );
         items.push(M::Separator);
         items.push(M::Header("A look for Rec.709 pictures, after the color transform".into()));

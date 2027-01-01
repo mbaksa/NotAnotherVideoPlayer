@@ -117,7 +117,7 @@ impl PlayerView {
             Some(file) => self.override_levels(&file).into_iter().map(|(l, level)| (l, At::Level(level))).collect(),
             None => Vec::new(),
         };
-        out.push(("Everything".into(), At::Everything));
+        out.push(("Global".into(), At::Everything));
         out
     }
 
@@ -494,20 +494,27 @@ impl PlayerView {
             );
         }
         // The level chosen has no look of its own: it takes the one of the
-        // nearest level above with one (else Everything's). This button
+        // nearest level above with one (else the global one). This button
         // says so, and clicked, drops the level's own look to take it.
         let (from_label, from_style) = self.looks_from_above(&at);
         let takes = own.is_none();
         let from_button = matches!(at, At::Level(_)).then(|| {
             let tip = if takes {
-                format!("{at_label} has no look of its own: it takes {from_label}'s ({})", from_style.label())
+                format!(
+                    "{at_label} takes {from_label}'s look ({}) · click to give it a look of its own, starting from that one",
+                    from_style.label()
+                )
             } else {
-                format!("Take {from_label}'s look ({}) instead of one of its own", from_style.label())
+                format!("{at_label} has a look of its own · click to take {from_label}'s ({}) instead", from_style.label())
             };
+            // A switch: taken from above, or its own (starting as the one
+            // it took, then changed with the tiles and the intensity).
             icon_chip("looks-from-above", t, takes, true, crate::icons::Icon::Up, tip).ml(px(6.)).on_click(cx.listener(
                 move |this, _, _, cx| {
                     let at = this.looks_at();
-                    this.looks_set(&at, None, cx);
+                    let value =
+                        if this.looks_own(&at).is_some() { None } else { Some(this.looks_from_above(&at).1) };
+                    this.looks_set(&at, value, cx);
                 },
             ))
         });
@@ -770,7 +777,7 @@ impl PlayerView {
     }
 
     /// Where a level without a look of its own takes one from: the nearest
-    /// level above it with one, else Everything (Preferences); its name and
+    /// level above it with one, else Global (Preferences); its name and
     /// the look.
     fn looks_from_above(&self, at: &At) -> (String, Style) {
         let levels = self.looks_levels();
@@ -783,7 +790,7 @@ impl PlayerView {
                 return (label.clone(), style);
             }
         }
-        ("Everything".into(), self.settings.creative_style.clone())
+        ("Global".into(), self.settings.creative_style.clone())
     }
 
     fn looks_pick_folder(&mut self, cx: &mut Context<Self>) {
