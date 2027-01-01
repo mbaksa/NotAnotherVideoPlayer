@@ -2084,6 +2084,7 @@ impl PlayerView {
         self.keyframes_tick(cx);
         self.looks_tick(cx);
         self.bar_zoom_tick(cx);
+        self.keep_window_places(window, cx);
         // The window manager's session, once it gave one: kept for next time.
         if let Some(id) = gpui::window_session()
             && self.settings.window_session.as_ref() != Some(&id)

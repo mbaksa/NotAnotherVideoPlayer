@@ -455,7 +455,7 @@ impl X11WindowState {
                     visual.depth,
                     x_window,
                     visual_set.root,
-                    bounds.origin.x.0 + 2,
+                    bounds.origin.x.0,
                     bounds.origin.y.0,
                     bounds.size.width.0,
                     bounds.size.height.0
@@ -465,7 +465,10 @@ impl X11WindowState {
                 visual.depth,
                 x_window,
                 visual_set.root,
-                (bounds.origin.x.0 + 2) as i16,
+                // NAVP: where asked (the hints below say so): two pixels
+                // to the right each time, a window put back where it was
+                // crept across the screen. At 0,0 it still moves (below).
+                bounds.origin.x.0 as i16,
                 bounds.origin.y.0 as i16,
                 bounds.size.width.0 as u16,
                 bounds.size.height.0 as u16,
@@ -490,20 +493,31 @@ impl X11WindowState {
                 ),
             )?;
 
-            if let Some(size) = params.window_min_size {
-                let mut size_hints = WmSizeHints::new();
-                let min_size = (size.width.0 as i32, size.height.0 as i32);
-                size_hints.min_size = Some(min_size);
-                check_reply(
-                    || {
-                        format!(
-                            "X11 change of WM_SIZE_HINTS failed. min_size: {:?}",
-                            min_size
-                        )
-                    },
-                    size_hints.set_normal_hints(xcb, x_window),
-                )?;
-            }
+            // NAVP: the position asked for is where the window goes (an app
+            // putting its window back where it was): without it in the hints
+            // the window manager places it as it likes. Static gravity: the
+            // point is the window's own corner, not its frame's, so a window
+            // opened where it was reported doesn't move by its title bar.
+            let mut size_hints = WmSizeHints::new();
+            size_hints.position = Some((
+                x11rb::properties::WmSizeHintsSpecification::UserSpecified,
+                bounds.origin.x.0,
+                bounds.origin.y.0,
+            ));
+            size_hints.win_gravity = Some(xproto::Gravity::STATIC);
+            let min_size = params
+                .window_min_size
+                .map(|size| (size.width.0 as i32, size.height.0 as i32));
+            size_hints.min_size = min_size;
+            check_reply(
+                || {
+                    format!(
+                        "X11 change of WM_SIZE_HINTS failed. min_size: {:?}",
+                        min_size
+                    )
+                },
+                size_hints.set_normal_hints(xcb, x_window),
+            )?;
 
             let reply = get_reply(|| "X11 GetGeometry failed.", xcb.get_geometry(x_window))?;
             if reply.x == 0 && reply.y == 0 {

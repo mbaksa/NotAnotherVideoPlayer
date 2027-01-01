@@ -1,6 +1,6 @@
 # Reconstructing patched crates
 
-This inventory pins the published `.crate` archives for six local crates. It was generated from the current vendored source and the original archives on 2026-12-03 because the earlier TP.4 inventory ZIP was unavailable in this checkout. The fifteen Git patches reproduce the current source byte for byte; the GPUI window move change is the second GPUI patch. `manifest.json` records archive and patch SHA-256, upstream VCS metadata, ordered patches, explicit removals, expected file SHA-256 and POSIX file modes. The original source archives are not committed here.
+This inventory pins the published `.crate` archives for six local crates. It was generated from the current vendored source and the original archives on 2026-12-03 because the earlier TP.4 inventory ZIP was unavailable in this checkout. The Git patches (listed in each `series`) reproduce the current source byte for byte; the GPUI window move change is the second GPUI patch. `manifest.json` records archive and patch SHA-256, upstream VCS metadata, ordered patches, explicit removals, expected file SHA-256 and POSIX file modes. The original source archives are not committed here.
 
 From the repository root, place all six pinned archives in one local directory and run:
 

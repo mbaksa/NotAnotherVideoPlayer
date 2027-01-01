@@ -11,8 +11,8 @@ use crate::app_name::APP_DISPLAY_NAME;
 use gpui::Focusable;
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, IntoElement, MouseButton, MouseMoveEvent, Render, Subscription,
-    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, px, size,
+    AnyWindowHandle, App, Context, IntoElement, MouseButton, MouseMoveEvent, Render, Subscription, TitlebarOptions,
+    WeakEntity, Window, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, div, px, size,
 };
 
 /// Its default size.
@@ -179,6 +179,7 @@ impl PlayerView {
         let (w, h) = self.settings.playlist_window_size.filter(|size| !at_least(*size)).unwrap_or(SIZE);
         log::debug!("playlist window: opening at {w}×{h} (kept {:?})", self.settings.playlist_window_size);
         self.windows.requested = Some(((w.max(MIN.0), h.max(MIN.1)), 0));
+        let places = self.settings.window_places.clone();
         let playlist_focus = self.playlist_focus.clone();
         let collection_focus = self.collection_panel.focus.clone();
         let browse_focus = self.collection_panel.browse.focus.clone();
@@ -186,9 +187,10 @@ impl PlayerView {
         // busy rendering.
         cx.defer(move |cx| {
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
+                window_bounds: Some(WindowBounds::Windowed(super::window_places::bounds_for(
+                    "playlist",
                     size(px(w.max(MIN.0)), px(h.max(MIN.1))),
+                    &places,
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {

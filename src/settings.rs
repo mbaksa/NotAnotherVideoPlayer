@@ -1422,6 +1422,9 @@ pub struct Settings {
     /// The window manager's session for NAVP's windows (Wayland's
     /// xdg-session-management): it puts them back where they were.
     pub window_session: Option<String>,
+    /// Where NAVP's windows were ("player", "playlist", "controls": their
+    /// top-left corners), where no compositor puts them back (not Wayland).
+    pub window_places: std::collections::BTreeMap<String, (f32, f32)>,
     pub recent: Vec<MediaSource>,
     pub last_dir: Option<PathBuf>,
     /// Which defaults this file was written with (see `Settings::from_value`).
@@ -1695,6 +1698,7 @@ impl Default for Settings {
             shuffle: false,
             window_size: None,
             window_session: None,
+            window_places: Default::default(),
             recent: Vec::new(),
             last_dir: None,
             config_version: CONFIG_VERSION,

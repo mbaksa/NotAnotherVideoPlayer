@@ -74,6 +74,7 @@ mod vu_meter;
 mod waveform;
 mod web_remote;
 pub mod widgets;
+mod window_places;
 
 fn about_title() -> String {
     format!("About {APP_DISPLAY_NAME}")

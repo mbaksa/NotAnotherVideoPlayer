@@ -196,3 +196,12 @@ NAVP (`0015-atlas-removed-before-drawn.patch`):
   frames drawn) took its pending initialization and upload with it:
   `flush_initializations` unwrapped a missing texture and panicked. Its
   pending work now goes with it, and a flush skips textures gone.
+
+NAVP (`0016-x11-window-position.patch`):
+
+- On X11 a window opens where its bounds say: their origin goes into
+  WM_NORMAL_HINTS as a user-specified position with static gravity (the
+  point is the window's own corner), so window managers such as KWin
+  don't place it elsewhere, and the window is created there, not two
+  pixels to the right (a window put back where it was reported crept
+  across the screen). The 0,0 workaround stays.

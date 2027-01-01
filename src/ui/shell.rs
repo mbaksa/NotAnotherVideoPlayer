@@ -37,8 +37,7 @@ use crate::settings::Settings;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gpui::{
-    App, AppContext, Bounds, Global, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, px,
-    size,
+    App, AppContext, Global, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, px, size,
 };
 
 /// Something for the shell to act on, from outside the window.
@@ -170,7 +169,12 @@ fn open_window(boot: Boot, fullscreen: bool, cx: &mut App) -> bool {
     // Wide enough for every control chosen for the bottom bar. (GPUI can't
     // change it later; the bar leaves controls out if it must.)
     let min_w = super::bar::min_window_width(&boot.settings.bar_controls);
-    let bounds = Bounds::centered(None, size(px(w.max(480.0).max(min_w)), px(h.max(320.0))), cx);
+    let bounds = super::window_places::bounds_for(
+        "player",
+        size(px(w.max(480.0).max(min_w)), px(h.max(320.0))),
+        &boot.settings.window_places,
+        cx,
+    );
     // The compositor puts the windows back where they were (Wayland).
     gpui::set_window_session(boot.settings.window_session.clone());
     let options = WindowOptions {

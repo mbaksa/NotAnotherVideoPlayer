@@ -8,8 +8,8 @@ use super::player::PlayerView;
 use crate::app_name::APP_DISPLAY_NAME;
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, IntoElement, MouseButton, MouseMoveEvent, Render, Subscription, TitlebarOptions, WeakEntity,
-    Window, WindowBounds, WindowDecorations, WindowOptions, div, px, size,
+    App, Context, IntoElement, MouseButton, MouseMoveEvent, Render, Subscription, TitlebarOptions, WeakEntity, Window,
+    WindowBounds, WindowDecorations, WindowOptions, div, px, size,
 };
 
 /// Its default size (a sequence's timeline makes it taller).
@@ -87,11 +87,13 @@ impl PlayerView {
         let me = cx.entity().downgrade();
         let default = if self.sequence.is_some() { SEQUENCE_SIZE } else { SIZE };
         let (w, h) = self.settings.controls_window_size.unwrap_or(default);
+        let places = self.settings.window_places.clone();
         cx.defer(move |cx| {
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
+                window_bounds: Some(WindowBounds::Windowed(super::window_places::bounds_for(
+                    "controls",
                     size(px(w.max(MIN.0)), px(h.max(MIN.1))),
+                    &places,
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {

@@ -13,3 +13,4 @@
 0013-picture-luts.patch
 0014-wayland-session-management.patch
 0015-atlas-removed-before-drawn.patch
+0016-x11-window-position.patch
