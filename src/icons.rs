@@ -99,6 +99,7 @@ pub enum Icon {
     /// own: a clock in a target's ticks).
     ClockTarget,
     TimeWindow,
+    Calendar,
     TrackInfo,
     /// The grid of only the cameras recording (NAVP's own: a grid with one
     /// cell empty, dashed).
@@ -224,6 +225,7 @@ impl Icon {
             SyncTarget => "navp-sync-target",
             ClockTarget => "navp-clock-target",
             TimeWindow => "navp-time-window",
+            Calendar => "office-calendar",
             TrackInfo => "navp-track-info",
             GridRecording => "navp-grid-recording",
             ContentOnly => "navp-content-only",
@@ -385,6 +387,7 @@ const ALL: &[Icon] = &[
     Icon::SyncTarget,
     Icon::ClockTarget,
     Icon::TimeWindow,
+    Icon::Calendar,
     Icon::TrackInfo,
     Icon::GridRecording,
     Icon::ContentOnly,

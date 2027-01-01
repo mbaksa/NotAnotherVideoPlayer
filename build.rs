@@ -73,6 +73,7 @@ const ICONS: &[&str] = &[
     "media-eject",
     "open-menu",
     "view-more",
+    "office-calendar",
     "document-save",
     "edit-delete",
     "edit-copy",

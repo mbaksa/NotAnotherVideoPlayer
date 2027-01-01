@@ -1,0 +1,538 @@
+//! A surveillance sequence's time frame: the stretch of time (the last
+//! hours or days, `SequencePlayback::window` long) that the timeline shows
+//! and that NAVP reads pictures and sound for. An overview strip under the
+//! timeline shows every recording and the frame over them, which is dragged
+//! along the dates; a calendar shows the days with recordings and moves the
+//! frame to the day clicked. What was read for clips the frame left is let
+//! go once it stands still.
+
+use super::player::PlayerView;
+use super::sequence_view::SequencePlayback;
+use super::widgets::tooltip;
+use crate::sequence::{civil_from_days, days_from_civil};
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
+    canvas, div, fill, point, px, relative, size,
+};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+const DAY: f64 = 86_400.0;
+/// Columns of the overview's coverage.
+const BINS: usize = 1440;
+const STRIP_H: f32 = 22.;
+
+/// The recordings laid over the whole sequence, once per model.
+pub struct Overview {
+    model: usize,
+    /// From the first recording's midnight to the last recording's end.
+    pub lo: f64,
+    pub hi: f64,
+    /// How many cameras record in each column, on average over it.
+    bins: Vec<f32>,
+    /// Days with recordings (days since 1970 in the cameras' clock).
+    pub days: BTreeSet<i64>,
+}
+
+/// The calendar over the timeline: the month shown.
+pub struct Calendar {
+    pub year: i64,
+    pub month: i64,
+}
+
+impl SequencePlayback {
+    /// The time frame (from, to), when the sequence is only a stretch of
+    /// time: it ends at `window_end`, or at the last recording's end; it
+    /// never reaches before the first recording's day nor past the end.
+    pub(super) fn frame(&self) -> Option<(f64, f64)> {
+        let span = self.window?;
+        let last = self.model.duration();
+        let lo = self.midnight_before(self.first_start());
+        let end = self.window_end.unwrap_or(last).min(last).max((lo + span).min(last));
+        Some((end - span, end))
+    }
+
+    /// The midnight (cameras' clock) at or before timeline time `t`.
+    fn midnight_before(&self, t: f64) -> f64 {
+        match self.model.wall_clock {
+            Some(w) => ((w as f64 + t) / DAY).floor() * DAY - w as f64,
+            None => t,
+        }
+    }
+
+    /// Moves the time frame to end at `end` (kept within the recordings;
+    /// at the last one's end it follows new ones), the view keeping its
+    /// place in it.
+    pub(super) fn set_frame_end(&mut self, end: f64) {
+        let Some(span) = self.window else { return };
+        let last = self.model.duration();
+        let lo = self.midnight_before(self.first_start());
+        let end = end.clamp((lo + span).min(last), last);
+        let wanted = (end < last - 0.5).then_some(end);
+        if wanted == self.window_end {
+            return;
+        }
+        let before = self.frame();
+        self.window_end = wanted;
+        if let (Some((was, _)), Some((now, _))) = (before, self.frame()) {
+            let (a, b) = self.view;
+            self.view = self.clamp_view((a + now - was, b + now - was));
+        }
+        self.frame_moved = true;
+    }
+
+    /// The overview's data, worked out again when the model changed.
+    fn overview_data(&mut self) -> Rc<Overview> {
+        let key = std::sync::Arc::as_ptr(&self.model) as usize;
+        if let Some(o) = self.overview.as_ref().filter(|o| o.model == key) {
+            return o.clone();
+        }
+        let lo = self.midnight_before(self.first_start());
+        let hi = self.model.duration().max(lo + 60.0);
+        let width = (hi - lo) / BINS as f64;
+        let mut bins = vec![0f32; BINS];
+        let mut days = BTreeSet::new();
+        let wall = self.model.wall_clock.unwrap_or(0) as f64;
+        // Tracks of one camera (video and sound) count once: by file.
+        let mut seen = std::collections::HashSet::new();
+        for clip in self.model.tracks.iter().flat_map(|t| &t.clips) {
+            if !seen.insert((clip.path.as_path(), clip.start.to_bits())) {
+                continue;
+            }
+            let (a, b) = (clip.start.max(lo), clip.end().min(hi));
+            if b <= a {
+                continue;
+            }
+            let (first, last) = (((a - lo) / width) as usize, (((b - lo) / width) as usize).min(BINS - 1));
+            for (i, bin) in bins.iter_mut().enumerate().take(last + 1).skip(first) {
+                let (x0, x1) = (lo + i as f64 * width, lo + (i + 1) as f64 * width);
+                *bin += ((b.min(x1) - a.max(x0)) / width) as f32;
+            }
+            let (d0, d1) = (((wall + a) / DAY).floor() as i64, ((wall + b - 1e-3) / DAY).floor() as i64);
+            days.extend(d0..=d1);
+        }
+        let o = Rc::new(Overview { model: key, lo, hi, bins, days });
+        self.overview = Some(o.clone());
+        o
+    }
+
+    /// Timeline time of the start of `day` (days since 1970, cameras' clock).
+    fn day_start(&self, day: i64) -> f64 {
+        day as f64 * DAY - self.model.wall_clock.unwrap_or(0) as f64
+    }
+
+    /// The first recording starting at or after `t` (or running at `t`),
+    /// as its place on the timeline.
+    fn first_recording_from(&self, t: f64) -> Option<f64> {
+        self.model
+            .tracks
+            .iter()
+            .flat_map(|tr| &tr.clips)
+            .filter(|c| c.end() > t)
+            .map(|c| c.start.max(t))
+            .min_by(f64::total_cmp)
+    }
+}
+
+impl PlayerView {
+    /// The overview strip under a surveillance sequence's timeline, with
+    /// its time frame (none when the sequence shows every recording).
+    pub(super) fn sequence_overview_strip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let playhead = self.sequence_position();
+        let t = self.theme;
+        let seq = self.sequence.as_mut().filter(|s| s.window.is_some() && s.model.wall_clock.is_some())?;
+        let (from, to) = seq.frame()?;
+        let data = seq.overview_data();
+        let (lo, hi) = (data.lo, data.hi);
+        let whole = (hi - lo).max(1.0);
+        let held = seq.frame_held.is_some();
+        let latest = seq.window_end.is_none();
+        let wall = seq.model.wall_clock.unwrap_or(0) as f64;
+        let playhead = seq.scrub.or(playhead);
+        // Day labels where they fit (at least a day's width of 44 px is
+        // judged from the last layout's width by the canvas; the labels
+        // themselves are divs placed by fraction).
+        let day_frac = DAY / whole;
+        let first_day = ((wall + lo) / DAY).floor() as i64;
+        let last_day = ((wall + hi) / DAY).floor() as i64;
+        let every = {
+            let w = f32::from(seq.view_width());
+            let per_day = (w as f64 * day_frac).max(1.0);
+            [1i64, 2, 7, 14, 30, 61, 91].into_iter().find(|n| per_day * *n as f64 >= 44.0).unwrap_or(182)
+        };
+        let labels: Vec<AnyElement> = (first_day..=last_day)
+            .filter(|d| (d - first_day) % every == 0)
+            .map(|d| {
+                let x = ((d as f64 * DAY - wall - lo) / whole).max(0.0) as f32;
+                let (_, m, day) = civil_from_days(d);
+                const MONTHS: [&str; 12] =
+                    ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .left(relative(x))
+                    .pl(px(3.))
+                    .text_size(px(9.))
+                    .text_color(t.text_dim)
+                    .whitespace_nowrap()
+                    .child(format!("{day} {}", MONTHS[(m - 1) as usize]))
+                    .into_any_element()
+            })
+            .collect();
+        let weak = cx.entity().downgrade();
+        let strip = canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window, _| {
+                let w = f32::from(bounds.size.width).max(1.);
+                let h = f32::from(bounds.size.height);
+                let x_of = |time: f64| bounds.left() + px(((time - lo) / whole) as f32 * w);
+                window.paint_quad(fill(bounds, t.track.opacity(0.35)).corner_radii(px(3.)));
+                // Midnights.
+                for d in first_day + 1..=last_day {
+                    let x = x_of(d as f64 * DAY - wall);
+                    let line = Bounds::new(point(x, bounds.top()), size(px(1.), bounds.size.height));
+                    window.paint_quad(fill(line, t.text_dim.opacity(0.25)));
+                }
+                // Recordings: how many cameras record, as the bars' height.
+                let top = data.bins.iter().copied().fold(1f32, f32::max);
+                let col = w / BINS as f32;
+                let band = h - 12.;
+                for (i, &n) in data.bins.iter().enumerate() {
+                    if n <= 0.0 {
+                        continue;
+                    }
+                    let bh = (n / top).sqrt() * band;
+                    let bar = Bounds::new(
+                        point(bounds.left() + px(i as f32 * col), bounds.bottom() - px(bh.max(1.))),
+                        size(px(col.max(1.)), px(bh.max(1.))),
+                    );
+                    window.paint_quad(fill(bar, t.text_dim.opacity(0.7)));
+                }
+                // The time frame over them.
+                let (fx0, fx1) = (x_of(from), x_of(to));
+                let frame = Bounds::new(point(fx0, bounds.top()), size((fx1 - fx0).max(px(4.)), bounds.size.height));
+                window.paint_quad(
+                    fill(frame, t.accent.opacity(if held { 0.3 } else { 0.18 }))
+                        .corner_radii(px(3.))
+                        .border_widths(px(1.))
+                        .border_color(t.accent.opacity(0.9)),
+                );
+                if let Some(p) = playhead {
+                    let line = Bounds::new(point(x_of(p), bounds.top()), size(px(1.), bounds.size.height));
+                    window.paint_quad(fill(line, t.text));
+                }
+                let time_at = move |x: Pixels| lo + f64::from(f32::from(x - bounds.left()) / w) * whole;
+                let down = weak.clone();
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || ev.button != MouseButton::Left
+                        || !bounds.contains(&ev.position)
+                    {
+                        return;
+                    }
+                    let at = time_at(ev.position.x);
+                    let _ = down.update(cx, |this, cx| {
+                        window.focus(&this.focus);
+                        this.sequence_frame_press(at, ev.click_count, cx);
+                    });
+                    cx.stop_propagation();
+                });
+                if held {
+                    let moved = weak.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            let at = time_at(ev.position.x);
+                            let _ = moved.update(cx, |this, cx| this.sequence_frame_drag(at, cx));
+                        }
+                    });
+                    let up = weak.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            let _ = up.update(cx, |this, cx| this.sequence_frame_release(cx));
+                        }
+                    });
+                }
+            },
+        )
+        .size_full();
+        let tip = if latest {
+            "The time frame over every recording: drag it along the dates, click beside it to move it there · it follows the latest recordings"
+        } else {
+            "The time frame over every recording: drag it along the dates, click beside it to move it there · double-click: back to the latest"
+        };
+        Some(
+            div()
+                .id("seq-overview")
+                .relative()
+                .h(px(STRIP_H))
+                .mt(px(3.))
+                .cursor(if held { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand })
+                .child(strip)
+                .children(labels)
+                .tooltip(tooltip(tip, t))
+                .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                    // The wheel moves the frame along (down: later).
+                    let delta = ev.delta.pixel_delta(px(20.));
+                    let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+                    let moved = if dx.abs() > dy.abs() { -dx } else { -dy };
+                    let Some(seq) = this.sequence.as_mut() else { return };
+                    let Some((_, to)) = seq.frame() else { return };
+                    let Some(o) = seq.overview.clone() else { return };
+                    let w = f32::from(seq.view_width()).max(1.);
+                    seq.set_frame_end(to + f64::from(moved / w) * (o.hi - o.lo));
+                    seq.panned = Some(std::time::Instant::now());
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// A press on the overview: on the frame it takes hold of it; beside
+    /// it, the frame comes there (centred) and is held. A double click
+    /// brings it back to the latest recordings.
+    fn sequence_frame_press(&mut self, at: f64, clicks: usize, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some((from, to)) = seq.frame() else { return };
+        if clicks > 1 {
+            seq.frame_held = None;
+            seq.set_frame_end(f64::INFINITY);
+            seq.view = seq.fit_all();
+            self.sequence_frame_release(cx);
+            return;
+        }
+        if !(from..=to).contains(&at) {
+            seq.set_frame_end(at + (to - from) / 2.0);
+        }
+        let (_, to) = seq.frame().unwrap_or((from, to));
+        seq.frame_held = Some(at - to);
+        seq.panned = Some(std::time::Instant::now());
+        cx.notify();
+    }
+
+    fn sequence_frame_drag(&mut self, at: f64, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some(grab) = seq.frame_held else { return };
+        seq.set_frame_end(at - grab);
+        seq.panned = Some(std::time::Instant::now());
+        cx.notify();
+    }
+
+    /// The frame let go of: the playhead comes into it if it was left
+    /// outside (at its first recording), or the frame would follow the
+    /// playhead straight back.
+    fn sequence_frame_release(&mut self, cx: &mut Context<Self>) {
+        let playhead = self.sequence_position();
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.frame_held = None;
+        let Some((from, to)) = seq.frame() else { return };
+        cx.notify();
+        if playhead.is_some_and(|p| (from..=to).contains(&p)) {
+            return;
+        }
+        let at = seq.first_recording_from(from).filter(|t| *t < to).unwrap_or(from);
+        self.sequence_seek(at, cx);
+    }
+
+    /// Lets go of what was read for clips outside the time frame, once it
+    /// stands still (from `sequence_tick`).
+    pub(super) fn sequence_frame_tick(&mut self) {
+        let Some(seq) = self.sequence.as_mut().filter(|s| s.frame_moved && s.frame_held.is_none()) else { return };
+        seq.frame_moved = false;
+        if let Some((from, to)) = seq.frame() {
+            seq.let_go_outside(from, to);
+        }
+    }
+
+    /// Opens the calendar on the month of the time frame, or closes it.
+    pub(super) fn sequence_toggle_calendar(&mut self, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if seq.calendar.take().is_none() {
+            let wall = seq.model.wall_clock.unwrap_or(0) as f64;
+            let at = seq.frame().map_or_else(|| seq.model.duration(), |(_, to)| to - 1.0);
+            let (year, month, _) = civil_from_days(((wall + at) / DAY).floor() as i64);
+            seq.calendar = Some(Calendar { year, month });
+        }
+        cx.notify();
+    }
+
+    fn sequence_calendar_month(&mut self, by: i64, cx: &mut Context<Self>) {
+        let Some(c) = self.sequence.as_mut().and_then(|s| s.calendar.as_mut()) else { return };
+        let months = c.year * 12 + (c.month - 1) + by;
+        c.year = months.div_euclid(12);
+        c.month = months.rem_euclid(12) + 1;
+        cx.notify();
+    }
+
+    /// A day clicked in the calendar: the frame starts at its midnight
+    /// (a frame shorter than a day: a little before its first recording),
+    /// the whole frame in view and the playhead at its first recording.
+    pub(super) fn sequence_calendar_day(&mut self, day: i64, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some(span) = seq.window else {
+            // Every recording shown: the timeline goes to that day.
+            let start = seq.day_start(day);
+            seq.view = seq.clamp_view((start, start + DAY));
+            seq.panned = Some(std::time::Instant::now());
+            cx.notify();
+            return;
+        };
+        let midnight = seq.day_start(day);
+        let first = seq.first_recording_from(midnight).filter(|t| *t < midnight + DAY).unwrap_or(midnight);
+        let from = if span >= DAY { midnight } else { first - span * 0.05 };
+        seq.set_frame_end(from + span);
+        seq.view = seq.fit_all();
+        seq.panned = Some(std::time::Instant::now());
+        self.sequence_seek(first, cx);
+        cx.notify();
+    }
+
+    /// The calendar, over the picture above the timeline's right end.
+    pub(super) fn render_sequence_calendar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let bottom = f32::from(self.control_bounds.get().size.height) + 8.;
+        let seq = self.sequence.as_mut()?;
+        let (year, month) = seq.calendar.as_ref().map(|c| (c.year, c.month))?;
+        let data = seq.overview_data();
+        let wall = seq.model.wall_clock.unwrap_or(0) as f64;
+        let frame_days = seq
+            .frame()
+            .map(|(from, to)| (((wall + from) / DAY).floor() as i64, ((wall + to - 1e-3) / DAY).floor() as i64));
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let first = days_from_civil(year, month, 1);
+        let (ny, nm) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+        let length = days_from_civil(ny, nm, 1) - first;
+        // Monday first; 1970-01-01 was a Thursday.
+        let lead = (first + 3).rem_euclid(7);
+        let recorded_this_month = data.days.range(first..first + length).count();
+        let arrow = |id: &'static str, label: &'static str, by: i64, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(t.hover))
+                .text_color(t.text_dim)
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.sequence_calendar_month(by, cx)))
+        };
+        let mut grid = div().flex().flex_wrap().w(px(7. * 32.));
+        for name in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+            grid = grid.child(
+                div()
+                    .w(px(32.))
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(10.))
+                    .text_color(t.text_dim)
+                    .child(name),
+            );
+        }
+        for _ in 0..lead {
+            grid = grid.child(div().w(px(32.)).h(px(28.)));
+        }
+        for n in 0..length {
+            let day = first + n;
+            let recorded = data.days.contains(&day);
+            let in_frame = frame_days.is_some_and(|(a, b)| (a..=b).contains(&day));
+            let cell = div()
+                .id(("seq-calendar-day", n as usize))
+                .w(px(32.))
+                .h(px(28.))
+                .p(px(2.))
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .text_size(px(12.))
+                        .when(recorded, |d| d.bg(t.accent_soft).text_color(t.text).cursor_pointer())
+                        .when(!recorded, |d| d.text_color(t.text_dim.opacity(0.45)))
+                        .when(in_frame, |d| d.border_1().border_color(t.accent))
+                        .child(format!("{}", n + 1)),
+                )
+                .when(recorded, |d| {
+                    d.hover(|s| s.opacity(0.85))
+                        .on_click(cx.listener(move |this, _, _, cx| this.sequence_calendar_day(day, cx)))
+                });
+            grid = grid.child(cell);
+        }
+        let panel = div()
+            .id("seq-calendar")
+            .absolute()
+            .right(px(12.))
+            .bottom(px(bottom))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .bg(t.popup)
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(8.))
+            .shadow_lg()
+            .text_color(t.text)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(arrow("seq-calendar-back", "‹", -1, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .justify_center()
+                            .text_size(px(13.))
+                            .child(format!("{} {year}", MONTHS[(month - 1) as usize])),
+                    )
+                    .child(arrow("seq-calendar-on", "›", 1, cx)),
+            )
+            .child(grid)
+            .child(div().pt_1().text_size(px(11.)).text_color(t.text_dim).child(match recorded_this_month {
+                0 => "No recordings this month".to_owned(),
+                1 => "Recordings on 1 day".to_owned(),
+                n => format!("Recordings on {n} days"),
+            }));
+        // A press anywhere else closes it.
+        Some(
+            div()
+                .id("seq-calendar-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(seq) = this.sequence.as_mut() {
+                            seq.calendar = None;
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+}

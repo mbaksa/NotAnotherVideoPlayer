@@ -539,7 +539,7 @@ pub(super) struct SequencePlayback {
     /// The part of the timeline shown, in timeline seconds.
     pub(super) view: (f64, f64),
     /// When the view was last moved by hand; it follows the playhead otherwise.
-    panned: Option<Instant>,
+    pub(super) panned: Option<Instant>,
     /// Where the playhead was when the view last looked: it pages along
     /// only when the playhead moves (not when it stands outside the view).
     followed: Option<f64>,
@@ -547,7 +547,7 @@ pub(super) struct SequencePlayback {
     /// The window's scale factor when the lanes were last laid out.
     pixel_scale: Rc<Cell<f32>>,
     /// The time under the pointer while the timeline is pressed.
-    scrub: Option<f64>,
+    pub(super) scrub: Option<f64>,
     /// Dragging the scroll bar's thumb: where the press was (x) and the view's start then.
     bar_drag: Option<BarDrag>,
     /// The event under the pointer, and where it is across the timeline.
@@ -611,6 +611,21 @@ pub(super) struct SequencePlayback {
     /// Surveillance: the sequence is only this many seconds up to its last
     /// recording's end (`Settings::surveillance_windows`); none: all of it.
     pub window: Option<f64>,
+    /// Surveillance: where that time frame ends; none: at the last
+    /// recording's end (`surveillance_frame.rs`, moved on the overview strip
+    /// or from the calendar).
+    pub window_end: Option<f64>,
+    /// The frame held on the overview strip: the pointer's time minus the
+    /// frame's end when it was grabbed.
+    pub frame_held: Option<f64>,
+    /// The frame moved: what was read for clips outside it is let go once
+    /// it is let go of (`sequence_frame_tick`).
+    pub frame_moved: bool,
+    /// The recordings' coverage for the overview strip and the days with
+    /// recordings, worked out once per model (by its address).
+    pub overview: Option<std::rc::Rc<super::surveillance_frame::Overview>>,
+    /// The calendar open over the timeline.
+    pub calendar: Option<super::surveillance_frame::Calendar>,
     recording: Vec<usize>,
     tiles: Vec<Tile>,
     /// The grid's cameras while it is off: paused, with their pictures, so
@@ -657,6 +672,9 @@ impl SequencePlayback {
         if self.scrub.is_some() {
             return false;
         }
+        if self.frame_follows(t) {
+            return true;
+        }
         let stays = match follow {
             F::Soon => self.panned.is_some_and(|p| p.elapsed() < Duration::from_secs(4)),
             F::AfterJump if jump => {
@@ -675,6 +693,41 @@ impl SequencePlayback {
         }
         let span = b - a;
         self.view = self.clamp_view((t - span * 0.1, t + span * 0.9));
+        true
+    }
+
+    /// The lanes' width (from the last layout).
+    pub(super) fn view_width(&self) -> Pixels {
+        self.lanes.get().size.width
+    }
+
+    /// Lets go of what was read for files with no clip in `from..to`
+    /// (pictures and sound envelopes of the lanes; players are opened only
+    /// at the playhead anyway).
+    pub(super) fn let_go_outside(&mut self, from: f64, to: f64) {
+        let model = self.model.clone();
+        let keep: std::collections::HashSet<&std::path::Path> = model
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.start < to && c.end() > from)
+            .map(|c| c.path.as_path())
+            .collect();
+        self.thumbs.keep_only(&keep);
+        self.waves.keep_only(&keep);
+    }
+
+    /// The playhead left the surveillance time frame (playing on past its
+    /// end, a jump to the next recording): the frame pages along, as the
+    /// view does. Not while the frame is held.
+    fn frame_follows(&mut self, t: f64) -> bool {
+        let Some((from, to)) = self.frame().filter(|_| self.frame_held.is_none()) else { return false };
+        if (from..=to).contains(&t) {
+            return false;
+        }
+        let span = to - from;
+        self.set_frame_end(t + span * 0.9);
+        self.view = self.fit_all();
         true
     }
 
@@ -743,6 +796,11 @@ impl SequencePlayback {
             recording_only: false,
             arrangements: Default::default(),
             window: None,
+            window_end: None,
+            frame_held: None,
+            frame_moved: false,
+            overview: None,
+            calendar: None,
             row_channels: Vec::new(),
             opened: Vec::new(),
             channels: Default::default(),
@@ -1178,11 +1236,12 @@ impl SequencePlayback {
 
     /// The range the timeline can show: whole days for a dated sequence, so
     /// a recording at 9:45 sits at 9:45 with the empty morning before it.
-    fn bounds(&self) -> (f64, f64) {
+    pub(super) fn bounds(&self) -> (f64, f64) {
         let end = self.model.duration().max(1.0);
-        if let Some(from) = self.window_start() {
-            let margin = ((end - from) * 0.02).max(1.0);
-            return (from, end + margin);
+        if let Some((from, to)) = self.frame() {
+            // Up to the latest recording: a little room after it.
+            let margin = if self.window_end.is_none() { ((end - from) * 0.02).max(1.0) } else { 0.0 };
+            return (from, to + margin);
         }
         if self.content_only {
             let start = self.start();
@@ -1199,20 +1258,25 @@ impl SequencePlayback {
         }
     }
 
-    /// Where the first recording starts.
-    fn start(&self) -> f64 {
-        let start = self.model.tracks.iter().flat_map(|t| t.clips.first()).map(|c| c.start).fold(f64::MAX, f64::min);
-        let start = if start == f64::MAX { 0.0 } else { start };
+    /// Where the first recording starts (in the time frame, when there is one).
+    pub(super) fn start(&self) -> f64 {
+        let start = self.first_start();
         self.window_start().map_or(start, |from| start.max(from))
     }
 
-    /// Where the sequence starts when it is only the last stretch of time
-    /// (`window`) up to the last recording's end.
-    fn window_start(&self) -> Option<f64> {
-        self.window.map(|span| self.model.duration() - span)
+    /// Where the first recording of all starts.
+    pub(super) fn first_start(&self) -> f64 {
+        let start = self.model.tracks.iter().flat_map(|t| t.clips.first()).map(|c| c.start).fold(f64::MAX, f64::min);
+        if start == f64::MAX { 0.0 } else { start }
     }
 
-    fn fit_all(&self) -> (f64, f64) {
+    /// Where the sequence starts when it is only a stretch of time
+    /// (`window` long, see `frame`).
+    fn window_start(&self) -> Option<f64> {
+        self.frame().map(|(from, _)| from)
+    }
+
+    pub(super) fn fit_all(&self) -> (f64, f64) {
         let start = self.start();
         let end = self.model.duration().max(start + 10.0);
         let margin = (end - start) * 0.02;
@@ -1225,7 +1289,7 @@ impl SequencePlayback {
         self.clamp_view((day, day + DAY))
     }
 
-    fn clamp_view(&self, (a, b): (f64, f64)) -> (f64, f64) {
+    pub(super) fn clamp_view(&self, (a, b): (f64, f64)) -> (f64, f64) {
         let (lo, hi) = self.bounds();
         let span = (b - a).clamp(5.0_f64.min(hi - lo), hi - lo);
         // (Rounding may leave hi - span a hair below lo.)
@@ -4268,6 +4332,7 @@ impl PlayerView {
             self.sequence_seek_exact(t, cx);
         }
         self.sequence_release_hold();
+        self.sequence_frame_tick();
         self.sequence_measure_live();
         self.program_tick(cx);
         // Only cameras recording: the grid follows them as they start and stop.
@@ -4914,6 +4979,17 @@ impl PlayerView {
                         }
                         cx.notify();
                     },
+                ))
+            })
+            // Surveillance: the days with recordings, to move the time frame to.
+            .when(seq.surveillance(), |d| {
+                d.child(self.sequence_icon_chip(
+                    "seq-calendar",
+                    Icon::Calendar,
+                    seq.calendar.is_some(),
+                    "Calendar: the days with recordings · a click on a day moves the time frame there",
+                    cx,
+                    |this, cx| this.sequence_toggle_calendar(cx),
                 ))
             })
             // Surveillance: how much of the time up to the last recording
@@ -6173,6 +6249,7 @@ impl PlayerView {
             },
         )
         .size_full();
+        let overview = self.sequence_overview_strip(cx);
         let bar = div().id("seq-bar").h(px(BAR_H)).cursor_pointer().child(bar).on_scroll_wheel(cx.listener(
             // The wheel moves the thumb along the bar (down: right), by as
             // much as it would move a scrolled list.
@@ -6200,7 +6277,12 @@ impl PlayerView {
             .bg(t.chrome)
             .pb_1()
             .child(header)
-            .child(div().flex().child(labels).child(div().flex_1().min_w_0().flex().flex_col().child(lanes).child(bar)))
+            .child(
+                div()
+                    .flex()
+                    .child(labels)
+                    .child(div().flex_1().min_w_0().flex().flex_col().child(lanes).child(bar).children(overview)),
+            )
             .into_any_element()
     }
 
@@ -6522,6 +6604,12 @@ impl PlayerView {
 
     /// Esc: gives up choosing a sync target, if that is under way.
     pub(super) fn sequence_cancel_pick(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(seq) = self.sequence.as_mut()
+            && seq.calendar.take().is_some()
+        {
+            cx.notify();
+            return true;
+        }
         let Some(seq) = self.sequence.as_mut().filter(|seq| seq.picking_target.is_some()) else { return false };
         seq.picking_target = None;
         self.osd("Set sync target cancelled", cx);
@@ -7073,6 +7161,16 @@ const TILES_KEPT: usize = 400;
 const TILES_PER_FRAME: usize = 12;
 
 impl Thumbs {
+    /// Lets go of the pictures of files not in `keep` (the surveillance
+    /// time frame moved away from them).
+    fn keep_only(&mut self, keep: &std::collections::HashSet<&std::path::Path>) {
+        self.files.retain(|p, file| matches!(file, ThumbFile::Reading) || keep.contains(p.as_path()));
+        self.tiles.retain(|(p, _), _| keep.contains(p.as_path()));
+        if self.shown.as_ref().is_some_and(|(p, ..)| !keep.contains(p.as_path())) {
+            self.shown = None;
+        }
+    }
+
     /// Whether caches came in since last asked (the view redraws).
     fn loaded(&self) -> bool {
         !self.inbox.lock().is_empty()
@@ -7355,6 +7453,12 @@ enum WaveFile {
 }
 
 impl Waves {
+    /// Lets go of the envelopes of files not in `keep`.
+    fn keep_only(&mut self, keep: &std::collections::HashSet<&std::path::Path>) {
+        self.files.retain(|p, file| matches!(file, WaveFile::Reading) || keep.contains(p.as_path()));
+        self.asked.retain(|p, _| keep.contains(p.as_path()));
+    }
+
     fn has_arrivals(&self) -> bool {
         !self.inbox.lock().is_empty()
     }

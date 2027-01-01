@@ -66,6 +66,7 @@ pub mod shell;
 mod shuttle;
 mod side_card;
 mod subclipping;
+mod surveillance_frame;
 pub mod text_input;
 pub mod theme;
 mod thumbnails;
