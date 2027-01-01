@@ -969,6 +969,9 @@ pub struct PlayerView {
     /// Scroll positions of the dialog areas that draw a scrollbar.
     pub modal_scroll: gpui::ScrollHandle,
     pub options_scroll: gpui::ScrollHandle,
+    /// The Preferences tab last shown and where each was scrolled (this run).
+    pub settings_last_tab: usize,
+    pub settings_places: HashMap<usize, gpui::Point<Pixels>>,
     /// The control bar button being dragged in Preferences, while it is.
     pub bar_drag: gpui::WeakEntity<super::dialogs::BarDrag>,
     pub dvd_titles: Option<(String, Vec<DvdTitle>)>,
@@ -1628,6 +1631,8 @@ impl PlayerView {
             shortcut_note: None,
             modal_scroll: gpui::ScrollHandle::new(),
             options_scroll: gpui::ScrollHandle::new(),
+            settings_last_tab: 0,
+            settings_places: HashMap::new(),
             bar_drag: gpui::WeakEntity::new_invalid(),
             dvd_titles: None,
             disc_scan: None,
@@ -10397,6 +10402,7 @@ impl PlayerView {
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_settings_place();
         self.bitrate_panel = None;
         self.new_playlist_parent = None;
         if self.dialog == Some(Dialog::BackgroundTasks) && self.background_cancel_confirmation {
@@ -11508,7 +11514,7 @@ impl PlayerView {
                 }
             },
             ExportPlaylist => |this, w, cx| this.export_playlist(w, cx),
-            ShowPreferences => |this, w, cx| this.show_dialog(Dialog::Settings(0), w, cx),
+            ShowPreferences => |this, w, cx| this.show_preferences(w, cx),
             ShowEffects => |this, w, cx| this.show_dialog(Dialog::Effects(0), w, cx),
             ShowLooks => |this, w, cx| { let _ = w; this.toggle_looks_window(cx) },
             TogglePlaylist => |this, w, cx| this.toggle_playlist(w, cx),

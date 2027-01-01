@@ -2726,7 +2726,7 @@ impl PlayerView {
                         Icon::Settings,
                         "Preferences",
                         t,
-                        |this, _, w, cx| this.show_dialog(super::dialogs::Dialog::Settings(0), w, cx),
+                        |this, _, w, cx| this.show_preferences(w, cx),
                         cx,
                     )
                     .into_any_element(),

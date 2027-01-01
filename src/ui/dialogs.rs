@@ -154,7 +154,22 @@ pub const EQ_PRESETS: &[(&str, [f32; 10])] = &[
 ];
 
 impl PlayerView {
+    /// Keeps the Preferences tab shown and where it was scrolled, so the
+    /// Preferences open there again (this run only).
+    pub(super) fn remember_settings_place(&mut self) {
+        if let Some(Dialog::Settings(tab)) = self.dialog {
+            self.settings_last_tab = tab;
+            self.settings_places.insert(tab, self.options_scroll.offset());
+        }
+    }
+
+    /// The Preferences where they were left (`ShowPreferences`).
+    pub(super) fn show_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_dialog(Dialog::Settings(self.settings_last_tab), window, cx);
+    }
+
     pub fn show_dialog(&mut self, d: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_settings_place();
         if self.dialog == Some(Dialog::BitrateAnalysis) && d != Dialog::BitrateAnalysis {
             self.bitrate_panel = None;
         }
@@ -173,6 +188,12 @@ impl PlayerView {
         // Every dialog (and settings tab) opens scrolled to the top.
         self.modal_scroll.set_offset(gpui::Point::default());
         self.options_scroll.set_offset(gpui::Point::default());
+        // A Preferences tab opens where it was left.
+        if let Dialog::Settings(tab) = d
+            && let Some(&offset) = self.settings_places.get(&tab)
+        {
+            self.options_scroll.set_offset(offset);
+        }
         match d {
             Dialog::BitrateAnalysis => {
                 self.open_bitrate_panel(cx);
