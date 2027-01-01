@@ -643,8 +643,16 @@ impl PlayerView {
                 .cursor_pointer()
                 .hover(|d| d.text_color(t.text))
                 .child(div().flex_none().w(px(10.)).child(if is_open { "▾" } else { "▸" }))
-                .child(div().flex_1().min_w_0().truncate().child(title))
-                .when_some(path, |d, p| d.tooltip(super::widgets::tooltip(p, t)));
+                .when_some(path, |d, p| {
+                    // A name cut short comes whole in the tooltip too.
+                    let tip = if super::widgets::too_wide(window, &title, px(12.), px(GRID_W - 16. - 10. - 60.)) {
+                        format!("{title}\n{p}")
+                    } else {
+                        p
+                    };
+                    d.tooltip(super::widgets::tooltip(tip, t))
+                })
+                .child(div().flex_1().min_w_0().truncate().child(title));
             // Only on the folder open: the others can't be closed or renamed
             // by a slip.
             if let Section::Folder(i) = section
@@ -716,6 +724,9 @@ impl PlayerView {
             for (i, (style, image)) in w.tiles.iter().enumerate() {
                 let selected = own.as_ref().is_some_and(|o| o.same_look(style));
                 let name = style.name().trim_matches(['“', '”']).to_owned();
+                // Cut short by the tile: whole in a tooltip.
+                let cut = super::widgets::too_wide(window, &name, px(12.), px(TILE_W - 8.));
+                let tip = cut.then(|| name.clone());
                 let style = style.clone();
                 grid = grid.child(
                     div()
@@ -737,6 +748,7 @@ impl PlayerView {
                                 .object_fit(ObjectFit::Contain),
                         )
                         .child(div().text_size(px(12.)).truncate().child(name))
+                        .when_some(tip, |d, tip| d.tooltip(super::widgets::tooltip(tip, t)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let amount = this.looks.as_ref().map_or(DEFAULT_AMOUNT, |w| w.amount);
                             let at = this.looks_at();

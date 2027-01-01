@@ -57,6 +57,20 @@ pub fn check_box(on: bool, theme: Theme) -> gpui::Div {
         .when(on, |d| d.bg(theme.accent).child(icon(Icon::Check, px(11.), gpui::white())))
 }
 
+/// Whether `text` at `size` in the window's font is wider than `room`
+/// (a name cut short should give its whole in a tooltip).
+pub fn too_wide(window: &Window, text: &str, size: Pixels, room: Pixels) -> bool {
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: window.text_style().font(),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(SharedString::from(text.to_owned()), size, &[run], None).width > room
+}
+
 pub fn wrap_hint(text: &str) -> Vec<String> {
     const LINE: usize = 64;
     let mut out = Vec::new();

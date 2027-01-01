@@ -3,7 +3,7 @@
 use super::collection_browse::{RowKey, first_cached_thumbnail, media_cached_thumbnail, packed_thumbnail};
 use super::player::{Drag, PlayerView};
 use super::thumbnails::Preview;
-use super::widgets::{format_time, icon, scrollbar, tooltip};
+use super::widgets::{format_time, icon, scrollbar};
 use crate::engine::MediaSource;
 use crate::engine::thumbnails::{Thumbnail, ThumbnailPolicy};
 use crate::fuzzy::{SearchField, SearchQuery};
@@ -1929,7 +1929,6 @@ impl PlayerView {
                             if summary.item_count == 1 { "" } else { "s" },
                             summary.duration_label()
                         );
-                        let unknown = summary.unknown_duration_count;
                         let drag_title = SharedString::from(summary.name.clone());
                         let gap = this.collection_panel.drop_gap;
                         let dragging = this.collection_panel.dragging && can_reorder;
@@ -1985,9 +1984,6 @@ impl PlayerView {
                                 .hover(|s| s.bg(t.hover))
                                 .when(active, |d| d.bg(t.accent_soft))
                                 .when(selected, |d| d.border_1().border_color(t.accent))
-                                .when(unknown != 0, |d| {
-                                    d.tooltip(tooltip(format!("{unknown} item(s) with unknown duration"), t))
-                                })
                                 .child(sync)
                                 .when(mode.scrubbing(), |d| {
                                     d.on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, window, cx| {
