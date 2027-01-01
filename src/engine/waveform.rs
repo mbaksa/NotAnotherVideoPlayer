@@ -244,7 +244,7 @@ pub fn load_or_generate_channel(
     let bitrate_write = bitrate_cache::BitrateCacheWrite::prepare(path, stream, directory);
     let sync_path = sync.then(|| sync_file(&key, directory)).transpose()?;
     let pcm = sync_path.as_deref().map(|file| SyncPcmWriter::new(file, &key)).transpose()?;
-    let (peaks, bitrate, pcm) = generate(path, cfg, (stream, channel), pcm, stop, progress, checkpoint)?;
+    let (peaks, bitrate, pcm) = generate(path, cfg, (stream, channel), directory, pcm, stop, progress, checkpoint)?;
     anyhow::ensure!(checkpoint(), "waveform generation cancelled");
     cancelled(stop)?;
     anyhow::ensure!(Key::new(path, stream)?.with_channel(channel) == key, "audio source changed during generation");
@@ -400,6 +400,8 @@ struct AudioAnalysis {
     /// The one channel analysed, if not all.
     channel: Option<usize>,
     pcm: Option<SyncPcmWriter>,
+    /// The stream's loudness, measured in the same read (all its channels only).
+    loudness: Option<super::loudness::Measure>,
     filtered: Frame,
     next_pts: f64,
     start: f64,
@@ -463,6 +465,12 @@ impl AudioAnalysis {
     fn add(&mut self, frame: &mut Frame, tb: ff::AVRational, progress: &Progress) -> anyhow::Result<()> {
         let rate = frame.raw().sample_rate;
         anyhow::ensure!(rate > 0, "invalid audio sample rate");
+        if let Some(m) = &mut self.loudness
+            && let Err(e) = m.add(frame)
+        {
+            log::debug!("loudness: {e:#}");
+            self.loudness = None;
+        }
         let layout = super::audio::layout_string(&frame.raw().ch_layout);
         let key = (rate, frame.format(), layout.clone());
         let mut pts = av::ts_to_secs(frame.raw().best_effort_timestamp, tb);
@@ -517,10 +525,12 @@ impl AudioAnalysis {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generate(
     path: &Path,
     cfg: &EngineConfig,
     (stream_index, channel): (usize, Option<usize>),
+    directory: &Path,
     pcm: Option<SyncPcmWriter>,
     stop: &AtomicBool,
     progress: &Progress,
@@ -549,6 +559,7 @@ fn generate(
         sync_graph: None,
         channel,
         pcm,
+        loudness: channel.is_none().then(super::loudness::Measure::new),
         filtered: Frame::new(),
         next_pts: info.start_time,
         start: info.start_time,
@@ -602,6 +613,10 @@ fn generate(
     cancelled(stop)?;
     anyhow::ensure!(checkpoint(), "waveform generation cancelled");
     anyhow::ensure!(analysis.envelope.filled.iter().any(|v| *v), "no audio samples decoded");
+    if let Some(m) = analysis.loudness {
+        let l = m.finish();
+        super::loudness::keep(path, stream_index, directory, l);
+    }
     Ok((analysis.envelope.peaks, bitrate.and_then(BitrateAccumulator::finish), analysis.pcm))
 }
 

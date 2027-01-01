@@ -1,6 +1,6 @@
-//! The looks window's Interpret Footage tab: how the file's pictures are
-//! read, before any look: the color transform of log footage, its
-//! exposure compensation, and deinterlacing. Each is set per file,
+//! The looks window's Interpret Footage tab: how the file is read, before
+//! any look: the color transform of log footage, its exposure
+//! compensation, deinterlacing, and how loud its sound plays. Each is set per file,
 //! folder, camera, sequence, playlist, collection or Global and inherited
 //! like the look, with the same chain of levels (`levels`), each its own.
 
@@ -9,6 +9,7 @@ use super::menu::MenuItem as M;
 use super::player::PlayerView;
 use crate::engine::Deinterlace;
 use crate::engine::color::ColorTransform;
+use crate::engine::loudness::Leveling;
 use crate::media_overrides::Overrides;
 use crate::settings::Settings;
 use gpui::*;
@@ -20,6 +21,7 @@ pub(super) struct InterpretLevels {
     transform: Chosen,
     exposure: Chosen,
     deinterlace: Chosen,
+    leveling: Chosen,
 }
 
 fn transform_own(o: &Overrides) -> Option<ColorTransform> {
@@ -113,29 +115,92 @@ const DEINTERLACE: Inherited<Deinterlace> = Inherited {
 /// Gives the level chosen a value of its own.
 type Pick<T> = Rc<dyn Fn(&mut PlayerView, T, &mut Context<PlayerView>)>;
 
+fn leveling_own(o: &Overrides) -> Option<Leveling> {
+    o.leveling
+}
+fn leveling_global(s: &Settings) -> Leveling {
+    s.leveling
+}
+fn leveling_set_own(o: &mut Overrides, v: Option<Leveling>) {
+    o.leveling = v;
+}
+fn leveling_set_global(s: &mut Settings, v: Option<Leveling>) {
+    s.leveling = v.unwrap_or_default();
+}
+fn leveling_describe(v: &PlayerView, l: &Leveling) -> String {
+    match l {
+        Leveling::Normalized => format!("Normalized ({} LUFS)", fmt_db(v.settings.loudness_target)),
+        Leveling::AsRecorded => "As recorded".to_owned(),
+        Leveling::Gain { db } => format!("{} dB", fmt_db(*db)),
+    }
+}
+/// A number of decibels with its sign, a minus sign proper.
+fn fmt_db(db: f32) -> String {
+    let rounded = (db * 10.0).round() / 10.0;
+    let text = if rounded.fract() == 0.0 { format!("{:.0}", rounded.abs()) } else { format!("{:.1}", rounded.abs()) };
+    match rounded {
+        r if r > 0.0 => format!("+{text}"),
+        r if r < 0.0 => format!("\u{2212}{text}"),
+        _ => text,
+    }
+}
+const LEVELING: Inherited<Leveling> = Inherited {
+    a: "a sound level",
+    the: "the sound level",
+    own: leveling_own,
+    global: leveling_global,
+    describe: leveling_describe,
+};
+
+/// Gains offered to set by hand (dB).
+const GAINS: [f32; 15] = [12.0, 9.0, 6.0, 4.0, 3.0, 2.0, 1.0, -1.0, -2.0, -3.0, -4.0, -6.0, -9.0, -12.0, -18.0];
+
 /// Which of the tab's settings.
 #[derive(Clone, Copy)]
 enum Which {
     Transform,
     Exposure,
     Deinterlace,
+    Leveling,
 }
 
 impl PlayerView {
+    /// The file the tab sets things for: the one playing, sound files too.
+    fn interpret_file(&self) -> Option<std::path::PathBuf> {
+        self.player.with_state(|s| match &s.source {
+            Some(crate::engine::MediaSource::File(p)) => Some(p.clone()),
+            _ => None,
+        })
+    }
+
+    /// The playing file's measured loudness and the gain normalizing gives
+    /// it, once measured.
+    fn playing_loudness(&self) -> Option<(crate::engine::loudness::Loudness, f32)> {
+        let (file, stream) = self.player.with_state(|s| {
+            let Some(crate::engine::MediaSource::File(p)) = &s.source else { return None };
+            let Some(crate::engine::TrackId::Stream(i)) = s.selected.audio else { return None };
+            Some((p.clone(), i))
+        })?;
+        let l = crate::engine::loudness::cached(&file, stream, &self.settings.thumbnail_cache_dir())?;
+        Some((l, crate::engine::loudness::gain_db(l, self.settings.loudness_target)))
+    }
+
     fn interpret_chosen(&self, which: Which) -> &Chosen {
         match which {
             Which::Transform => &self.interpret_levels.transform,
             Which::Exposure => &self.interpret_levels.exposure,
             Which::Deinterlace => &self.interpret_levels.deinterlace,
+            Which::Leveling => &self.interpret_levels.leveling,
         }
     }
 
     fn interpret_choose(&mut self, which: Which, at: At) {
-        let chosen = Chosen { at: Some(at), file: self.looks_file() };
+        let chosen = Chosen { at: Some(at), file: self.interpret_file() };
         match which {
             Which::Transform => self.interpret_levels.transform = chosen,
             Which::Exposure => self.interpret_levels.exposure = chosen,
             Which::Deinterlace => self.interpret_levels.deinterlace = chosen,
+            Which::Leveling => self.interpret_levels.leveling = chosen,
         }
     }
 
@@ -162,7 +227,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Div {
         let t = self.theme;
-        let file = self.looks_file();
+        let file = self.interpret_file();
         let levels = self.chain_levels(file.as_deref());
         let at = self.chain_at(&levels, self.interpret_chosen(which), file.as_deref(), f);
         let choose: super::levels::ChooseFn = Rc::new(move |this, at, cx| {
@@ -170,7 +235,7 @@ impl PlayerView {
             cx.notify();
         });
         let switch: super::levels::SwitchFn = Rc::new(move |this, cx| {
-            let file = this.looks_file();
+            let file = this.interpret_file();
             let levels = this.chain_levels(file.as_deref());
             let at = this.chain_at(&levels, this.interpret_chosen(which), file.as_deref(), f);
             let value =
@@ -183,7 +248,7 @@ impl PlayerView {
         let value = self.chain_effective(&levels, &at, f);
         // Picking a choice gives the level chosen a value of its own.
         let pick: Pick<T> = Rc::new(move |this, v, cx| {
-            let file = this.looks_file();
+            let file = this.interpret_file();
             let levels = this.chain_levels(file.as_deref());
             let at = this.chain_at(&levels, this.interpret_chosen(which), file.as_deref(), f);
             this.chain_set(&at, Some(v), set_own, set_global, true, cx);
@@ -300,6 +365,48 @@ impl PlayerView {
             },
             cx,
         );
+        let leveling = self.interpret_section(
+            Which::Leveling,
+            "interpret-leveling",
+            "Sound level",
+            &LEVELING,
+            leveling_set_own,
+            leveling_set_global,
+            |this, own, pick| {
+                let action = |l: Leveling| {
+                    let pick = pick.clone();
+                    move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| pick(this, l, cx)
+                };
+                let mut items = vec![
+                    M::action(leveling_describe(this, &Leveling::Normalized), action(Leveling::Normalized))
+                        .selected(own == Some(&Leveling::Normalized)),
+                    M::action("As recorded", action(Leveling::AsRecorded)).selected(own == Some(&Leveling::AsRecorded)),
+                    M::Separator,
+                ];
+                for db in GAINS {
+                    let l = Leveling::Gain { db };
+                    items.push(M::action(leveling_describe(this, &l), action(l)).selected(own == Some(&l)));
+                }
+                items
+            },
+            cx,
+        );
+        let measured = self.playing_loudness().map(|(l, gain)| {
+            let text = if l.lufs <= -70.0 {
+                "This file: silent".to_owned()
+            } else {
+                format!(
+                    "This file: {} LUFS, peak {} dBFS; normalized it plays {} dB",
+                    fmt_db(l.lufs),
+                    fmt_db(l.peak_db),
+                    fmt_db(gain)
+                )
+            };
+            div().pt_1().text_size(px(11.)).text_color(self.theme.text_dim).child(text)
+        });
+        // A sound file: its sound alone (nothing to do with pictures).
+        let pictures = self.player.with_state(|s| s.source.is_none() || s.video.is_some());
+        let sections = if pictures { 4. } else { 1. };
         let body = div()
             .id("interpret-panel")
             .flex_1()
@@ -309,10 +416,12 @@ impl PlayerView {
             .pb_3()
             .flex()
             .flex_col()
-            .child(transform)
-            .child(exposure)
-            .child(deinterlace);
-        // Tabs, then three sections (heading, levels, status, list).
-        (body.into_any_element(), 40. + 3. * 122. + 12.)
+            .children(pictures.then_some(transform))
+            .children(pictures.then_some(exposure))
+            .children(pictures.then_some(deinterlace))
+            .child(leveling)
+            .children(measured);
+        // Tabs, then the sections (heading, levels, status, list), the measurement.
+        (body.into_any_element(), 40. + sections * 122. + 36.)
     }
 }

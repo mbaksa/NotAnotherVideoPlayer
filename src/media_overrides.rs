@@ -33,6 +33,9 @@ pub struct Overrides {
     /// Color and enhancement (Effects & Filters › Picture).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<crate::engine::PictureAdjust>,
+    /// How loud it plays (normalized, as recorded, or a gain).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leveling: Option<crate::engine::loudness::Leveling>,
 }
 
 impl Overrides {
@@ -44,6 +47,7 @@ impl Overrides {
     fn inherit(&mut self, above: &Overrides) {
         self.deinterlace = self.deinterlace.or(above.deinterlace);
         self.exposure = self.exposure.or(above.exposure);
+        self.leveling = self.leveling.or(above.leveling);
         if self.color.is_none() {
             self.color = above.color.clone();
         }
@@ -283,6 +287,7 @@ pub fn install(store: &Shared) {
             style: o.style,
             exposure: o.exposure,
             picture: o.picture,
+            leveling: o.leveling,
         }
     }));
 }
@@ -312,22 +317,50 @@ mod tests {
         s.set_sequence(HashMap::from([(file.clone(), camera_key("seq", "Side"))]));
         s.set(
             &Level::Sequence("seq".into()),
-            Overrides { deinterlace: Some(Deinterlace::Off), color: None, style: None, exposure: None, picture: None },
+            Overrides {
+                deinterlace: Some(Deinterlace::Off),
+                color: None,
+                style: None,
+                exposure: None,
+                picture: None,
+                leveling: None,
+            },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Off));
         s.set(
             &Level::Camera(camera_key("seq", "Side")),
-            Overrides { deinterlace: Some(Deinterlace::On), color: None, style: None, exposure: None, picture: None },
+            Overrides {
+                deinterlace: Some(Deinterlace::On),
+                color: None,
+                style: None,
+                exposure: None,
+                picture: None,
+                leveling: None,
+            },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::On));
         s.set(
             &Level::Folder("/v/Concert".into()),
-            Overrides { deinterlace: Some(Deinterlace::Off), color: None, style: None, exposure: None, picture: None },
+            Overrides {
+                deinterlace: Some(Deinterlace::Off),
+                color: None,
+                style: None,
+                exposure: None,
+                picture: None,
+                leveling: None,
+            },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Off));
         s.set(
             &Level::Folder("/v/Concert/Side".into()),
-            Overrides { deinterlace: Some(Deinterlace::Auto), color: None, style: None, exposure: None, picture: None },
+            Overrides {
+                deinterlace: Some(Deinterlace::Auto),
+                color: None,
+                style: None,
+                exposure: None,
+                picture: None,
+                leveling: None,
+            },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Auto));
         // What the folder level itself inherits: the folder above, not itself.
@@ -335,7 +368,14 @@ mod tests {
         assert_eq!(s.inherited(&file, &folder).deinterlace, Some(Deinterlace::Off));
         s.set(
             &Level::File(file.clone()),
-            Overrides { deinterlace: Some(Deinterlace::On), color: None, style: None, exposure: None, picture: None },
+            Overrides {
+                deinterlace: Some(Deinterlace::On),
+                color: None,
+                style: None,
+                exposure: None,
+                picture: None,
+                leveling: None,
+            },
         );
         assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::On));
         // Back to inherited: removed from the store.

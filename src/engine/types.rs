@@ -964,6 +964,9 @@ pub struct EngineConfig {
     pub creative_style: super::color::Style,
     /// The picture's color and enhancement (a file's own, or the general).
     pub picture: PictureAdjust,
+    /// How loud files play, and the loudness normalized files play at (LUFS).
+    pub leveling: super::loudness::Leveling,
+    pub loudness_target: f32,
 }
 
 impl Default for EngineConfig {
@@ -1000,6 +1003,8 @@ impl Default for EngineConfig {
             log_exposure: 0.0,
             creative_style: Default::default(),
             picture: Default::default(),
+            leveling: Default::default(),
+            loudness_target: -14.0,
             lut_dir: std::env::temp_dir().join("navp-luts"),
         }
     }

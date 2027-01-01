@@ -20,6 +20,8 @@ pub struct MediaSettings {
     pub exposure: Option<f32>,
     /// Color and enhancement of the picture.
     pub picture: Option<super::types::PictureAdjust>,
+    /// How loud it plays.
+    pub leveling: Option<super::loudness::Leveling>,
 }
 
 impl MediaSettings {
@@ -39,6 +41,9 @@ impl MediaSettings {
         }
         if let Some(p) = &self.picture {
             cfg.picture = p.clone();
+        }
+        if let Some(l) = self.leveling {
+            cfg.leveling = l;
         }
     }
 }

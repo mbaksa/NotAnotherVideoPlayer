@@ -445,6 +445,10 @@ struct CallbackState {
     channels: usize,
     rate: f64,
     gain: f32,
+    /// The file's own gain as heard now (session id, linear): it glides to
+    /// a new value (a measurement that came in while playing) instead of
+    /// jumping, and starts at once with a new file.
+    level: Option<(u64, f32)>,
     scratch: Vec<f32>,
     /// (session id, media pts after the last written sample, serial, speed)
     last_end: Option<(u64, f64, i32, f64)>,
@@ -521,9 +525,40 @@ impl CallbackState {
         // clicks. Silent while the progress bar is being dragged.
         let v = ctx.controls.volume.get() as f32;
         let silent = ctx.controls.muted.load(Ordering::Relaxed) || ctx.controls.hushed.load(Ordering::Relaxed);
-        let target = if silent { 0.0 } else { v * v * v };
+        let wanted = ctx.level_gain.get() as f32;
+        let level = match self.level {
+            Some((id, now)) if id == ctx.id && now > 0.0 && wanted > 0.0 => {
+                // At most 12 dB a second.
+                let step = 12.0 * (out.len() / self.channels.max(1)) as f32 / self.rate as f32;
+                let (now_db, wanted_db) = (20.0 * now.log10(), 20.0 * wanted.log10());
+                10f32.powf((now_db + (wanted_db - now_db).clamp(-step, step)) / 20.0)
+            }
+            _ => wanted,
+        };
+        self.level = Some((ctx.id, level));
+        let target = if silent { 0.0 } else { v * v * v * level };
         ramp(out, self.channels, self.gain, target);
         self.gain = target;
+    }
+}
+
+/// The gain (dB) the session's file plays with: as set for it, or what
+/// brings it to the chosen loudness once it is measured (0 until then).
+fn level_db(ctx: &SessionCtx) -> f32 {
+    let Some(file) = &ctx.file else { return 0.0 };
+    let mut cfg = ctx.controls.config.lock().clone();
+    super::media_settings::resolve(file).apply(&mut cfg);
+    match cfg.leveling {
+        super::loudness::Leveling::AsRecorded => 0.0,
+        super::loudness::Leveling::Gain { db } => db.clamp(-40.0, 24.0),
+        super::loudness::Leveling::Normalized => {
+            let stream = ctx.audio_stream.load(Ordering::Acquire);
+            match (usize::try_from(stream), &cfg.keyframe_cache_dir) {
+                (Ok(stream), Some(dir)) => super::loudness::known_or_measure(file, stream, dir)
+                    .map_or(0.0, |l| super::loudness::gain_db(l, cfg.loudness_target)),
+                _ => 0.0,
+            }
+        }
     }
 }
 
@@ -699,6 +734,7 @@ fn callback_state(link: &Arc<OutputLink>, fmt: &OutFormat) -> CallbackState {
         channels: fmt.channels as usize,
         rate: fmt.rate as f64,
         gain: 0.0,
+        level: None,
         scratch: Vec::new(),
         last_end: None,
     }
@@ -888,7 +924,21 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, tb: ff::AVRational, o
     let max_samples = (out.rate as usize * out.channels as usize) / 4; // ~250 ms
     let aq = ctx.aq.clone();
 
+    let mut level_gen = u64::MAX;
+    let mut level_check = std::time::Instant::now();
     while ctx.alive() && !stop.load(Ordering::Acquire) {
+        // The file's gain: again when its settings change, and now and then
+        // (a measurement made in the background comes in).
+        let now_gen = super::media_settings::generation();
+        if now_gen != level_gen || level_check.elapsed() > Duration::from_secs(2) {
+            level_gen = now_gen;
+            level_check = std::time::Instant::now();
+            let gain = 10f64.powf(f64::from(level_db(&ctx)) / 20.0);
+            if (gain - ctx.level_gain.get()).abs() > 1e-4 {
+                log::debug!("sound level: {:+.1} dB", 20.0 * gain.log10());
+            }
+            ctx.level_gain.set(gain);
+        }
         let res = dec.decode(&mut frame);
         let serial = dec.pkt_serial;
         match res {

@@ -686,6 +686,7 @@ impl PlayerView {
             }),
             M::Separator,
             act("Equalizer & Effects…", ShowEffects),
+            M::action("Sound Level…", |this, _, cx| this.show_looks_tab(super::looks_window::Tab::Interpret, cx)),
         ]
     }
 

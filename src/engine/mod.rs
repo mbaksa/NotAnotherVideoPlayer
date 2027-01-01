@@ -35,6 +35,7 @@ pub mod gpu;
 pub(crate) mod key_path;
 pub mod looks;
 pub mod lossless;
+pub mod loudness;
 pub mod media_settings;
 #[cfg(has_dvdnav)]
 mod nav;
@@ -309,6 +310,11 @@ pub struct SessionCtx {
     pub end_at: AtomicF64,
     /// The one channel of the audio stream heard (`LoadOptions::audio_channel`), or -1: all.
     pub solo_channel: AtomicI32,
+    /// The audio stream played (its index in the file), or -1.
+    pub audio_stream: AtomicI32,
+    /// The file's own gain (loudness normalization or set by hand), linear;
+    /// the output ramps to it.
+    pub level_gain: AtomicF64,
     /// `LoadOptions::shape`, or NaN.
     pub shape: AtomicF64,
     /// The file's camera metadata (log curve, gamut), once the demuxer has read it.
@@ -770,6 +776,8 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         seek_target: Mutex::new(None),
         end_at: AtomicF64::new(f64::NAN),
         solo_channel: AtomicI32::new(-1),
+        audio_stream: AtomicI32::new(-1),
+        level_gain: AtomicF64::new(1.0),
         shape: AtomicF64::new(f64::NAN),
         camera: Mutex::new(None),
         color: Mutex::new(None),

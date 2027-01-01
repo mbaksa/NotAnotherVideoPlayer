@@ -6549,11 +6549,37 @@ impl PlayerView {
                         Some("Comma separated, most preferred first"),
                         self.input_box("audio_langs"),
                     ))
+                    .child(self.section("Loudness"))
+                    .child(self.row(
+                        "Normalized files play at",
+                        Some(
+                            "Files are measured once (with their waveform, or when first played) and played at this \
+                             loudness. Each file, folder, playlist… can play as recorded or at a gain of its own \
+                             instead: Audio › Sound Level…",
+                        ),
+                        self.choice(
+                            "loudness-target",
+                            vec![
+                                ("−14 LUFS (streaming services)".into(), -14i32),
+                                ("−16 LUFS (podcasts, Apple)".into(), -16),
+                                ("−18 LUFS".into(), -18),
+                                ("−23 LUFS (EBU R128 broadcast)".into(), -23),
+                                ("−24 LUFS (ATSC A/85)".into(), -24),
+                            ],
+                            s.loudness_target.round() as i32,
+                            |t, v, cx| {
+                                t.settings.loudness_target = v as f32;
+                                t.apply_settings(cx);
+                                t.media_settings_changed(cx);
+                            },
+                            cx,
+                        ),
+                    ))
                     .child(self.section("Processing"))
                     .child(self.toggle_row(
                         "norm",
-                        "Normalize volume",
-                        Some("Evens out loud and quiet passages"),
+                        "Even out loud and quiet passages",
+                        Some("Within a file, as it plays (a dynamic normalizer)"),
                         s.audio_fx.normalize,
                         |t, _| {
                             t.settings.audio_fx.normalize = !t.settings.audio_fx.normalize;

@@ -449,6 +449,7 @@ pub(super) fn start_component(
             let in_format = av::sample_fmt_name(par.format);
             let media_channels = par.ch_layout.nb_channels;
             let tb = unsafe { (*stream).time_base };
+            ctx.audio_stream.store(unsafe { (*stream).index }, Ordering::Release);
             let dec = Decoder::new(opened, ctx.aq.clone(), stop.clone());
             // Opening a device can take a while (or hang on a broken sound
             // server), so do it on the audio thread. Video shows its first

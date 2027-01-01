@@ -1219,6 +1219,10 @@ pub struct Settings {
     /// The picture's color and enhancement for everything (Effects &
     /// Filters › Picture, Global); levels can set their own.
     pub picture_adjust: crate::engine::PictureAdjust,
+    /// How loud files play (Global; levels can set their own): normalized
+    /// to `loudness_target` (LUFS) by default.
+    pub leveling: crate::engine::loudness::Leveling,
+    pub loudness_target: f32,
     /// The folder whose LUTs the looks window showed (before it kept
     /// several): moved into `creative_lut_folders` when the window opens.
     pub creative_lut_folder: Option<std::path::PathBuf>,
@@ -1559,6 +1563,8 @@ impl Default for Settings {
             log_exposure: 0.0,
             creative_style: Default::default(),
             picture_adjust: Default::default(),
+            leveling: Default::default(),
+            loudness_target: -14.0,
             creative_lut_folder: None,
             creative_lut_folders: Vec::new(),
             creative_looks_open: None,
@@ -1875,6 +1881,8 @@ impl Settings {
             log_exposure: self.log_exposure,
             creative_style: self.creative_style.clone(),
             picture: self.picture_adjust.clone(),
+            leveling: self.leveling,
+            loudness_target: self.loudness_target.clamp(-31.0, -5.0),
             lut_dir: lut_dir(),
             ..EngineConfig::default()
         }
