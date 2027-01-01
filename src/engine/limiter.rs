@@ -28,6 +28,8 @@ pub struct Limiter {
     frame: u64,
     gain: f32,
     release: f32,
+    /// The lowest gain since [`Limiter::take_deepest`].
+    deepest: f32,
 }
 
 impl Limiter {
@@ -36,6 +38,12 @@ impl Limiter {
         let len = ((rate * LOOKAHEAD_SECS).round() as usize).max(1);
         let release = 1.0 - (-1.0 / (RATE_FLOOR.max(rate) * RELEASE_SECS)).exp() as f32;
         Self { release, ..Self::with_len(channels, len) }
+    }
+
+    /// How far it pressed at most since it was last asked (dB, ≥ 0).
+    pub fn take_deepest(&mut self) -> f32 {
+        let g = std::mem::replace(&mut self.deepest, self.gain);
+        if g >= 1.0 { 0.0 } else { -20.0 * g.max(1e-6).log10() }
     }
 
     /// The delay it adds, seconds.
@@ -62,6 +70,7 @@ impl Limiter {
             frame: 0,
             gain: 1.0,
             release: 0.0,
+            deepest: 1.0,
         }
     }
 
@@ -95,6 +104,7 @@ impl Limiter {
             let smooth = ((self.held_sum / len as f64) as f32).min(1.0);
             // Let go slowly (never faster than it eased in).
             self.gain = if smooth <= self.gain { smooth } else { self.gain + (smooth - self.gain) * self.release };
+            self.deepest = self.deepest.min(self.gain);
             // Out goes the frame `len − 1` back, in comes this one.
             let at = ((self.frame + 1) % len as u64) as usize * ch;
             let out_at = if len == 1 { slot * ch } else { at };

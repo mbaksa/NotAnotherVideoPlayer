@@ -737,6 +737,8 @@ pub struct PlayerView {
     /// The Export Video dialog's choices.
     pub(super) export_draft: Option<super::export_video::ExportDraft>,
     pub(super) keyframe_marks: super::lossless_cut::KeyframeMarks,
+    /// How the file playing plays normalized (`normalization`), worked out once.
+    pub(super) normalization: std::cell::RefCell<super::normalization::Memo>,
     /// The looks window, while open (`looks_window.rs`).
     pub(super) looks: Option<super::looks_window::LooksWindow>,
     /// The level Effects & Filters › Picture sets (`levels`).
@@ -1491,6 +1493,7 @@ impl PlayerView {
             schedule: None,
             export_draft: None,
             keyframe_marks: Default::default(),
+            normalization: Default::default(),
             looks: None,
             picture_level: Default::default(),
             interpret_levels: Default::default(),
@@ -5047,6 +5050,17 @@ impl PlayerView {
                 this.apply_settings(cx);
             })
             .checked(self.settings.show_level_meter),
+            M::action("Limiter beside the level meter", |this, _, cx| {
+                this.settings.show_limiter_meter = !this.settings.show_limiter_meter;
+                this.apply_settings(cx);
+            })
+            .checked(self.settings.show_limiter_meter)
+            .enabled(self.settings.show_level_meter),
+            M::action("Normalization above the seek bar", |this, _, cx| {
+                this.settings.show_normalization_strip = !this.settings.show_normalization_strip;
+                this.apply_settings(cx);
+            })
+            .checked(self.settings.show_normalization_strip),
             M::action("Precise time (to the frame)", |this, _, cx| {
                 this.settings.precise_time = !this.settings.precise_time;
                 this.apply_settings(cx);

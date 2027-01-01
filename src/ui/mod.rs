@@ -45,6 +45,7 @@ pub mod menu;
 pub mod menus;
 mod music;
 mod naming;
+mod normalization;
 pub mod picture;
 mod picture_adjust;
 mod picture_luts;

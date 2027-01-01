@@ -182,7 +182,10 @@ impl PlayerView {
             Some((p.clone(), i))
         })?;
         let l = crate::engine::loudness::cached(&file, stream, &self.settings.thumbnail_cache_dir())?;
-        Some((l, crate::engine::loudness::gain_db(l, self.settings.loudness_target)))
+        Some((
+            l,
+            crate::engine::loudness::gain_db(l, self.settings.loudness_target, self.settings.loudness_most_limiting()),
+        ))
     }
 
     fn interpret_chosen(&self, which: Which) -> &Chosen {
@@ -427,8 +430,9 @@ impl PlayerView {
             .children(pictures.then_some(exposure))
             .children(pictures.then_some(deinterlace))
             .child(leveling)
-            .children(measured);
+            .children(measured)
+            .children(self.normalization_summary());
         // Tabs, then the sections (heading, levels, status, list), the measurement.
-        (body.into_any_element(), 40. + sections * 122. + 36.)
+        (body.into_any_element(), 40. + sections * 122. + 36. + 90.)
     }
 }

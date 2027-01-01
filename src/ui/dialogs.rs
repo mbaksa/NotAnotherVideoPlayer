@@ -6576,6 +6576,47 @@ impl PlayerView {
                             cx,
                         ),
                     ))
+                    .child(self.row(
+                        "The limiter may press peaks by",
+                        Some(
+                            "A quiet file with loud peaks (a knock, applause) is raised to the loudness above and \
+                             its peaks pressed down by the limiter, at most this much; a file that would need more \
+                             plays a little quieter instead. Less keeps more of the sound's dynamics.",
+                        ),
+                        self.choice(
+                            "loudness-most-limiting",
+                            vec![
+                                ("Nothing (no limiting)".into(), 0i32),
+                                ("Up to 3 dB".into(), 3),
+                                ("Up to 6 dB".into(), 6),
+                                ("Up to 9 dB".into(), 9),
+                                ("Up to 12 dB".into(), 12),
+                            ],
+                            s.loudness_most_limiting().round() as i32,
+                            |t, v, cx| {
+                                t.settings.loudness_most_limiting = v as f32;
+                                t.apply_settings(cx);
+                                t.media_settings_changed(cx);
+                            },
+                            cx,
+                        ),
+                    ))
+                    .child(self.toggle_row(
+                        "normalization-strip",
+                        "Show normalization above the seek bar",
+                        Some("How loud the file plays over time against the target, and where the limiter presses"),
+                        s.show_normalization_strip,
+                        |t, _| t.settings.show_normalization_strip = !t.settings.show_normalization_strip,
+                        cx,
+                    ))
+                    .child(self.toggle_row(
+                        "limiter-meter",
+                        "Show the limiter beside the level meter",
+                        Some("A strip growing down while the limiter presses the peaks"),
+                        s.show_limiter_meter,
+                        |t, _| t.settings.show_limiter_meter = !t.settings.show_limiter_meter,
+                        cx,
+                    ))
                     .child(self.section("Processing"))
                     .child(self.toggle_row(
                         "norm",

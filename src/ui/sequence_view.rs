@@ -2936,7 +2936,7 @@ impl PlayerView {
             } else {
                 0.
             }
-            + self.keyframe_strip_h()
+            + self.track_strips_h()
     }
 
     /// The grid's large cell, if the chosen camera is shown large.

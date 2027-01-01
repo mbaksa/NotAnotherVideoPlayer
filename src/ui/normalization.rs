@@ -1,0 +1,275 @@
+//! What normalizing does to the file playing, shown: a strip above the seek
+//! bar (how loud it plays over time against the target, and beneath it
+//! where the limiter presses the peaks and how hard), and the same over the
+//! whole file with a few numbers in the looks window's Interpret tab (how
+//! much of the time the limiter works, the loudness range). Made from the
+//! loudness measurement's 100 ms stretches (`loudness::Levels`), with the
+//! gain the engine plays the file with.
+
+use super::player::PlayerView;
+use crate::engine::loudness::{self, Leveling, Levels, Limiting, Loudness};
+use gpui::*;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// The strip's height above the seek bar: the loudness part, the gap and
+/// the limiter's part beneath it.
+pub(super) const STRIP: f32 = 22.0;
+const LOUD_H: f32 = 15.0;
+const PRESS_H: f32 = 6.0;
+/// The loudness part's range: from this far below the target up to this far
+/// above it (LU).
+const BELOW: f32 = 30.0;
+const ABOVE: f32 = 6.0;
+/// What the limiter's full height stands for (dB).
+const PRESS_RANGE: f32 = 12.0;
+
+/// How the file playing plays: measured, leveled, limited.
+#[derive(Clone)]
+pub(super) struct Playing {
+    pub loudness: Option<Loudness>,
+    pub levels: Option<Arc<Levels>>,
+    /// The gain it plays with (dB), whether the limiter is on, the target
+    /// (LUFS; normalized files) and the leveling in force.
+    pub gain: f32,
+    pub limits: bool,
+    pub target: f32,
+    pub leveling: Leveling,
+    pub duration: f64,
+}
+
+impl Playing {
+    /// The limiter's work over the whole file, and the loudness range.
+    pub fn summary(&self) -> Option<(Limiting, Option<f32>)> {
+        let levels = self.levels.as_ref()?;
+        let limiting = if self.limits { levels.limiting(self.gain) } else { Limiting::default() };
+        Some((limiting, levels.range()))
+    }
+}
+
+/// The last worked out, by (file, stream, settings generation, target,
+/// most limiting).
+#[derive(Default)]
+pub(super) struct Memo {
+    key: Option<(PathBuf, usize, u64, i32, i32)>,
+    made: Option<Playing>,
+}
+
+impl PlayerView {
+    /// The file playing (the chosen camera's in a sequence) and its audio
+    /// stream.
+    fn normalized_file(&self) -> Option<(PathBuf, usize, f64)> {
+        self.sequence_chosen_player().with_state(|s| {
+            let Some(crate::engine::MediaSource::File(p)) = &s.source else { return None };
+            let Some(crate::engine::TrackId::Stream(i)) = s.selected.audio else { return None };
+            Some((p.clone(), i, s.media.as_ref().map_or(0.0, |m| m.duration)))
+        })
+    }
+
+    /// How the file playing plays (measured in the background if need be:
+    /// the settings' generation moves on when it is done).
+    pub(super) fn playing_normalization(&self) -> Option<Playing> {
+        let (file, stream, duration) = self.normalized_file()?;
+        let (target, most) = (self.settings.loudness_target, self.settings.loudness_most_limiting());
+        let key = (
+            file.clone(),
+            stream,
+            crate::engine::media_settings::generation(),
+            (target * 10.0) as i32,
+            (most * 10.0) as i32,
+        );
+        {
+            let memo = self.normalization.borrow();
+            if memo.key.as_ref() == Some(&key) {
+                return memo.made.clone().map(|p| Playing { duration, ..p });
+            }
+        }
+        let dir = self.settings.thumbnail_cache_dir();
+        let leveling = crate::engine::media_settings::resolve(&file).leveling.unwrap_or(self.settings.leveling);
+        let loudness = loudness::cached(&file, stream, &dir);
+        let levels = loudness::levels_or_measure(&file, stream, &dir).map(Arc::new);
+        let (gain, limits) = match leveling {
+            Leveling::AsRecorded => (0.0, false),
+            Leveling::Gain { db } => (db.clamp(-40.0, 24.0), true),
+            Leveling::Normalized => (loudness.map_or(0.0, |l| loudness::gain_db(l, target, most)), true),
+        };
+        let made = Playing { loudness, levels, gain, limits, target, leveling, duration };
+        *self.normalization.borrow_mut() = Memo { key: Some(key), made: Some(made.clone()) };
+        Some(made)
+    }
+
+    /// Whether the seek bar has the normalization strip: set, and a file
+    /// with sound that can be sought (its room is kept while it is measured).
+    pub(super) fn normalization_strip_shown(&self) -> bool {
+        self.settings.show_normalization_strip
+            && self.sequence.is_none()
+            && self.player.with_state(|s| {
+                matches!(s.source, Some(crate::engine::MediaSource::File(_)))
+                    && s.media
+                        .as_ref()
+                        .is_some_and(|m| m.seekable && m.tracks_of(crate::engine::TrackKind::Audio).next().is_some())
+            })
+    }
+
+    /// The room the strips above the seek bar take (keyframes,
+    /// normalization).
+    pub(super) fn track_strips_h(&self) -> f32 {
+        self.keyframe_strip_h() + if self.normalization_strip_shown() { STRIP + 2.0 } else { 0.0 }
+    }
+
+    /// The strip's element: painted across the bar's inner width (the whole
+    /// file, so it zooms with the bar), only the part in view.
+    pub(super) fn normalization_strip(&self) -> AnyElement {
+        let playing = self.playing_normalization();
+        let t = self.theme;
+        canvas(|_, _, _| {}, move |b, _, window, _| paint_strip(window, b, playing.as_ref(), &t))
+            .size_full()
+            .into_any_element()
+    }
+
+    /// The Interpret tab's picture of the whole file and its numbers.
+    pub(super) fn normalization_summary(&self) -> Option<Div> {
+        let playing = self.playing_normalization()?;
+        let t = self.theme;
+        let (limiting, range) = playing.summary().unzip();
+        let mut lines = Vec::new();
+        if let Some(l) = limiting {
+            lines.push(if !playing.limits {
+                "The limiter is off (as recorded)".to_owned()
+            } else if l.most < 0.05 {
+                "The limiter never presses this file".to_owned()
+            } else {
+                format!(
+                    "Limiter: presses {} of the time by over 1 dB, {} by over 3 dB, {} by over 6 dB; at most {:.1} dB",
+                    share(l.over[0]),
+                    share(l.over[1]),
+                    share(l.over[2]),
+                    l.most
+                )
+            });
+        }
+        if let Some(Some(r)) = range {
+            lines.push(format!("Loudness range {r:.1} LU (quieter and louder passages this far apart)"));
+        }
+        let graph =
+            div().mt_1().h(px(44.)).w_full().rounded(px(3.)).bg(t.surface_alt).overflow_hidden().child(
+                canvas(|_, _, _| {}, move |b, _, window, _| paint_strip(window, b, Some(&playing), &t)).size_full(),
+            );
+        let waiting = limiting.is_none();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .child(graph)
+                .children(waiting.then(|| {
+                    div()
+                        .pt_1()
+                        .text_size(px(11.))
+                        .text_color(t.text_dim)
+                        .child("Measuring the sound stretch by stretch…")
+                }))
+                .children(lines.into_iter().map(|l| div().pt_1().text_size(px(11.)).text_color(t.text_dim).child(l))),
+        )
+    }
+}
+
+/// A share of the time, as a percentage a person reads.
+fn share(s: f32) -> String {
+    let p = s * 100.0;
+    match p {
+        0.0 => "none".to_owned(),
+        p if p < 0.1 => "under 0.1%".to_owned(),
+        p if p < 10.0 => format!("{p:.1}%"),
+        p => format!("{p:.0}%"),
+    }
+}
+
+/// Paints the normalization over `b` (the whole file across its width):
+/// the loudness as played (grey, lighter above the target, a line at the
+/// target) in the upper part, the limiter's pressing hanging down in the
+/// lower (amber, red past 6 dB). Columns outside the visible part are left.
+fn paint_strip(window: &mut Window, b: Bounds<Pixels>, playing: Option<&Playing>, t: &super::theme::Theme) {
+    let Some(p) = playing else { return };
+    let Some(levels) = p.levels.as_ref().filter(|l| !l.is_empty()) else { return };
+    let width = f32::from(b.size.width);
+    let height = f32::from(b.size.height);
+    if width < 1.0 || height < 4.0 {
+        return;
+    }
+    // The parts' heights, scaled to the room (the Interpret tab's is taller).
+    let scale = height / STRIP;
+    let (loud_h, press_h) = (LOUD_H * scale, PRESS_H * scale);
+    let press_top = height - press_h;
+    let duration = if p.duration > 0.0 { p.duration } else { levels.len() as f64 * Levels::STRETCH };
+    let per_px = duration / f64::from(width) / Levels::STRETCH;
+    let mask = window.content_mask().bounds;
+    let from = (f32::from(mask.left() - b.left())).max(0.0).floor();
+    let to = (f32::from(mask.right() - b.left())).min(width).ceil();
+    // The played loudness's range: the target (normalized) or the file's
+    // own loudness raised by the gain.
+    let reference = match p.leveling {
+        Leveling::Normalized => p.target,
+        _ => p.loudness.map_or(p.target, |l| l.lufs + p.gain),
+    };
+    let y_of = |lufs: f32| loud_h * (1.0 - ((lufs - (reference - BELOW)) / (BELOW + ABOVE)).clamp(0.0, 1.0));
+    let target_y = y_of(reference);
+    let grey = gpui::rgb(0x6e6e6e);
+    let light = gpui::rgb(0xa8a8a8);
+    let amber = gpui::hsla(40. / 360., 0.9, 0.55, 1.);
+    let mut x = from;
+    while x < to {
+        let a = (f64::from(x) * per_px).floor() as usize;
+        // At least the 400 ms around the column, so a zoomed-in strip
+        // doesn't flicker stretch by stretch.
+        let mut lo = a;
+        let mut hi = ((f64::from(x + 1.0) * per_px).ceil() as usize).max(a + 1);
+        if hi - lo < 4 {
+            let mid = (lo + hi) / 2;
+            lo = mid.saturating_sub(2);
+            hi = mid + 2;
+        }
+        let hi = hi.min(levels.len());
+        if lo >= hi {
+            break;
+        }
+        let energy = (lo..hi).map(|i| levels.energy(i)).sum::<f64>() / (hi - lo) as f64;
+        let col_x = b.left() + px(x);
+        if energy > 0.0 {
+            let lufs = (-0.691 + 10.0 * energy.log10()) as f32 + p.gain;
+            let y = y_of(lufs);
+            if y < loud_h {
+                let top = y.max(target_y);
+                window.paint_quad(fill(
+                    Bounds::new(point(col_x, b.top() + px(top)), size(px(1.0), px(loud_h - top))),
+                    grey,
+                ));
+                if y < target_y {
+                    window.paint_quad(fill(
+                        Bounds::new(point(col_x, b.top() + px(y)), size(px(1.0), px(target_y - y))),
+                        light,
+                    ));
+                }
+            }
+        }
+        if p.limits {
+            let a = a.min(levels.len() - 1);
+            let b_end = ((f64::from(x + 1.0) * per_px).ceil() as usize).clamp(a + 1, levels.len());
+            let pressed = (a..b_end).map(|i| levels.pressed(i, p.gain)).fold(0f32, f32::max);
+            if pressed > 0.05 {
+                let h = (pressed / PRESS_RANGE).clamp(0.0, 1.0) * press_h;
+                let color = if pressed > 6.0 { t.danger } else { amber };
+                window.paint_quad(fill(
+                    Bounds::new(point(col_x, b.top() + px(press_top)), size(px(1.0), px(h.max(1.0)))),
+                    color,
+                ));
+            }
+        }
+        x += 1.0;
+    }
+    // The target, a faint line across.
+    let line = gpui::hsla(t.accent.h, t.accent.s, t.accent.l, 0.55);
+    window.paint_quad(fill(
+        Bounds::new(point(b.left() + px(from), b.top() + px(target_y)), size(px((to - from).max(0.0)), px(1.0))),
+        line,
+    ));
+}

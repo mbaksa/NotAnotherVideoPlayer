@@ -153,6 +153,9 @@ pub struct Controls {
     pub(crate) output: Mutex<Weak<audio::OutputLink>>,
     /// What is heard, for the music visualizer (`scope.rs`).
     pub scope: scope::Scope,
+    /// The most the limiter pressed (dB, as f32 bits) since the level meter
+    /// last took it (`LevelSource::limiting`).
+    pub limiting: std::sync::atomic::AtomicU32,
 }
 
 impl Controls {
@@ -250,6 +253,11 @@ impl LevelSource {
     /// The left and right peaks (0..1+) of the last `seconds` heard.
     pub fn peaks(&self, seconds: f64) -> Option<[f32; 2]> {
         self.0.scope.peaks(seconds, sync::now())
+    }
+
+    /// The most the limiter pressed (dB) since this was last asked.
+    pub fn limiting(&self) -> f32 {
+        f32::from_bits(self.0.limiting.swap(0, Ordering::AcqRel))
     }
 }
 
@@ -898,6 +906,7 @@ impl Player {
                 target_size: AtomicU64::new((3840u64 << 32) | 2160),
                 room_size: AtomicU64::new(0),
                 scope: Default::default(),
+                limiting: std::sync::atomic::AtomicU32::new(0),
                 target_known: AtomicBool::new(false),
                 output: Mutex::new(Weak::new()),
             }),

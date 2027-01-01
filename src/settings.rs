@@ -1228,6 +1228,13 @@ pub struct Settings {
     /// to `loudness_target` (LUFS) by default.
     pub leveling: crate::engine::loudness::Leveling,
     pub loudness_target: f32,
+    /// How far the limiter may press a normalized file's peaks (dB, 0–12).
+    pub loudness_most_limiting: f32,
+    /// The strip above the seek bar showing how a file plays normalized:
+    /// its loudness over time against the target, and the limiter's work.
+    pub show_normalization_strip: bool,
+    /// The level meter's strip showing the limiter pressing now.
+    pub show_limiter_meter: bool,
     /// The folder whose LUTs the looks window showed (before it kept
     /// several): moved into `creative_lut_folders` when the window opens.
     pub creative_lut_folder: Option<std::path::PathBuf>,
@@ -1573,6 +1580,9 @@ impl Default for Settings {
             picture_adjust: Default::default(),
             leveling: Default::default(),
             loudness_target: -14.0,
+            loudness_most_limiting: crate::engine::loudness::MOST_LIMITING,
+            show_normalization_strip: false,
+            show_limiter_meter: true,
             creative_lut_folder: None,
             creative_lut_folders: Vec::new(),
             creative_looks_open: None,
@@ -1738,6 +1748,11 @@ fn sub_lang_prefs(own: &str) -> Vec<String> {
 }
 
 impl Settings {
+    /// How far the limiter may press peaks, within 0–12 dB.
+    pub fn loudness_most_limiting(&self) -> f32 {
+        self.loudness_most_limiting.clamp(0.0, crate::engine::loudness::MOST_LIMITING)
+    }
+
     /// The pictures in a sequence's lanes (the old "Waveform" choice is
     /// no pictures, with the waveform).
     pub fn lane_pictures(&self) -> LaneThumbnails {
@@ -1891,6 +1906,7 @@ impl Settings {
             picture: self.picture_adjust.clone(),
             leveling: self.leveling,
             loudness_target: self.loudness_target.clamp(-31.0, -5.0),
+            loudness_most_limiting: self.loudness_most_limiting(),
             lut_dir: lut_dir(),
             ..EngineConfig::default()
         }

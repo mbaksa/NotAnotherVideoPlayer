@@ -3,7 +3,9 @@
 //! with a peak mark that holds a moment. A view of its own beside the
 //! cached chrome (as the picture is), painted where the chrome left room for
 //! it (`place`): a view inside the chrome asking for frames would have the
-//! whole chrome laid out again with each one.
+//! whole chrome laid out again with each one. A third, narrower strip
+//! beside them (`limiter`) grows down while the loudness limiter presses
+//! the peaks (0…12 dB).
 
 use crate::engine::LevelSource;
 use gpui::{
@@ -23,6 +25,16 @@ pub const BAR: f32 = 4.;
 pub const GAP: f32 = 2.;
 pub const WIDTH: f32 = 2. * BAR + GAP;
 pub const HEIGHT: f32 = 26.;
+/// The limiter's strip: its width, and the pressing its whole height stands for.
+const LIMIT_BAR: f32 = 3.;
+const LIMIT_RANGE_DB: f32 = 12.;
+/// How fast the limiter's strip comes back (dB a second).
+const LIMIT_BACK_DB: f32 = 20.;
+
+/// The meter's width, with the limiter's strip or without.
+pub fn width(limiter: bool) -> f32 {
+    if limiter { WIDTH + GAP + LIMIT_BAR } else { WIDTH }
+}
 
 pub struct VuMeter {
     source: LevelSource,
@@ -34,6 +46,11 @@ pub struct VuMeter {
     /// Shown levels and peak marks (0..1 of the bar), with when each peak was set.
     shown: [f32; 2],
     peak: [(f32, Instant); 2],
+    /// Whether the limiter's strip shows, how far it presses as shown (dB)
+    /// and its mark (the most lately, held a moment).
+    pub limiter: bool,
+    pressed: f32,
+    pressed_mark: (f32, Instant),
     last: Instant,
     pub colors: Colors,
 }
@@ -73,9 +90,14 @@ impl super::player::PlayerView {
     pub(super) fn level_meter_tick(&mut self, cx: &mut Context<Self>) {
         let active = self.level_meter_shown() && self.player.with_state(|s| s.status == crate::engine::Status::Playing);
         let colors = meter_colors(&self.theme);
+        let limiter = self.settings.show_limiter_meter;
         for meter in [self.level_meter.clone(), self.level_meter_detached.clone()] {
             meter.update(cx, |m, cx| {
                 m.colors = colors;
+                if m.limiter != limiter {
+                    m.limiter = limiter;
+                    cx.notify();
+                }
                 if m.active != active {
                     m.active = active;
                     cx.notify();
@@ -91,7 +113,18 @@ impl super::player::PlayerView {
 impl VuMeter {
     pub fn new(source: LevelSource, colors: Colors) -> Self {
         let now = Instant::now();
-        Self { source, place: Rc::default(), active: false, shown: [0.; 2], peak: [(0., now); 2], last: now, colors }
+        Self {
+            source,
+            place: Rc::default(),
+            active: false,
+            shown: [0.; 2],
+            peak: [(0., now); 2],
+            limiter: false,
+            pressed: 0.,
+            pressed_mark: (0., now),
+            last: now,
+            colors,
+        }
     }
 
     /// A sample's peak as a fraction of the bar.
@@ -121,7 +154,15 @@ impl VuMeter {
             }
             moving |= self.shown[c] > 0. || self.peak[c].0 > 0.;
         }
-        moving
+        // The limiter: down at once, back slowly (taken even when hidden,
+        // so it shows nothing stale once turned on).
+        let pressed = if self.active { self.source.limiting() } else { 0. };
+        self.pressed = if pressed >= self.pressed { pressed } else { (self.pressed - LIMIT_BACK_DB * dt).max(pressed) };
+        let (mark, at) = self.pressed_mark;
+        if self.pressed >= mark || now.duration_since(at).as_secs_f32() > HOLD {
+            self.pressed_mark = (self.pressed, now);
+        }
+        moving || self.pressed > 0. || self.pressed_mark.0 > 0.
     }
 }
 
@@ -131,6 +172,7 @@ impl Render for VuMeter {
             window.request_animation_frame();
         }
         let (shown, peak, colors) = (self.shown, [self.peak[0].0, self.peak[1].0], self.colors);
+        let limiter = self.limiter.then_some((self.pressed, self.pressed_mark.0));
         let place = self.place.clone();
         div().absolute().size_full().child(
             canvas(
@@ -159,6 +201,29 @@ impl Render for VuMeter {
                             let color = zones.iter().find(|z| peak[c] <= z.1).map_or(colors.over, |z| z.2);
                             let mark = (peak[c] - 1. / h).max(0.);
                             window.paint_quad(gpui::fill(bar(mark, peak[c]), color));
+                        }
+                    }
+                    // The limiter's strip, from the top down: amber, red
+                    // past 6 dB.
+                    if let Some((pressed, mark)) = limiter {
+                        let x = b.origin.x + px(WIDTH + GAP);
+                        let h = f32::from(b.size.height);
+                        let strip = |from: f32, to: f32| {
+                            Bounds::new(point(x, b.origin.y + px(h * from)), size(px(LIMIT_BAR), px(h * (to - from))))
+                        };
+                        window.paint_quad(gpui::fill(strip(0., 1.), colors.track));
+                        let f = |db: f32| (db / LIMIT_RANGE_DB).clamp(0., 1.);
+                        let half = 0.5;
+                        if pressed > 0.05 {
+                            window.paint_quad(gpui::fill(strip(0., f(pressed).min(half)), colors.high));
+                            if f(pressed) > half {
+                                window.paint_quad(gpui::fill(strip(half, f(pressed)), colors.over));
+                            }
+                        }
+                        if mark > 0.05 {
+                            let at = f(mark);
+                            let color = if at > half { colors.over } else { colors.high };
+                            window.paint_quad(gpui::fill(strip((at - 1. / h).max(0.), at.max(1. / h)), color));
                         }
                     }
                 },

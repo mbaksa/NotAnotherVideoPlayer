@@ -568,6 +568,10 @@ impl CallbackState {
         ramp_unclamped(out, self.channels, level_before, level);
         self.limiter.run(out, ctx.level_limit.load(Ordering::Relaxed));
         self.limiter_empty = false;
+        // For the level meter: the most it pressed since the meter looked.
+        let pressed = self.limiter.take_deepest();
+        // (Non-negative floats' bits are in the same order as the floats.)
+        ctx.controls.limiting.fetch_max(pressed.max(0.0).to_bits(), Ordering::AcqRel);
         let volume = if silent { 0.0 } else { v * v * v };
         ramp(out, self.channels, self.volume, volume);
         self.volume = volume;
@@ -589,7 +593,7 @@ fn level_db(ctx: &SessionCtx) -> (f32, bool) {
             let stream = ctx.audio_stream.load(Ordering::Acquire);
             let db = match (usize::try_from(stream), &cfg.keyframe_cache_dir) {
                 (Ok(stream), Some(dir)) => super::loudness::known_or_measure(file, stream, dir)
-                    .map_or(0.0, |l| super::loudness::gain_db(l, cfg.loudness_target)),
+                    .map_or(0.0, |l| super::loudness::gain_db(l, cfg.loudness_target, cfg.loudness_most_limiting)),
                 _ => 0.0,
             };
             (db, true)

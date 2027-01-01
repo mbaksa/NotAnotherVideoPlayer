@@ -980,6 +980,9 @@ pub struct EngineConfig {
     /// How loud files play, and the loudness normalized files play at (LUFS).
     pub leveling: super::loudness::Leveling,
     pub loudness_target: f32,
+    /// How far the limiter may press a normalized file's peaks (dB) to
+    /// bring it to the target; past that it plays quieter.
+    pub loudness_most_limiting: f32,
 }
 
 impl Default for EngineConfig {
@@ -1018,6 +1021,7 @@ impl Default for EngineConfig {
             picture: Default::default(),
             leveling: Default::default(),
             loudness_target: -14.0,
+            loudness_most_limiting: super::loudness::MOST_LIMITING,
             lut_dir: std::env::temp_dir().join("navp-luts"),
         }
     }

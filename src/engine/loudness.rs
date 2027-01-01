@@ -31,18 +31,155 @@ pub struct Loudness {
 }
 
 /// How far a file's peaks may be pressed by the limiter (dB) to bring it to
-/// the common loudness: past that, a quiet file stays a little quieter
-/// rather than sound squashed.
+/// the common loudness, unless chosen otherwise
+/// (`EngineConfig::loudness_most_limiting`): past that, a quiet file stays a
+/// little quieter rather than sound squashed.
 pub const MOST_LIMITING: f32 = 12.0;
+
+/// The limiter's ceiling, dBTP (`limiter::CEILING`).
+pub const CEILING_DB: f32 = -1.0;
 
 /// The gain (dB) that brings `l` to `target` LUFS, within ±24 dB; the
 /// peaks it lifts over the limiter's ceiling (−1 dBTP) are pressed by it,
-/// at most [`MOST_LIMITING`]. Silence: none.
-pub fn gain_db(l: Loudness, target: f32) -> f32 {
+/// at most `most` dB. Silence: none.
+pub fn gain_db(l: Loudness, target: f32, most: f32) -> f32 {
     if l.lufs <= -70.0 {
         return 0.0;
     }
-    (target - l.lufs).min(-1.0 - l.peak_db + MOST_LIMITING).clamp(-24.0, 24.0)
+    (target - l.lufs).min(CEILING_DB - l.peak_db + most.max(0.0)).clamp(-24.0, 24.0)
+}
+
+/// A file's sound stretch by stretch (100 ms each): its loudness and its
+/// true peak, to show what normalizing does to it over time (how loud it
+/// plays, where the limiter presses and how hard).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Levels {
+    /// Each stretch's loudness (the K-weighted mean square of 100 ms, as
+    /// LUFS), in half dB above −70 (0: −70 or less).
+    loud: Vec<u8>,
+    /// Each stretch's true peak, in quarter dB above −48 dBTP (0: lower).
+    peak: Vec<u8>,
+}
+
+/// What the limiter does to a file played with a gain.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Limiting {
+    /// Shares of the time it presses by more than 1, 3 and 6 dB.
+    pub over: [f32; 3],
+    /// The most it presses, dB.
+    pub most: f32,
+}
+
+impl Levels {
+    /// Seconds per stretch.
+    pub const STRETCH: f64 = 0.1;
+    const MAGIC: &'static [u8; 8] = b"NAVPLV1\0";
+
+    pub fn len(&self) -> usize {
+        self.loud.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.loud.is_empty()
+    }
+
+    fn push(&mut self, lufs: f64, peak_db: f32) {
+        self.loud.push(((lufs + 70.0) * 2.0).round().clamp(0.0, 255.0) as u8);
+        self.peak.push(((peak_db + 48.0) * 4.0).round().clamp(0.0, 255.0) as u8);
+    }
+
+    /// Stretch `i`'s mean square (K-weighted; 0 for silence).
+    pub fn energy(&self, i: usize) -> f64 {
+        match self.loud.get(i) {
+            Some(0) | None => 0.0,
+            Some(&q) => 10f64.powf((f64::from(q) / 2.0 - 70.0 + 0.691) / 10.0),
+        }
+    }
+
+    /// Stretch `i`'s true peak, dBTP (−48 and below read as −48).
+    pub fn peak_db(&self, i: usize) -> f32 {
+        self.peak.get(i).map_or(-48.0, |&q| f32::from(q) / 4.0 - 48.0)
+    }
+
+    /// How much the limiter presses stretch `i` at `gain` dB (dB, ≥ 0).
+    pub fn pressed(&self, i: usize, gain: f32) -> f32 {
+        let q = self.peak.get(i).copied().unwrap_or(0);
+        if q == 0 { 0.0 } else { (self.peak_db(i) + gain - CEILING_DB).max(0.0) }
+    }
+
+    /// The limiter's work over the whole file at `gain` dB; time where
+    /// nothing is heard doesn't count.
+    pub fn limiting(&self, gain: f32) -> Limiting {
+        let mut out = Limiting::default();
+        let mut heard = 0usize;
+        for i in 0..self.len() {
+            if self.loud[i] == 0 {
+                continue;
+            }
+            heard += 1;
+            let p = self.pressed(i, gain);
+            out.most = out.most.max(p);
+            for (share, over) in out.over.iter_mut().zip([1.0, 3.0, 6.0]) {
+                if p > over {
+                    *share += 1.0;
+                }
+            }
+        }
+        if heard > 0 {
+            out.over.iter_mut().for_each(|s| *s /= heard as f32);
+        }
+        out
+    }
+
+    /// EBU loudness range (Tech 3342, LU): how far apart the quieter and
+    /// the louder passages are (the 10th and 95th percentiles of 3 s
+    /// loudness, gated at −70 LUFS and 20 LU below their mean); none when
+    /// too little is heard.
+    pub fn range(&self) -> Option<f32> {
+        const WINDOW: usize = 30;
+        if self.len() < WINDOW {
+            return None;
+        }
+        let lufs = |e: f64| -0.691 + 10.0 * e.max(1e-20).log10();
+        let mut sum: f64 = (0..WINDOW).map(|i| self.energy(i)).sum();
+        let mut short = Vec::new();
+        for i in WINDOW..=self.len() {
+            if i > WINDOW {
+                sum += self.energy(i - 1) - self.energy(i - 1 - WINDOW);
+            }
+            let e = (sum / WINDOW as f64).max(0.0);
+            if lufs(e) > -70.0 {
+                short.push(e);
+            }
+        }
+        if short.is_empty() {
+            return None;
+        }
+        let gate = lufs(short.iter().sum::<f64>() / short.len() as f64) - 20.0;
+        let mut kept: Vec<f64> = short.into_iter().map(lufs).filter(|&l| l > gate).collect();
+        if kept.len() < 2 {
+            return None;
+        }
+        kept.sort_by(f64::total_cmp);
+        let at = |p: f64| kept[((kept.len() - 1) as f64 * p).round() as usize];
+        Some((at(0.95) - at(0.10)) as f32)
+    }
+
+    fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + self.len() * 2);
+        out.extend_from_slice(Self::MAGIC);
+        out.extend_from_slice(&(self.len() as u32).to_le_bytes());
+        out.extend_from_slice(&self.loud);
+        out.extend_from_slice(&self.peak);
+        out
+    }
+
+    fn from_bytes(b: &[u8]) -> Option<Self> {
+        let rest = b.strip_prefix(Self::MAGIC.as_slice())?;
+        let n = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        let data = rest.get(4..4 + 2 * n)?;
+        Some(Self { loud: data[..n].to_vec(), peak: data[n..].to_vec() })
+    }
 }
 
 /// BS.1770's true peak: each channel 4× oversampled (a windowed-sinc
@@ -53,6 +190,8 @@ struct TruePeak {
     history: [[f32; TAPS]; 2],
     at: usize,
     peak: f32,
+    /// The highest since the meter last took it (a stretch's).
+    recent: f32,
 }
 
 const TAPS: usize = 12;
@@ -87,14 +226,15 @@ fn phases() -> &'static [[f32; TAPS]; PHASES] {
 
 impl TruePeak {
     fn new() -> Self {
-        Self { history: [[0.0; TAPS]; 2], at: 0, peak: 0.0 }
+        Self { history: [[0.0; TAPS]; 2], at: 0, peak: 0.0, recent: 0.0 }
     }
 
     fn push(&mut self, frame: [f32; 2]) {
         let taps = phases();
         self.at = (self.at + 1) % TAPS;
+        let mut most = self.recent;
         for (c, &s) in frame.iter().enumerate() {
-            self.peak = self.peak.max(s.abs());
+            most = most.max(s.abs());
             let h = &mut self.history[c];
             h[self.at] = s;
             for phase in taps {
@@ -102,9 +242,11 @@ impl TruePeak {
                 for (k, coeff) in phase.iter().enumerate() {
                     y += coeff * h[(self.at + TAPS - k) % TAPS];
                 }
-                self.peak = self.peak.max(y.abs());
+                most = most.max(y.abs());
             }
         }
+        self.recent = most;
+        self.peak = self.peak.max(most);
     }
 }
 
@@ -121,6 +263,7 @@ pub struct Meter {
     sum: f64,
     count: usize,
     peak: TruePeak,
+    levels: Levels,
 }
 
 #[derive(Clone, Copy)]
@@ -154,7 +297,14 @@ impl Meter {
             z: [0.0; 2],
         };
         let high_pass = Biquad { b: [1.0, -2.0, 1.0], a: [-1.990_047_454_833_98, 0.990_072_250_366_21], z: [0.0; 2] };
-        Self { filters: [[shelf, high_pass]; 2], stretches: Vec::new(), sum: 0.0, count: 0, peak: TruePeak::new() }
+        Self {
+            filters: [[shelf, high_pass]; 2],
+            stretches: Vec::new(),
+            sum: 0.0,
+            count: 0,
+            peak: TruePeak::new(),
+            levels: Levels::default(),
+        }
     }
 
     /// Adds interleaved stereo samples.
@@ -170,7 +320,10 @@ impl Meter {
             self.sum += energy;
             self.count += 1;
             if self.count == BLOCK {
-                self.stretches.push(self.sum / BLOCK as f64);
+                let e = self.sum / BLOCK as f64;
+                self.stretches.push(e);
+                let peak = std::mem::take(&mut self.peak.recent);
+                self.levels.push(-0.691 + 10.0 * e.max(1e-20).log10(), 20.0 * peak.max(1e-9).log10());
                 self.sum = 0.0;
                 self.count = 0;
             }
@@ -189,6 +342,12 @@ impl Meter {
         let peak = self.peak.peak;
         let peak_db = if peak > 0.0 { 20.0 * peak.log10() } else { -120.0 };
         Loudness { lufs: integrated as f32, peak_db }
+    }
+
+    /// Its stretches, for [`Levels`].
+    #[cfg(test)]
+    pub fn levels(&self) -> &Levels {
+        &self.levels
     }
 }
 
@@ -259,9 +418,9 @@ impl Measure {
         }
     }
 
-    pub fn finish(mut self) -> Loudness {
+    pub fn finish(mut self) -> (Loudness, Levels) {
         self.end_graph();
-        self.meter.finish()
+        (self.meter.finish(), std::mem::take(&mut self.meter.levels))
     }
 }
 
@@ -280,24 +439,36 @@ fn cache_file(path: &Path, stream: usize, cache_dir: &Path) -> Option<PathBuf> {
     Some(cache_dir.join("loudness").join(format!("v2-{hash:016x}.json")))
 }
 
+/// The stretches kept for `path`'s stream, if any (measurements from
+/// before they were kept have none).
+pub fn cached_levels(path: &Path, stream: usize, cache_dir: &Path) -> Option<Levels> {
+    let bytes = std::fs::read(cache_file(path, stream, cache_dir)?.with_extension("levels")).ok()?;
+    Levels::from_bytes(&bytes)
+}
+
 /// The measurement kept for `path`'s stream, if any.
 pub fn cached(path: &Path, stream: usize, cache_dir: &Path) -> Option<Loudness> {
     let bytes = std::fs::read(cache_file(path, stream, cache_dir)?).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Keeps a measurement (written aside, then moved in place).
-pub fn keep(path: &Path, stream: usize, cache_dir: &Path, l: Loudness) {
+/// Keeps a measurement and its stretches (each written aside, then moved
+/// in place; the stretches first, so a measurement found has them).
+pub fn keep(path: &Path, stream: usize, cache_dir: &Path, l: Loudness, levels: &Levels) {
     let Some(file) = cache_file(path, stream, cache_dir) else { return };
     let Some(dir) = file.parent() else { return };
-    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
-    let written = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&tmp, serde_json::to_vec(&l).unwrap_or_default()))
-        .and_then(|()| std::fs::rename(&tmp, &file));
-    if let Err(e) = written {
-        log::debug!("loudness cache: {e}");
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let write = |to: &Path, bytes: Vec<u8>| {
+        let tmp = to.with_extension(format!("tmp{}", std::process::id()));
+        let written = std::fs::create_dir_all(dir)
+            .and_then(|()| std::fs::write(&tmp, bytes))
+            .and_then(|()| std::fs::rename(&tmp, to));
+        if let Err(e) = written {
+            log::debug!("loudness cache: {e}");
+            let _ = std::fs::remove_file(&tmp);
+        }
+    };
+    write(&file.with_extension("levels"), levels.to_bytes());
+    write(&file, serde_json::to_vec(&l).unwrap_or_default());
 }
 
 /// Measures `path`'s audio stream `stream` (decoding all of it), and keeps
@@ -348,8 +519,8 @@ pub fn measure(path: &Path, stream: usize, cache_dir: &Path, stop: &AtomicBool) 
             }
         }
     }
-    let l = measure.finish();
-    keep(path, stream, cache_dir, l);
+    let (l, levels) = measure.finish();
+    keep(path, stream, cache_dir, l, &levels);
     Ok(l)
 }
 
@@ -362,8 +533,24 @@ pub fn known_or_measure(path: &Path, stream: usize, cache_dir: &Path) -> Option<
     if let Some(l) = cached(path, stream, cache_dir) {
         return Some(l);
     }
+    measure_in_background(path, stream, cache_dir);
+    None
+}
+
+/// The stretches of `path`'s stream, or none while it is measured in the
+/// background (again, for a measurement from before they were kept).
+pub fn levels_or_measure(path: &Path, stream: usize, cache_dir: &Path) -> Option<Levels> {
+    if let Some(l) = cached_levels(path, stream, cache_dir) {
+        return Some(l);
+    }
+    measure_in_background(path, stream, cache_dir);
+    None
+}
+
+/// Measures `path`'s stream on a thread of its own, once a run.
+fn measure_in_background(path: &Path, stream: usize, cache_dir: &Path) {
     if !ASKED.lock().get_or_insert_with(Default::default).insert((path.to_owned(), stream)) {
-        return None;
+        return;
     }
     let (path, cache_dir) = (path.to_owned(), cache_dir.to_owned());
     let _ = std::thread::Builder::new().name("loudness".into()).spawn(move || {
@@ -382,7 +569,6 @@ pub fn known_or_measure(path: &Path, stream: usize, cache_dir: &Path) -> Option<
             Err(e) => log::debug!("loudness of {}: {e:#}", path.display()),
         }
     });
-    None
 }
 
 #[cfg(test)]
@@ -425,17 +611,49 @@ mod tests {
         m.push(&tone(-36.0, 10));
         assert!((m.finish().lufs + 23.0).abs() < 0.1);
         let silent = Meter::new().finish();
-        assert_eq!(gain_db(silent, -14.0), 0.0);
+        assert_eq!(gain_db(silent, -14.0, MOST_LIMITING), 0.0);
     }
 
     #[test]
     fn the_gain_reaches_the_target_unless_the_limiter_would_press_too_hard() {
         // Quiet with a loud peak: the limiter takes the peak, the file reaches the target.
-        assert!((gain_db(Loudness { lufs: -24.9, peak_db: 0.0 }, -14.0) - 10.9).abs() < 1e-4);
-        assert_eq!(gain_db(Loudness { lufs: -20.0, peak_db: -20.0 }, -14.0), 6.0);
-        assert_eq!(gain_db(Loudness { lufs: -8.0, peak_db: 0.0 }, -14.0), -6.0);
+        assert!((gain_db(Loudness { lufs: -24.9, peak_db: 0.0 }, -14.0, MOST_LIMITING) - 10.9).abs() < 1e-4);
+        assert_eq!(gain_db(Loudness { lufs: -20.0, peak_db: -20.0 }, -14.0, MOST_LIMITING), 6.0);
+        assert_eq!(gain_db(Loudness { lufs: -8.0, peak_db: 0.0 }, -14.0, MOST_LIMITING), -6.0);
         // Would need more than MOST_LIMITING dB pressed: it stops there.
-        assert_eq!(gain_db(Loudness { lufs: -40.0, peak_db: -2.0 }, -14.0), 13.0);
+        assert_eq!(gain_db(Loudness { lufs: -40.0, peak_db: -2.0 }, -14.0, MOST_LIMITING), 13.0);
+        assert_eq!(gain_db(Loudness { lufs: -40.0, peak_db: -2.0 }, -14.0, 6.0), 7.0);
+    }
+
+    #[test]
+    fn levels_show_the_loudness_the_peaks_and_the_limiting() {
+        // 10 s at −30 dBFS with a 0.1 s burst at −3 dBFS in the middle.
+        let mut m = Meter::new();
+        let mut samples = Vec::new();
+        for i in 0..RATE as usize * 10 {
+            let amp = if (RATE as usize * 5..RATE as usize * 51 / 10).contains(&i) { -3.0 } else { -30.0 };
+            let s = 10f32.powf(amp / 20.0) * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / RATE as f32).sin();
+            samples.extend([s, s]);
+        }
+        m.push(&samples);
+        let levels = Levels::from_bytes(&m.levels().to_bytes()).unwrap();
+        assert_eq!(levels.len(), 100);
+        assert!((levels.peak_db(10) + 30.0).abs() < 0.3, "{}", levels.peak_db(10));
+        assert!((levels.peak_db(50) + 3.0).abs() < 0.3, "{}", levels.peak_db(50));
+        // Raised 20 dB: the burst goes 17 dB over full scale, 18 over the ceiling.
+        let limiting = levels.limiting(20.0);
+        assert!((limiting.most - 18.0).abs() < 0.5, "{limiting:?}");
+        // One stretch, or two where the interpolator's delay carries it over.
+        assert!((0.0099..=0.0201).contains(&limiting.over[2]), "{limiting:?}");
+        assert_eq!(levels.limiting(0.0).most, 0.0);
+        // The range: steady reads none, a minute at −30 then one at −20 reads 10 LU.
+        let mut steady = Levels::default();
+        (0..600).for_each(|_| steady.push(-20.0, -10.0));
+        assert!(steady.range().unwrap() < 0.6, "{:?}", steady.range());
+        let mut two = Levels::default();
+        (0..600).for_each(|_| two.push(-30.0, -10.0));
+        (0..600).for_each(|_| two.push(-20.0, -10.0));
+        assert!((two.range().unwrap() - 10.0).abs() < 0.6, "{:?}", two.range());
     }
 
     #[test]

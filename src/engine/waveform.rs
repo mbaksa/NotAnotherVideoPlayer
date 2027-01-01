@@ -614,8 +614,8 @@ fn generate(
     anyhow::ensure!(checkpoint(), "waveform generation cancelled");
     anyhow::ensure!(analysis.envelope.filled.iter().any(|v| *v), "no audio samples decoded");
     if let Some(m) = analysis.loudness {
-        let l = m.finish();
-        super::loudness::keep(path, stream_index, directory, l);
+        let (l, levels) = m.finish();
+        super::loudness::keep(path, stream_index, directory, l, &levels);
     }
     Ok((analysis.envelope.peaks, bitrate.and_then(BitrateAccumulator::finish), analysis.pcm))
 }

@@ -1357,7 +1357,7 @@ impl PlayerView {
                     } else {
                         0.0
                     }
-                    + self.keyframe_strip_h()
+                    + self.track_strips_h()
             } else {
                 0.0
             },
@@ -1939,7 +1939,20 @@ impl PlayerView {
         let height = super::thumbnails::filmstrip_height(&self.settings, window, cx);
         let extra = if filmstrip || waiting { height + 2.0 } else { 0.0 };
         self.filmstrip_laid_out.set(extra);
-        let rows_h = 18.0 + if keyframe_strip.is_some() { KEYFRAME_STRIP + 2.0 } else { 0.0 };
+        // How the file plays normalized: a strip above the keyframes'.
+        let norm_strip = self.normalization_strip_shown().then(|| {
+            let above = 18.0 + if keyframe_strip.is_some() { KEYFRAME_STRIP + 2.0 } else { 0.0 };
+            div()
+                .absolute()
+                .left_0()
+                .bottom(px(above + 1.0))
+                .w_full()
+                .h(px(super::normalization::STRIP))
+                .child(self.normalization_strip())
+        });
+        let rows_h = 18.0
+            + if keyframe_strip.is_some() { KEYFRAME_STRIP + 2.0 } else { 0.0 }
+            + if norm_strip.is_some() { super::normalization::STRIP + 2.0 } else { 0.0 };
         let extra = extra + rows_h - 18.0;
         let resizing = self.drag.is_some()
             && (self.timeline_edge_drag
@@ -2076,6 +2089,7 @@ impl PlayerView {
                                 .h(px(18.)),
                         )
                         .children(keyframe_strip)
+                        .children(norm_strip)
                         .child(
                             div()
                                 .absolute()
@@ -2575,7 +2589,7 @@ impl PlayerView {
                         div()
                             .id("level-meter")
                             .flex_none()
-                            .w(px(super::vu_meter::WIDTH))
+                            .w(px(super::vu_meter::width(self.settings.show_limiter_meter)))
                             .h(px(super::vu_meter::HEIGHT))
                             .child(canvas(move |b, _, _| place.set(Some(b)), |_, _, _, _| {}).size_full())
                             // The time's options, the meter's among them.
