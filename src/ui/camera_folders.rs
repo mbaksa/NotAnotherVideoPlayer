@@ -19,7 +19,17 @@ use std::path::{Path, PathBuf};
 pub(super) struct CameraFolders {
     made: HashMap<PathBuf, u64>,
     busy: Option<PathBuf>,
+    /// The open sequence's folder read while its playlist isn't the one
+    /// playing: when last, and whether a read is under way.
+    watched: Option<std::time::Instant>,
+    reading: bool,
 }
+
+/// How often the open sequence's folder is read when its playlist isn't
+/// the one playing (the playing one is read by the linked folder's own
+/// watch): a local disk, a network share.
+const LOCAL_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+const NETWORK_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The sequence file of a cameras' folder, in NAVP's store.
 fn sequence_file(folder: &Path) -> PathBuf {
@@ -83,10 +93,6 @@ impl PlayerView {
     /// After a cameras' folder was read: makes its sequence again when its
     /// recordings changed, and keeps it the playlist's first item.
     pub(super) fn keep_camera_sequence(&mut self, id: PlaylistId, folder: PathBuf, cx: &mut Context<Self>) {
-        let output = sequence_file(&folder);
-        if self.camera_folders.busy.is_some() {
-            return;
-        }
         let files: Vec<PathBuf> = self
             .playlist
             .items
@@ -96,6 +102,62 @@ impl PlayerView {
                 _ => None,
             })
             .collect();
+        self.keep_camera_sequence_of(id, folder, files, cx);
+    }
+
+    /// While a cameras' folder's sequence is open and its playlist isn't
+    /// the one playing (opened from elsewhere, another playlist chosen
+    /// since): its folder is read now and then all the same, so the open
+    /// sequence takes in new recordings whatever plays (from `tick`).
+    pub(super) fn camera_sequence_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.sequence.as_ref().and_then(|s| s.source.clone()) else { return };
+        if !self.is_camera_folder_sequence(&open) || self.camera_folders.reading {
+            return;
+        }
+        let active = self.playlist_library.active_playlist_id();
+        let Some((id, folder)) = self.playlist_library.playlist_places().find_map(|(id, place)| {
+            let live = place.live.as_ref().filter(|l| l.cameras)?;
+            (sequence_file(&live.path) == open).then(|| (id, live.path.clone()))
+        }) else {
+            return;
+        };
+        // The playing playlist's folder is read by its own watch.
+        if active == Some(id) {
+            self.camera_folders.watched = None;
+            return;
+        }
+        let every = if crate::playlist::live::is_network(&folder) { NETWORK_EVERY } else { LOCAL_EVERY };
+        if self.camera_folders.watched.is_some_and(|at| at.elapsed() < every) {
+            return;
+        }
+        self.camera_folders.watched = Some(std::time::Instant::now());
+        self.camera_folders.reading = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let path = folder.clone();
+            let read = executor.spawn(async move { super::live_playlists::read_live(&path, false, true) }).await;
+            let _ = this.update(cx, |v, cx| {
+                v.camera_folders.reading = false;
+                // An unreadable folder (unplugged drive) changes nothing.
+                if let Some(read) = read {
+                    v.keep_camera_sequence_of(id, folder, read.top.files, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn keep_camera_sequence_of(
+        &mut self,
+        id: PlaylistId,
+        folder: PathBuf,
+        files: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let output = sequence_file(&folder);
+        if self.camera_folders.busy.is_some() {
+            return;
+        }
         if files.len() < 2 {
             return;
         }
@@ -128,9 +190,15 @@ impl PlayerView {
             let _ = send.send((stamp, result));
         });
         cx.spawn(async move |this, cx| {
-            let Ok((stamp, result)) = receive.await else { return };
+            let received = receive.await;
             let _ = this.update(cx, |v, cx| {
+                // Whatever became of it (the thread may have died): the
+                // next read tries again.
                 v.camera_folders.busy = None;
+                let Ok((stamp, result)) = received else {
+                    log::warn!("cameras' folder {}: making its sequence stopped", folder.display());
+                    return;
+                };
                 match result {
                     Ok(made) => {
                         v.camera_folders.made.insert(output.clone(), stamp);

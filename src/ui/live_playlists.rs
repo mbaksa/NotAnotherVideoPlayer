@@ -33,9 +33,9 @@ pub(super) struct LiveWatch {
 
 /// A live folder as read: its own files and folders, and (when subfolders
 /// count) each subfolder's, parents before children.
-struct LiveRead {
+pub(super) struct LiveRead {
     stamp: Option<SystemTime>,
-    top: FolderScan,
+    pub(super) top: FolderScan,
     below: Vec<(PathBuf, FolderScan)>,
 }
 
@@ -50,7 +50,7 @@ pub(super) enum Link {
     Flat,
 }
 
-fn read_live(folder: &Path, subfolders: bool, flatten: bool) -> Option<LiveRead> {
+pub(super) fn read_live(folder: &Path, subfolders: bool, flatten: bool) -> Option<LiveRead> {
     let stamp = live::changed_at(folder);
     let mut top = live::scan(folder).ok()?;
     let mut below = Vec::new();

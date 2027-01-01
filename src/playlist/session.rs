@@ -5072,6 +5072,11 @@ impl Library {
             .collect()
     }
 
+    /// Every playlist's id and place.
+    pub(crate) fn playlist_places(&self) -> impl Iterator<Item = (PlaylistId, &super::collections::PlaylistPlace)> {
+        self.slots.iter().map(|slot| (slot.id, &slot.place))
+    }
+
     pub(crate) fn playlist_place(&self, id: PlaylistId) -> Option<&super::collections::PlaylistPlace> {
         self.playlist_index(id).map(|index| &self.slots[index].place)
     }
