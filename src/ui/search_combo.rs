@@ -174,6 +174,8 @@ impl SearchCombo {
                     .flex()
                     .items_center()
                     .justify_between()
+                    // The X as far from the field as from the edge.
+                    .gap_2()
                     .px_2()
                     .py_1()
                     .border_b_1()

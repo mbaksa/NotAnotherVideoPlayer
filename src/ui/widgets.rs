@@ -79,6 +79,30 @@ pub fn wrap_hint(text: &str) -> Vec<String> {
     out
 }
 
+/// A tooltip shown `drop` lower than the pointer, so it doesn't cover a
+/// small button under it (GPUI puts tooltips at the pointer).
+pub fn tooltip_below(
+    text: impl Into<SharedString>,
+    theme: Theme,
+    drop: Pixels,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_w, cx| cx.new(|_| TooltipBelow { text: text.clone(), theme, drop }).into()
+}
+
+pub struct TooltipBelow {
+    text: SharedString,
+    theme: Theme,
+    drop: Pixels,
+}
+
+impl Render for TooltipBelow {
+    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (text, theme) = (self.text.clone(), self.theme);
+        div().pt(self.drop).child(cx.new(|_| Tooltip { text, theme }))
+    }
+}
+
 pub fn tooltip(text: impl Into<SharedString>, theme: Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = text.into();
     move |_w, cx| cx.new(|_| Tooltip { text: text.clone(), theme }).into()

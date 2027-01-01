@@ -3,7 +3,6 @@
 
 use super::menu::OpenMenu;
 use super::player::PlayerView;
-use super::playlist_settings::heading;
 use super::widgets::icon;
 use crate::engine::MediaSource;
 use crate::icons::Icon;
@@ -209,25 +208,26 @@ impl PlayerView {
         let rate = self.sequence_choice_row(
             id,
             SequenceList::Rate,
-            "Frame rate",
             None,
+            Some("Frame rate".into()),
             div().child(format!("{} fps", image_sequence::rate_label(seq.rate))).into_any_element(),
             own,
+            RATE_W,
             cx,
         );
-        let button = |id: &'static str, label: &'static str, tip: &'static str| {
+        let button = |id: &'static str, ic: Icon, tip: &'static str| {
             div()
                 .id(id)
                 .flex_none()
-                .px_2()
-                .py_1()
+                .h(px(26.))
+                .px(px(5.))
+                .flex()
+                .items_center()
                 .rounded(px(5.))
                 .border_1()
                 .border_color(t.border)
                 .bg(t.surface_alt)
-                .text_size(px(12.))
-                .text_color(t.text)
-                .child(label)
+                .child(icon(ic, px(15.), t.text))
                 .tooltip(super::widgets::tooltip(tip, t))
                 .cursor_pointer()
                 .hover(|s| s.bg(t.hover))
@@ -235,15 +235,15 @@ impl PlayerView {
         let export_path = path.clone();
         let export = button(
             "image-sequence-export",
-            "Export as OTIO file…",
-            "Save this sequence as a timeline file where you choose.",
+            Icon::Export,
+            "Export as OTIO file… · Save this sequence as a timeline file where you choose.",
         )
         .on_click(cx.listener(move |this, _, _, cx| this.export_image_sequence(&export_path, cx)));
         let copy_path = path.clone();
         let copy = button(
             "image-sequence-copy-path",
-            "Copy OTIO file path",
-            "Copy the path of this sequence's timeline file, e.g. to import it in Resolve.",
+            Icon::Copy,
+            "Copy OTIO file path · The path of this sequence's timeline file, e.g. to import it in Resolve.",
         )
         .on_click(cx.listener(move |this, _, _, cx| {
             // In the form Resolve imports, if NAVP wrote it in an older one.
@@ -253,13 +253,18 @@ impl PlayerView {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_path.display().to_string()));
             this.osd("OTIO file path copied", cx);
         }));
-        let shown =
+        // Short in the field (its swatch shows which default); the list
+        // and the tooltip name it.
+        let full =
             backdrop_choice_label(seq.backdrop, self.settings.effective_backdrop(), self.settings.backdrop_color);
+        let shown = if seq.backdrop.is_none() { "Default".to_owned() } else { full.clone() };
+        let backdrop_tip: SharedString =
+            format!("Background: {full} · What shows through the pictures' transparent parts").into();
         let backdrops = self.sequence_choice_row(
             id,
             SequenceList::Backdrop,
-            "Background",
-            Some("What shows through the pictures' transparent parts"),
+            None,
+            Some(backdrop_tip),
             div()
                 .flex()
                 .items_center()
@@ -268,40 +273,83 @@ impl PlayerView {
                 .child(shown)
                 .into_any_element(),
             own,
+            BACKDROP_W,
             cx,
         );
         let holds = self.sequence_choice_row(
             id,
             SequenceList::Hold,
-            "Hold last frame",
-            Some("Keep the last picture on screen this long before the sequence ends or starts again. The sequence gets that much longer."),
+            Some("Hold last frame"),
+            Some(SharedString::from("Keep the last picture on screen this long before the sequence ends or starts again. The sequence gets that much longer.")),
             div().child(hold_label(seq.hold_ms)).into_any_element(),
             own,
+            FIELD_W,
             cx,
         );
         let loop_path = path.clone();
         let looped = seq.looped;
-        let toggle = self.timeline_panel_toggle(
-            "image-sequence-loop",
-            "Loop",
-            looped,
-            own,
-            "Play this sequence over and over.",
-            move |this, _, _, cx| this.set_image_sequence_loop(&loop_path, !looped, cx),
-            cx,
-        );
+        // Loop: its word and a small switch, in the middle of the row.
+        let toggle = div()
+            .id("image-sequence-loop")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(12.))
+            .text_color(if own { t.text } else { t.text_disabled })
+            .child("Loop")
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(34.))
+                    .h(px(18.))
+                    .rounded_full()
+                    .p(px(2.))
+                    .flex()
+                    .bg(if looped { t.accent } else { t.track })
+                    .when(looped, |d| d.justify_end())
+                    .child(div().size(px(14.)).rounded_full().bg(gpui::white()).shadow_sm())
+                    .when(!own, |d| d.opacity(0.45)),
+            )
+            .tooltip(super::widgets::tooltip("Play this sequence over and over.", t))
+            .when(own, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_image_sequence_loop(&loop_path, !looped, cx)))
+            });
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(div().mt_1().h(px(1.)).bg(t.border))
-                .child(heading("IMAGE SEQUENCE", t))
-                .child(rate)
-                .child(toggle)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_none()
+                                .mr_1()
+                                .text_size(px(11.))
+                                .text_color(t.text_dim)
+                                .child("IMAGE SEQUENCE"),
+                        )
+                        .child(export)
+                        .child(copy),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2()
+                        .child(rate)
+                        .child(toggle)
+                        .child(backdrops),
+                )
                 .child(holds)
-                .child(backdrops)
-                .child(div().flex().gap_1().child(export).child(copy))
                 .when(!own, |d| {
                     d.child(div().text_size(px(11.)).text_color(t.text_disabled).child(
                         "This sequence's file is not NAVP's, so its frame rate, loop, hold and background stay as they are.",
@@ -352,10 +400,11 @@ impl PlayerView {
         &self,
         id: u64,
         kind: SequenceList,
-        label: &'static str,
-        tip: Option<&'static str>,
+        label: Option<&'static str>,
+        tip: Option<SharedString>,
         value: AnyElement,
         own: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
@@ -363,6 +412,51 @@ impl PlayerView {
         let click_anchor = anchor.clone();
         let field = self.sequence_rate_field[kind as usize].clone();
         let open = self.sequence_rate_dropdown.is_some_and(|(item, _, k)| item == id && k == kind);
+        let field_el = div()
+            .id(SharedString::from(format!("image-sequence-field-{}", kind as usize)))
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(28.))
+            .px_2()
+            .gap_2()
+            .flex()
+            .items_center()
+            .rounded(px(5.))
+            .border_1()
+            .border_color(if open { t.accent } else { t.border })
+            .bg(t.surface_alt)
+            .text_size(px(12.))
+            .text_color(if own { t.text } else { t.text_disabled })
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(value))
+            .child(icon(Icon::DropDown, px(12.), t.text_dim))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        anchor.set(super::menu::below(bounds));
+                        field.set(bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .when(own, |d| {
+                d.cursor_pointer().hover(|s| s.bg(t.hover)).on_click(cx.listener(move |this, _, _, cx| {
+                    let open = this.sequence_rate_dropdown.is_some_and(|(item, _, k)| item == id && k == kind);
+                    this.sequence_rate_dropdown = if open { None } else { Some((id, click_anchor.get(), kind)) };
+                    if !open {
+                        this.sequence_rate_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                    }
+                    cx.notify();
+                }))
+            });
+        // Without a label of its own the field stands alone, its tip on it.
+        let Some(label) = label else {
+            return field_el.when_some(tip, |d, tip| d.tooltip(super::widgets::tooltip(tip, t))).into_any_element();
+        };
         div()
             .flex()
             .items_center()
@@ -377,50 +471,7 @@ impl PlayerView {
                     .child(label)
                     .when_some(tip, |d, tip| d.tooltip(super::widgets::tooltip(tip, t))),
             )
-            .child(
-                div()
-                    .id(SharedString::from(format!("image-sequence-field-{}", kind as usize)))
-                    .relative()
-                    .flex_none()
-                    .w(px(FIELD_W))
-                    .h(px(28.))
-                    .px_2()
-                    .gap_2()
-                    .flex()
-                    .items_center()
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(if open { t.accent } else { t.border })
-                    .bg(t.surface_alt)
-                    .text_size(px(12.))
-                    .text_color(if own { t.text } else { t.text_disabled })
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(value))
-                    .child(icon(Icon::DropDown, px(12.), t.text_dim))
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                anchor.set(super::menu::below(bounds));
-                                field.set(bounds);
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    )
-                    .when(own, |d| {
-                        d.cursor_pointer().hover(|s| s.bg(t.hover)).on_click(cx.listener(move |this, _, _, cx| {
-                            let open = this.sequence_rate_dropdown.is_some_and(|(item, _, k)| item == id && k == kind);
-                            this.sequence_rate_dropdown =
-                                if open { None } else { Some((id, click_anchor.get(), kind)) };
-                            if !open {
-                                this.sequence_rate_scroll.set_offset(gpui::point(px(0.), px(0.)));
-                            }
-                            cx.notify();
-                        }))
-                    }),
-            )
+            .child(field_el)
             .into_any_element()
     }
 
@@ -551,6 +602,9 @@ pub enum SequenceList {
 
 /// The width of the panel's fields and their lists.
 const FIELD_W: f32 = 180.0;
+/// The frame rate and background fields, beside Loop in one row.
+const RATE_W: f32 = 96.0;
+const BACKDROP_W: f32 = 118.0;
 
 /// A small square of what shows behind transparent parts.
 fn backdrop_swatch(backdrop: crate::engine::Backdrop, t: super::theme::Theme) -> gpui::Div {

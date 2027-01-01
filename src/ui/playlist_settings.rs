@@ -447,7 +447,8 @@ impl PlayerView {
                 px(14.),
                 if enabled { gpui::white() } else { gpui::white().opacity(0.35) },
             ))
-            .tooltip(tooltip(tip, t))
+            // Below the small button, not over it.
+            .tooltip(super::widgets::tooltip_below(tip, t, px(22.)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(enabled, |d| {
                 d.cursor_pointer()
@@ -1486,6 +1487,20 @@ impl PlayerView {
             let (title, filename) = item.labels(crate::settings::PlaylistLabels::Both);
             let item_id = item.id;
             let title_editable = self.playlist_library.writable;
+            // Does the title fit beside the picture and the pencil?
+            let title_cut = {
+                let room = width - px(16. + 8. + 104. + 8. + 4. + 26. + 12.);
+                let text: SharedString = title.to_string().into();
+                let run = gpui::TextRun {
+                    len: text.len(),
+                    font: window.text_style().font(),
+                    color: t.text,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window.text_system().shape_line(text, px(13.), &[run], None).width > room
+            };
             let edit_title = div()
                 .id("item-edit-title")
                 .flex_none()
@@ -1666,7 +1681,15 @@ impl PlayerView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(div().min_w_0().truncate().child(title))
+                                .child(
+                                    div()
+                                        .id("item-title")
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(title.clone())
+                                        // The whole title when it doesn't fit.
+                                        .when(title_cut, |d| d.tooltip(tooltip(title.clone(), t))),
+                                )
                                 .child(edit_title),
                         )
                         .when_some(filename, |d, name| {
