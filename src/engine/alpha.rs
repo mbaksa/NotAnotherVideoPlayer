@@ -557,9 +557,37 @@ fn planar_float(frame: &Frame, backdrop: Option<Backdrop>, view: LinearView) -> 
     }
 }
 
-/// The checkerboard's squares: about 24 across the shorter side.
+/// The screen's checkerboard squares, in device pixels (the UI sets it).
+static SCREEN_SQUARE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(24);
+
+thread_local! {
+    /// This thread's pictures' squares, when set (`set_square`).
+    static SQUARE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The checkerboard squares the screen draws beneath transparent pictures,
+/// in device pixels.
+pub fn set_screen_square(px: u32) {
+    SCREEN_SQUARE.store(px.max(1), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The squares this thread lays pictures `w`×`h` over while they are
+/// shown fitted into `shown` (device pixels): as large on screen as the
+/// squares the screen draws, whatever the picture's size. `None`: back to
+/// the default.
+pub fn set_square(picture: Option<((usize, usize), (u32, u32))>) {
+    let size = picture.map(|((w, h), (tw, th))| {
+        let fit = (tw as f32 / w.max(1) as f32).min(th as f32 / h.max(1) as f32);
+        let screen = SCREEN_SQUARE.load(std::sync::atomic::Ordering::Relaxed) as f32;
+        ((screen / fit.max(1e-3)).round() as usize).max(1)
+    });
+    SQUARE.set(size);
+}
+
+/// The checkerboard's squares: the thread's (`set_square`), else about 24
+/// across the shorter side.
 fn square(w: usize, h: usize) -> usize {
-    (w.min(h) / 24).max(8)
+    SQUARE.get().unwrap_or((w.min(h) / 24).max(8))
 }
 
 /// Straight (not premultiplied) alpha over the backdrop, in place; the

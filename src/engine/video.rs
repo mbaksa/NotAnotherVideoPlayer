@@ -284,15 +284,32 @@ fn build_chain(
     chain
 }
 
-/// The chain made to keep the picture's alpha, when it is libplacebo alone
-/// (the upscaler, the color transform on the GPU), which takes alpha
-/// through when its output has it. Other filters drop it.
+/// The chain made to keep the picture's alpha, so the screen draws the
+/// backdrop beneath, untouched by the filters (picture adjustments,
+/// looks, transforms). Every filter the chain uses takes alpha through
+/// (checked with FFmpeg 9: eq, hue, unsharp, negate, crop, transpose,
+/// flips, scale, lut3d, yadif; bwdif deinterlaces it too) except the
+/// denoiser, which runs on the colors while the alpha goes round it, and
+/// HDR tone mapping, which drops it; libplacebo keeps it when its output
+/// format has it.
 fn keeping_alpha(chain: &Chain) -> Option<String> {
-    if chain.front.is_some() {
+    let drops = |desc: &str| {
+        desc.split(',').any(|f| f.starts_with("tonemap") || f.starts_with("zscale") || f.starts_with("format="))
+    };
+    if chain.front.as_deref().is_some_and(drops) || drops(&chain.desc) {
         return None;
     }
-    let only_placebo = chain.desc.split(',').all(|f| f.starts_with("libplacebo") || f == "setsar=1");
-    only_placebo.then(|| chain.desc.replace(":format=yuv444p", ":format=yuva444p"))
+    let filters: Vec<String> = chain
+        .desc
+        .split(',')
+        .map(|f| match f {
+            "hqdn3d" => "split[navp_c][navp_a];[navp_c]hqdn3d[navp_d];[navp_a]alphaextract[navp_m];\
+[navp_d][navp_m]alphamerge"
+                .to_owned(),
+            f => f.replace(":format=yuv444p", ":format=yuva444p"),
+        })
+        .collect();
+    Some(filters.join(","))
 }
 
 /// Clockwise rotation of the picture, in degrees: the container's and the
@@ -794,14 +811,17 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             if chain.desc.is_empty() {
                 *ctx.backdrop.lock() = Some(backdrop);
             } else if let Some(desc) = keeping_alpha(&chain) {
-                // libplacebo alone (upscaler, color transform) keeps it: the
-                // screen still draws the backdrop, at its own size, untouched
-                // by the look or the transform.
+                // Filters that keep alpha: the screen still draws the
+                // backdrop, at its own size, untouched by them.
                 chain.desc = desc;
                 *ctx.backdrop.lock() = Some(backdrop);
             } else {
-                // Filters to run: over the backdrop here, as they drop alpha.
+                // Filters to run that drop alpha: over the backdrop here,
+                // its squares as large as the screen's once fitted.
+                let (w, h) = (frame.width().max(1) as usize, frame.height().max(1) as usize);
+                super::alpha::set_square(Some(((w, h), ctx.controls.target_size())));
                 compositor.apply(&mut frame, Some(backdrop), view);
+                super::alpha::set_square(None);
                 *ctx.backdrop.lock() = None;
                 transparent = None;
                 chain =
@@ -1151,6 +1171,65 @@ fn color_desc(f: &Frame) -> String {
             (true, false) => range.to_string(),
             (false, true) => parts.join("/"),
             (false, false) => format!("{} ({range})", parts.join("/")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chain(desc: &str) -> Chain {
+        Chain { desc: desc.into(), front: None, upscale: None, gpu_lut: false, fits: false }
+    }
+
+    #[test]
+    fn filters_keep_alpha_except_tone_mapping() {
+        let kept = keeping_alpha(&chain("eq=brightness=0.1,hqdn3d,hue=h=10")).unwrap();
+        assert!(kept.starts_with("eq=brightness=0.1,split[navp_c][navp_a];"));
+        assert!(kept.ends_with("alphamerge,hue=h=10"));
+        assert_eq!(
+            keeping_alpha(&chain("libplacebo=w=1:h=1:format=yuv444p,setsar=1")).unwrap(),
+            "libplacebo=w=1:h=1:format=yuva444p,setsar=1"
+        );
+        assert!(keeping_alpha(&chain("zscale=t=linear,tonemap=tonemap=hable,format=yuv420p")).is_none());
+    }
+
+    #[test]
+    fn the_denoiser_keeps_alpha_in_a_real_graph() {
+        // The graph FFmpeg builds from it takes alpha through.
+        let desc = keeping_alpha(&chain("hqdn3d")).unwrap();
+        let mut graph = super::super::filters::Graph::new(
+            "buffer",
+            "video_size=8x8:pix_fmt=yuva444p:time_base=1/25",
+            "buffersink",
+            &desc,
+            1,
+        )
+        .unwrap();
+        let mut frame = super::super::av::Frame::new();
+        unsafe {
+            let f = &mut *frame.0;
+            f.width = 8;
+            f.height = 8;
+            f.format = ff::AVPixelFormat::AV_PIX_FMT_YUVA444P as i32;
+            assert!(ff::av_frame_get_buffer(frame.0, 0) >= 0);
+            for p in 0..4 {
+                for y in 0..8 {
+                    let row = std::slice::from_raw_parts_mut(f.data[p].offset((y * f.linesize[p]) as isize), 8);
+                    row.fill(if p == 3 { (y * 30) as u8 } else { 128 });
+                }
+            }
+            f.pts = 0;
+        }
+        graph.push(&mut frame).unwrap();
+        let mut out = super::super::av::Frame::new();
+        assert!(graph.pull(&mut out));
+        assert!(super::super::alpha::has_alpha(out.format()));
+        unsafe {
+            let f = &*out.0;
+            let a = f.data[3];
+            assert_eq!(*a.offset((5 * f.linesize[3]) as isize), 150);
         }
     }
 }

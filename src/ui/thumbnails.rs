@@ -362,9 +362,18 @@ pub(super) struct Preview {
 }
 
 impl Preview {
+    /// A picture of the timeline (seek bar), drawn over the file's
+    /// backdrop where it is transparent.
+    pub(super) fn picture(t: Thumbnail) -> Self {
+        let transparent = crate::engine::alpha::any_transparent(t.image.as_raw());
+        Self { transparent, ..Self::from_bgra(t) }
+    }
+
+    /// Anything else (rows' pictures, already over their backdrop;
+    /// waveforms and cover art, drawn over what is beneath them).
     pub(super) fn from_bgra(t: Thumbnail) -> Self {
         let (width, height) = t.image.dimensions();
-        let transparent = crate::engine::alpha::any_transparent(t.image.as_raw());
+        let transparent = false;
         Self {
             time: t.time,
             image: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(t.image)])),
@@ -548,7 +557,7 @@ impl PartialFilmstrip {
                 } else {
                     crate::engine::color::thumbnail_to_bgra(path, &mut t.image);
                 }
-                self.decoded.insert(*key, Preview::from_bgra(t));
+                self.decoded.insert(*key, Preview::picture(t));
             }
         }
         let cells: Vec<_> = keys.iter().map(|k| k.and_then(|k| self.decoded.get(&k).cloned())).collect();
@@ -1203,7 +1212,7 @@ impl AdaptiveHover {
                     let decoded = self.decoded.get_mut();
                     for (index, image) in results {
                         if let Some(image) = image {
-                            decoded.push_back((index, Preview::from_bgra(image)));
+                            decoded.push_back((index, Preview::picture(image)));
                         } else {
                             self.failed.push(index);
                         }
@@ -1347,7 +1356,7 @@ impl AdaptiveFilmstrip {
                             }
                             _ => retired.extend(old.into_iter().map(|(_, p)| p.image.id)),
                         }
-                        display.decoded = images.into_iter().map(|(i, t)| (i, Preview::from_bgra(t))).collect();
+                        display.decoded = images.into_iter().map(|(i, t)| (i, Preview::picture(t))).collect();
                         display.ready = Some(worker.layout.clone());
                         changed = true;
                     }
@@ -2003,7 +2012,7 @@ impl TimelineThumbnails {
                         match images.samples {
                             WorkerSamples::Decoded(mut thumbnails) => {
                                 thumbnails.sort_by(|a, b| a.time.total_cmp(&b.time));
-                                self.previews = Arc::new(thumbnails.into_iter().map(Preview::from_bgra).collect());
+                                self.previews = Arc::new(thumbnails.into_iter().map(Preview::picture).collect());
                             }
                             WorkerSamples::Compressed(cache) => {
                                 // Retain every JPEG for the adaptive preview consumer.

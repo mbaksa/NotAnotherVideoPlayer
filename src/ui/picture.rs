@@ -490,6 +490,9 @@ fn paint_frame(
     look: super::picture_luts::GpuLook,
 ) {
     let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
+    // Pictures laid over the checkerboard in the engine get squares as
+    // large as these.
+    crate::engine::alpha::set_screen_square(((CHECKER_SQUARE * window.scale_factor()).round() as u32).max(1));
     if let Some((backdrop, checker)) = backdrop {
         paint_backdrop(window, r, b, backdrop, checker);
     }
