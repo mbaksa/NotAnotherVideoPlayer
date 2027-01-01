@@ -296,6 +296,8 @@ impl Drop for WaylandWindow {
             blur.release();
         }
         state.toplevel.destroy();
+        // After the toplevel: KWin stores a window's state as it goes.
+        super::session::forget(&surface_id);
         if let Some(viewport) = &state.viewport {
             viewport.destroy();
         }
@@ -345,6 +347,11 @@ impl WaylandWindow {
 
         if let Some(size) = params.window_min_size {
             toplevel.set_min_size(size.width.0 as i32, size.height.0 as i32);
+        }
+
+        // NAVP patch: put back where it was (before the first commit).
+        if let (Some(name), Some(manager)) = (params.session_name.as_deref(), globals.session_manager.as_ref()) {
+            super::session::restore(manager, &globals.qh, &surface, &toplevel, name);
         }
 
         if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {

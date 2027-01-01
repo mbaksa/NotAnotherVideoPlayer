@@ -1409,6 +1409,9 @@ pub struct Settings {
     pub repeat: RepeatMode,
     pub shuffle: bool,
     pub window_size: Option<(f32, f32)>,
+    /// The window manager's session for NAVP's windows (Wayland's
+    /// xdg-session-management): it puts them back where they were.
+    pub window_session: Option<String>,
     pub recent: Vec<MediaSource>,
     pub last_dir: Option<PathBuf>,
     /// Which defaults this file was written with (see `Settings::from_value`).
@@ -1678,6 +1681,7 @@ impl Default for Settings {
             repeat: RepeatMode::Off,
             shuffle: false,
             window_size: None,
+            window_session: None,
             recent: Vec::new(),
             last_dir: None,
             config_version: CONFIG_VERSION,

@@ -1,0 +1,732 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NAVP patch inventory <patches@localhost>
+Date: Fri, 1 Jan 2027 12:00:00 +0000
+Subject: [PATCH] Wayland: windows put back where they were
+ (xdg-session-management)
+
+---
+diff --git a/Cargo.toml b/Cargo.toml
+index d62b594..6d695ff 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -76,6 +76,7 @@ wayland = [
+     "wayland-cursor",
+     "wayland-protocols",
+     "wayland-protocols-plasma",
++    "wayland-scanner",
+     "filedescriptor",
+     "xkbcommon",
+     "open",
+@@ -417,6 +418,10 @@ features = [
+ ]
+ optional = true
+ 
++[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-scanner]
++version = "0.31"
++optional = true
++
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-protocols-plasma]
+ version = "0.2.0"
+ features = ["client"]
+diff --git a/NAVP-PATCH.md b/NAVP-PATCH.md
+index e160973..01d79c9 100644
+--- a/NAVP-PATCH.md
++++ b/NAVP-PATCH.md
+@@ -175,3 +175,16 @@ NAVP (`0013-picture-luts.patch`):
+   the LUT changes. `picture_luts_supported()` is true on Linux and FreeBSD
+   only: Metal and DirectX draw such images without the LUT (NAVP then lays
+   the look over on the CPU).
++
++NAVP (`0014-wayland-session-management.patch`):
++
++- Wayland windows are put back where they were: `set_window_session(id)`
++  before the first window and `WindowOptions::session_name` per window;
++  the client side of xdg-session-management v1 (staging; bindings generated
++  by wayland-scanner from `protocols/xdg-session-management-v1.xml`, MIT,
++  copied unmodified from wayland-protocols, whose Rust crate doesn't carry
++  them yet) asks for the session at the first such window and sends
++  `restore_toplevel` before its first commit; `window_session()` gives the
++  id to keep. A window's session handle goes after its toplevel (KWin
++  stores its state then). Compositors without the protocol ignore it; other
++  platforms too. Checked with KWin 6.8.
+diff --git a/protocols/xdg-session-management-v1.xml b/protocols/xdg-session-management-v1.xml
+new file mode 100644
+index 0000000..9cfe5f8
+--- /dev/null
++++ b/protocols/xdg-session-management-v1.xml
+@@ -0,0 +1,333 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="xdg_session_management_v1">
++  <copyright>
++    Copyright 2018 Mike Blumenkrantz
++    Copyright 2018 Samsung Electronics Co., Ltd
++    Copyright 2018 Red Hat Inc.
++
++    Permission is hereby granted, free of charge, to any person obtaining a
++    copy of this software and associated documentation files (the "Software"),
++    to deal in the Software without restriction, including without limitation
++    the rights to use, copy, modify, merge, publish, distribute, sublicense,
++    and/or sell copies of the Software, and to permit persons to whom the
++    Software is furnished to do so, subject to the following conditions:
++
++    The above copyright notice and this permission notice (including the next
++    paragraph) shall be included in all copies or substantial portions of the
++    Software.
++
++    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
++    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
++    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++    DEALINGS IN THE SOFTWARE.
++  </copyright>
++
++  <description summary="Protocol for managing application sessions">
++    This description provides a high-level overview of the interplay between
++    the interfaces defined this protocol. For details, see the protocol
++    specification.
++
++    The xdg_session_manager protocol declares interfaces necessary to
++    allow clients to restore toplevel state from previous executions. The
++    xdg_session_manager_v1.get_session request can be used to obtain a
++    xdg_session_v1 resource representing the state of a set of toplevels.
++
++    Clients may obtain the session string to use in future calls through
++    the xdg_session_v1.created event. Compositors will use this string
++    as an identifiable token for future runs, possibly storing data about
++    the related toplevels in persistent storage. Clients that wish to
++    track sessions in multiple environments may use the $XDG_CURRENT_DESKTOP
++    environment variable.
++
++    Toplevels are managed through the xdg_session_v1.add_toplevel and
++    xdg_session_v1.remove_toplevel pair of requests. Clients will explicitly
++    request a toplevel to be restored according to prior state through the
++    xdg_session_v1.restore_toplevel request before the toplevel is mapped.
++
++    Compositors may store session information up to any arbitrary level, and
++    apply any limits and policies to the amount of data stored and its lifetime.
++    Clients must account for missing sessions and partial session restoration.
++
++    Warning! The protocol described in this file is currently in the testing
++    phase. Backward compatible changes may be added together with the
++    corresponding interface version bump. Backward incompatible changes can
++    only be done by creating a new major version of the extension.
++  </description>
++
++  <interface name="xdg_session_manager_v1" version="1">
++    <description summary="manage sessions for applications">
++      The xdg_session_manager_v1 interface defines base requests for creating and
++      managing a session for an application. Sessions persist across application
++      and compositor restarts unless explicitly destroyed. A session is created
++      for the purpose of maintaining an application's xdg_toplevel surfaces
++      across compositor or application restarts. The compositor should remember
++      as many states as possible for surfaces in a given session, but there is
++      no requirement for which states must be remembered.
++
++      Policies such as cache eviction are declared an implementation detail of
++      the compositor. Clients should account for no longer existing sessions.
++    </description>
++
++    <enum name="error">
++      <entry name="in_use" summary="a requested session is already in use"
++             value="1"/>
++      <entry name="invalid_session_id" summary="invalid session identifier"
++             value="2"/>
++      <entry name="invalid_reason" summary="invalid reason" value="3"/>
++    </enum>
++
++    <enum name="reason">
++      <description summary="reason for getting a session">
++        The reason may determine in what way a session restores the window
++        management state of associated toplevels.
++
++        For example newly launched applications might be launched on the active
++        workspace with restored size and position, while a recovered
++        application might restore additional state such as active workspace and
++        stacking order.
++      </description>
++      <entry name="launch" value="1">
++        <description summary="an app is newly launched">
++          A new app instance is launched, for example from an app launcher.
++        </description>
++      </entry>
++      <entry name="recover" value="2">
++        <description summary="an app recovered">
++          An app instance is recovering from for example a compositor or app crash.
++        </description>
++      </entry>
++      <entry name="session_restore" value="3">
++        <description summary="an app restored">
++          An app instance is restored, for example part of a restored session, or
++          restored from having been temporarily terminated due to resource
++          constraints.
++        </description>
++      </entry>
++    </enum>
++
++    <request name="destroy" type="destructor">
++      <description summary="Destroy this object">
++        Destroy the manager object. The existing session objects will be
++        unaffected.
++      </description>
++    </request>
++
++    <request name="get_session">
++      <description summary="create or restore a session">
++        Create a session object corresponding to either an existing session
++        identified by the given session identifier string or a new session.
++        While the session object exists, the session is considered to be "in
++        use".
++
++        If an identifier string represents a session that is currently actively
++        in use by the the same client, an 'in_use' error is raised. If some
++        other client is currently using the same session, the new session will
++        replace managing the associated state.
++
++        If the reason is not a valid enum entry, the 'invalid_reason' protocol
++        error is raised.
++
++        NULL is passed to initiate a new session. If a session_id is passed
++        which does not represent a valid session, the compositor treats it as if
++        NULL had been passed.
++
++        The session id string must be UTF-8 encoded. It is also limited by the
++        maximum length of wayland messages (around 4KB). The 'invalid_session_id'
++        protocol error will be raised if an invalid string is provided.
++
++        A client is allowed to have any number of in use sessions at the same
++        time.
++      </description>
++      <arg name="id" type="new_id" interface="xdg_session_v1"/>
++      <arg name="reason" type="uint" enum="reason"
++           summary="reason for session"/>
++      <arg name="session_id" type="string"
++           summary="the session to restore"
++           allow-null="true"/>
++    </request>
++  </interface>
++
++  <interface name="xdg_session_v1" version="1">
++    <description summary="A session for an application">
++      A xdg_session_v1 object represents a session for an application. While the
++      object exists, all surfaces which have been added to the session will
++      have states stored by the compositor which can be reapplied at a later
++      time. Two sessions cannot exist for the same identifier string.
++
++      States for surfaces added to a session are automatically updated by the
++      compositor when they are changed.
++    </description>
++
++    <enum name="error">
++      <entry name="name_in_use"
++             summary="toplevel name is already in use"
++             value="1"/>
++      <entry name="already_mapped"
++             summary="toplevel was already mapped when restored"
++             value="2"/>
++      <entry name="invalid_name"
++             summary="provided toplevel name is invalid"
++             value="3"/>
++      <entry name="already_added"
++             summary="toplevel already added"
++             value="4"/>
++    </enum>
++
++    <request name="destroy" type="destructor">
++      <description summary="Destroy the session">
++        Destroy a session object, preserving the current state but not continuing
++        to make further updates if state changes occur. This makes the associated
++        xdg_toplevel_session_v1 objects inert.
++      </description>
++    </request>
++
++    <request name="remove" type="destructor">
++      <description summary="Remove the session">
++        Remove the session, making it no longer available for restoration. A
++        compositor should in response to this request remove the data related to
++        this session from its storage.
++      </description>
++    </request>
++
++    <request name="add_toplevel">
++      <description summary="add a new surface to the session">
++        Attempt to add a given surface to the session. The passed name is used
++        to identify what window is being restored, and may be used to store
++        window specific state within the session.
++
++        The name given to the toplevel must not correspond to any previously
++        existing toplevel names in the session. If the name matches an already
++        known toplevel name in the session, a 'name_in_use' protocol error will
++        be raised.
++
++        The toplevel object must not be added more than once to any session
++        created by the client, otherwise the 'already_added' protocol error
++        will be raised.
++
++        This request will return a xdg_toplevel_session_v1 for later
++        manipulation. As this resource is created from an empty initial state,
++        compositors must not emit a xdg_toplevel_session_v1.restored event for
++        resources created through this request.
++
++        The name string must be UTF-8 encoded. It is also limited by the maximum
++        length of wayland messages (around 4KB). The 'invalid_name' protocol
++        error will be raised if an invalid string is provided.
++      </description>
++      <arg name="id" type="new_id" interface="xdg_toplevel_session_v1"/>
++      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
++      <arg name="name" type="string" summary="name identifying the toplevel"/>
++    </request>
++
++    <request name="restore_toplevel">
++      <description summary="restore a surface state">
++        Inform the compositor that the toplevel associated with the passed name
++        should have its window management state restored.
++
++        If the toplevel name was previously granted to another xdg_toplevel,
++        the 'name_in_use' protocol error will be raised.
++
++        The toplevel object must not be added more than once to any session
++        created by the client, otherwise the 'already_added' protocol error
++        will be raised.
++
++        This request must be called prior to the first commit on the associated
++        wl_surface after creating the toplevel, otherwise an 'already_mapped'
++        error is raised.
++
++        As part of the initial configure sequence, if the toplevel was
++        successfully restored, a xdg_toplevel_session_v1.restored event is
++        emitted. If the toplevel name was not known in the session, this request
++        will be equivalent to the xdg_toplevel_session_v1.add_toplevel request,
++        and no such event will be emitted. See the xdg_toplevel_session_v1.restored
++        event for further details.
++
++        The name string must be UTF-8 encoded. It is also limited by the maximum
++        length of wayland messages (around 4KB). The 'invalid_name' protocol
++        error will be raised if an invalid string is provided.
++      </description>
++      <arg name="id" type="new_id" interface="xdg_toplevel_session_v1"/>
++      <arg name="toplevel" type="object" interface="xdg_toplevel"/>
++      <arg name="name" type="string" summary="name identifying the toplevel"/>
++    </request>
++
++    <request name="remove_toplevel">
++      <description summary="remove a surface from the session">
++        Remove a specified surface from the session and render any related
++        xdg_toplevel_session_v1 object inert. The compositor should remove any
++        data related to the toplevel in the corresponding session from its internal
++        storage.
++
++        The window is specified by its name in the session. The name string
++        must be encoded in UTF-8, and it is limited in size by the maximum
++        length of wayland messages (around 4KB).
++      </description>
++      <arg name="name" type="string" summary="name identifying the toplevel"/>
++    </request>
++
++    <event name="created">
++      <description summary="newly-created session id">
++        Emitted at most once some time after getting a new session object. It
++        means that no previous state was restored, and a new session was created.
++        The passed id can be persistently stored and used to restore previous
++        sessions.
++      </description>
++      <arg name="session_id" type="string"/>
++    </event>
++
++    <event name="restored">
++      <description summary="the session has been restored">
++        Emitted at most once some time after getting a new session object. It
++        means that previous state was at least partially restored. The same id
++        can again be used to restore previous sessions.
++      </description>
++    </event>
++
++    <event name="replaced">
++      <description summary="the session has been replaced">
++        Emitted at most once, if the session was taken over by some other
++        client. When this happens, the session and all its toplevel session
++        objects become inert, and should be destroyed.
++      </description>
++    </event>
++  </interface>
++
++  <interface name="xdg_toplevel_session_v1" version="1">
++    <description summary="A session for an application">
++      A xdg_toplevel_session_v1 resource acts as a handle for the given
++      toplevel in the session. It allows for receiving events after a
++      toplevel state was restored, and has the requests to manage them.
++    </description>
++
++    <request name="destroy" type="destructor">
++      <description summary="Destroy the object">
++        Destroy the object. This has no effect over window management of the
++        associated toplevel.
++      </description>
++    </request>
++
++    <request name="rename">
++      <description summary="change the name of toplevel session">
++        Renames the toplevel session. The new name can be used in subsequent requests
++        to identify this session object. The state associated with this toplevel
++        session will be preserved.
++
++        If the xdg_session_v1 already contains a toplevel with the specified name,
++        the 'name_in_use' protocol error will be raised.
++      </description>
++      <arg name="name" type="string" summary="new name to identify the toplevel"/>
++    </request>
++
++    <event name="restored">
++      <description summary="a toplevel's session has been restored">
++        The "restored" event is emitted prior to the first
++        xdg_toplevel.configure for the toplevel. It will only be emitted after
++        xdg_session_v1.restore_toplevel, and the initial empty surface state has
++        been applied, and it indicates that the surface's session is being
++        restored with this configure event.
++      </description>
++    </event>
++  </interface>
++</protocol>
+diff --git a/src/gpui.rs b/src/gpui.rs
+index f416466..ad0727f 100644
+--- a/src/gpui.rs
++++ b/src/gpui.rs
+@@ -29,6 +29,7 @@ mod key_dispatch;
+ mod keymap;
+ mod path_builder;
+ mod picture_lut;
++mod window_session;
+ mod platform;
+ pub mod prelude;
+ mod scene;
+@@ -88,6 +89,7 @@ use key_dispatch::*;
+ pub use keymap::*;
+ pub use path_builder::*;
+ pub use picture_lut::{PictureLut, picture_luts_supported, set_picture_lut};
++pub use window_session::{set_window_session, window_session};
+ pub use platform::*;
+ pub use refineable::*;
+ pub use scene::*;
+diff --git a/src/platform.rs b/src/platform.rs
+index bc6694b..ace34d8 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -1281,6 +1281,12 @@ pub struct WindowOptions {
+ 
+     /// Tab group name, allows opening the window as a native tab on macOS 10.12+. Windows with the same tabbing identifier will be grouped together.
+     pub tabbing_identifier: Option<String>,
++
++    /// NAVP: the window's name in the window manager's session (Wayland's
++    /// xdg-session-management, see [`crate::set_window_session`]): a window
++    /// opened under the same name later is put back where it was, at its
++    /// size, on its screen. Ignored elsewhere.
++    pub session_name: Option<String>,
+ }
+ 
+ /// The variables that can be configured when creating a new window
+@@ -1330,6 +1336,8 @@ pub(crate) struct WindowParams {
+     pub window_min_size: Option<Size<Pixels>>,
+     #[cfg(target_os = "macos")]
+     pub tabbing_identifier: Option<String>,
++    #[allow(dead_code)]
++    pub session_name: Option<String>,
+ }
+ 
+ /// Represents the status of how a window should be opened.
+@@ -1388,6 +1396,7 @@ impl Default for WindowOptions {
+             window_min_size: None,
+             window_decorations: None,
+             tabbing_identifier: None,
++            session_name: None,
+         }
+     }
+ }
+diff --git a/src/platform/linux/wayland.rs b/src/platform/linux/wayland.rs
+index 487bc9f..2972a47 100644
+--- a/src/platform/linux/wayland.rs
++++ b/src/platform/linux/wayland.rs
+@@ -3,6 +3,7 @@ mod clipboard;
+ mod cursor;
+ mod display;
+ mod serial;
++mod session;
+ mod window;
+ 
+ pub(crate) use client::*;
+diff --git a/src/platform/linux/wayland/client.rs b/src/platform/linux/wayland/client.rs
+index 6437519..55c333a 100644
+--- a/src/platform/linux/wayland/client.rs
++++ b/src/platform/linux/wayland/client.rs
+@@ -120,6 +120,10 @@ pub struct Globals {
+     pub text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
+     /// NAVP patch: outputs' logical geometry (see `Output::logical`).
+     pub xdg_output_manager: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
++    /// NAVP patch: windows put back where they were (`session.rs`).
++    pub session_manager: Option<
++        super::session::protocol::xdg_session_manager_v1::XdgSessionManagerV1,
++    >,
+     pub executor: ForegroundExecutor,
+ }
+ 
+@@ -158,6 +162,7 @@ impl Globals {
+             blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             xdg_output_manager: globals.bind(&qh, 1..=3, ()).ok(),
++            session_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             executor,
+             qh,
+         }
+diff --git a/src/platform/linux/wayland/session.rs b/src/platform/linux/wayland/session.rs
+new file mode 100644
+index 0000000..e95a946
+--- /dev/null
++++ b/src/platform/linux/wayland/session.rs
+@@ -0,0 +1,145 @@
++//! xdg-session-management (NAVP): the compositor puts windows back where
++//! they were (position, size, screen), which a Wayland client can't do.
++//! One session for the app, asked for at its first window that has a
++//! `session_name`; each such window is restored under its name before its
++//! first commit.
++
++use std::cell::RefCell;
++
++use collections::HashMap;
++use wayland_backend::client::ObjectId;
++use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, protocol::wl_surface};
++use wayland_protocols::xdg::shell::client::xdg_toplevel;
++
++use super::client::WaylandClientStatePtr;
++use protocol::{
++    xdg_session_manager_v1::{self, XdgSessionManagerV1},
++    xdg_session_v1::{self, XdgSessionV1},
++    xdg_toplevel_session_v1::{self, XdgToplevelSessionV1},
++};
++
++/// The protocol's client side, generated from its XML (staging in
++/// wayland-protocols 1.45; not in the Rust crate gpui uses).
++#[allow(missing_docs, clippy::all, non_upper_case_globals, non_camel_case_types, unused_imports)]
++pub(super) mod protocol {
++    use wayland_client;
++    use wayland_client::protocol::*;
++    use wayland_protocols::xdg::shell::client::*;
++
++    pub mod __interfaces {
++        use wayland_client::protocol::__interfaces::*;
++        use wayland_protocols::xdg::shell::client::__interfaces::*;
++        wayland_scanner::generate_interfaces!("protocols/xdg-session-management-v1.xml");
++    }
++    use self::__interfaces::*;
++
++    wayland_scanner::generate_client_code!("protocols/xdg-session-management-v1.xml");
++}
++
++#[derive(Default)]
++struct State {
++    session: Option<XdgSessionV1>,
++    /// Taken over by another client: no more windows join it.
++    replaced: bool,
++    /// Each window's handle in the session, by its surface, destroyed with
++    /// the window so its name is free for the next one.
++    windows: HashMap<ObjectId, (String, XdgToplevelSessionV1)>,
++}
++
++thread_local! {
++    static STATE: RefCell<State> = RefCell::new(State::default());
++}
++
++/// Before `surface`'s first commit: puts `toplevel` back as it was under
++/// `name` in the app's session (or adds it, if the session doesn't know it).
++pub(super) fn restore(
++    manager: &XdgSessionManagerV1,
++    qh: &QueueHandle<WaylandClientStatePtr>,
++    surface: &wl_surface::WlSurface,
++    toplevel: &xdg_toplevel::XdgToplevel,
++    name: &str,
++) {
++    STATE.with_borrow_mut(|s| {
++        if s.replaced || s.windows.values().any(|(n, _)| n == name) {
++            return;
++        }
++        let session = s.session.get_or_insert_with(|| {
++            let wanted = crate::window_session::wanted_session();
++            log::info!("window session: asking for {}", wanted.as_deref().unwrap_or("a new one"));
++            manager.get_session(xdg_session_manager_v1::Reason::Launch, wanted, qh, ())
++        });
++        let handle = session.restore_toplevel(toplevel, name.to_string(), qh, ());
++        s.windows.insert(surface.id(), (name.to_string(), handle));
++    });
++}
++
++/// The window of `surface` is going: its handle in the session goes too
++/// (the compositor keeps its state).
++pub(super) fn forget(surface: &ObjectId) {
++    STATE.with_borrow_mut(|s| {
++        if let Some((_, handle)) = s.windows.remove(surface) {
++            handle.destroy();
++        }
++    });
++}
++
++impl Dispatch<XdgSessionManagerV1, ()> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &XdgSessionManagerV1,
++        _: xdg_session_manager_v1::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++    }
++}
++
++impl Dispatch<XdgSessionV1, ()> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &XdgSessionV1,
++        event: xdg_session_v1::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        match event {
++            xdg_session_v1::Event::Created { session_id } => {
++                log::info!("window session: new, {session_id}");
++                crate::window_session::session_given(Some(session_id));
++            }
++            xdg_session_v1::Event::Restored => {
++                log::info!("window session: restored");
++                crate::window_session::session_given(crate::window_session::wanted_session());
++            }
++            xdg_session_v1::Event::Replaced => {
++                log::info!("window session: taken over by another client");
++                STATE.with_borrow_mut(|s| {
++                    s.replaced = true;
++                    for (_, (_, handle)) in s.windows.drain() {
++                        handle.destroy();
++                    }
++                    if let Some(session) = s.session.take() {
++                        session.destroy();
++                    }
++                });
++            }
++        }
++    }
++}
++
++impl Dispatch<XdgToplevelSessionV1, ()> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &XdgToplevelSessionV1,
++        event: xdg_toplevel_session_v1::Event,
++        _: &(),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        // Its only event: restored.
++        let xdg_toplevel_session_v1::Event::Restored { .. } = event;
++        log::debug!("window session: a window put back as it was");
++    }
++}
+diff --git a/src/platform/linux/wayland/window.rs b/src/platform/linux/wayland/window.rs
+index 34439ab..c6ecea6 100644
+--- a/src/platform/linux/wayland/window.rs
++++ b/src/platform/linux/wayland/window.rs
+@@ -296,6 +296,8 @@ impl Drop for WaylandWindow {
+             blur.release();
+         }
+         state.toplevel.destroy();
++        // After the toplevel: KWin stores a window's state as it goes.
++        super::session::forget(&surface_id);
+         if let Some(viewport) = &state.viewport {
+             viewport.destroy();
+         }
+@@ -347,6 +349,11 @@ impl WaylandWindow {
+             toplevel.set_min_size(size.width.0 as i32, size.height.0 as i32);
+         }
+ 
++        // NAVP patch: put back where it was (before the first commit).
++        if let (Some(name), Some(manager)) = (params.session_name.as_deref(), globals.session_manager.as_ref()) {
++            super::session::restore(manager, &globals.qh, &surface, &toplevel, name);
++        }
++
+         if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {
+             fractional_scale_manager.get_fractional_scale(&surface, &globals.qh, surface.id());
+         }
+diff --git a/src/platform/mac/window.rs b/src/platform/mac/window.rs
+index 6f7a4e5..2128d32 100644
+--- a/src/platform/mac/window.rs
++++ b/src/platform/mac/window.rs
+@@ -595,6 +595,7 @@ impl MacWindow {
+             display_id,
+             window_min_size,
+             tabbing_identifier,
++            session_name: _,
+         }: WindowParams,
+         executor: ForegroundExecutor,
+         renderer_context: renderer::Context,
+diff --git a/src/window.rs b/src/window.rs
+index aede1a8..b2aba3f 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -977,6 +977,7 @@ impl Window {
+             window_decorations,
+             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+             tabbing_identifier,
++            session_name,
+         } = options;
+ 
+         let bounds = window_bounds
+@@ -997,6 +998,7 @@ impl Window {
+                 window_min_size,
+                 #[cfg(target_os = "macos")]
+                 tabbing_identifier,
++                session_name,
+             },
+         )?;
+ 
+diff --git a/src/window_session.rs b/src/window_session.rs
+new file mode 100644
+index 0000000..b232665
+--- /dev/null
++++ b/src/window_session.rs
+@@ -0,0 +1,39 @@
++//! The window manager's session for the app's windows (NAVP): on Wayland,
++//! xdg-session-management puts windows back where they were (the client
++//! can't place them itself). The app keeps the session's id between runs.
++
++use std::sync::Mutex;
++
++struct Session {
++    /// The id to ask for (from an earlier run).
++    wanted: Option<String>,
++    /// The id the compositor gave (or took back), to keep for next time.
++    current: Option<String>,
++}
++
++static SESSION: Mutex<Session> = Mutex::new(Session { wanted: None, current: None });
++
++/// The session to put the app's windows back from: the id
++/// [`window_session`] gave in an earlier run, or None for a new one. Call it
++/// before the first window opens; windows take part through
++/// `WindowOptions::session_name`.
++pub fn set_window_session(id: Option<String>) {
++    let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
++    s.wanted = id.filter(|id| !id.is_empty());
++}
++
++/// The session's id to keep for next time, once the compositor gave one
++/// (None where there is no such session, or not yet).
++pub fn window_session() -> Option<String> {
++    SESSION.lock().unwrap_or_else(|e| e.into_inner()).current.clone()
++}
++
++#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
++pub(crate) fn wanted_session() -> Option<String> {
++    SESSION.lock().unwrap_or_else(|e| e.into_inner()).wanted.clone()
++}
++
++#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
++pub(crate) fn session_given(id: Option<String>) {
++    SESSION.lock().unwrap_or_else(|e| e.into_inner()).current = id;
++}

@@ -171,6 +171,8 @@ fn open_window(boot: Boot, fullscreen: bool, cx: &mut App) -> bool {
     // change it later; the bar leaves controls out if it must.)
     let min_w = super::bar::min_window_width(&boot.settings.bar_controls);
     let bounds = Bounds::centered(None, size(px(w.max(480.0).max(min_w)), px(h.max(320.0))), cx);
+    // The compositor puts the windows back where they were (Wayland).
+    gpui::set_window_session(boot.settings.window_session.clone());
     let options = WindowOptions {
         window_bounds: Some(if fullscreen { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
         titlebar: Some(TitlebarOptions {
@@ -181,6 +183,7 @@ fn open_window(boot: Boot, fullscreen: bool, cx: &mut App) -> bool {
         app_id: Some(crate::app_name::APP_ID.to_string()),
         window_min_size: Some(size(px(min_w), px(280.))),
         window_decorations: Some(WindowDecorations::Server),
+        session_name: Some("player".into()),
         focus: true,
         show: true,
         ..Default::default()

@@ -2061,6 +2061,13 @@ impl PlayerView {
         self.keyframes_tick(cx);
         self.looks_tick(cx);
         self.bar_zoom_tick(cx);
+        // The window manager's session, once it gave one: kept for next time.
+        if let Some(id) = gpui::window_session()
+            && self.settings.window_session.as_ref() != Some(&id)
+        {
+            self.settings.window_session = Some(id);
+            self.settings.save();
+        }
         // The pointer left the window over the fullscreen controls (onto
         // another screen below): the hover-exit may never come, or come
         // while the window still counts as hovered at the last position.

@@ -300,7 +300,8 @@ struct StderrLog(std::time::Instant);
 
 impl log::Log for StderrLog {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        m.target().starts_with("navp") && m.level() <= log::max_level()
+        // (gpui: the window manager's session for NAVP's windows, its own patch.)
+        (m.target().starts_with("navp") || m.target().ends_with("wayland::session")) && m.level() <= log::max_level()
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {

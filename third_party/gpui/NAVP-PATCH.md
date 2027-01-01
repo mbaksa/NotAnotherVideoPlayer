@@ -175,3 +175,16 @@ NAVP (`0013-picture-luts.patch`):
   the LUT changes. `picture_luts_supported()` is true on Linux and FreeBSD
   only: Metal and DirectX draw such images without the LUT (NAVP then lays
   the look over on the CPU).
+
+NAVP (`0014-wayland-session-management.patch`):
+
+- Wayland windows are put back where they were: `set_window_session(id)`
+  before the first window and `WindowOptions::session_name` per window;
+  the client side of xdg-session-management v1 (staging; bindings generated
+  by wayland-scanner from `protocols/xdg-session-management-v1.xml`, MIT,
+  copied unmodified from wayland-protocols, whose Rust crate doesn't carry
+  them yet) asks for the session at the first such window and sends
+  `restore_toplevel` before its first commit; `window_session()` gives the
+  id to keep. A window's session handle goes after its toplevel (KWin
+  stores its state then). Compositors without the protocol ignore it; other
+  platforms too. Checked with KWin 6.8.

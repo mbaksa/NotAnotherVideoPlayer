@@ -102,6 +102,7 @@ impl PlayerView {
                 app_id: Some(crate::app_name::APP_ID.to_string()),
                 window_min_size: Some(size(px(MIN.0), px(MIN.1))),
                 window_decorations: Some(WindowDecorations::Server),
+                session_name: Some("controls".into()),
                 focus: false,
                 show: true,
                 ..Default::default()

@@ -595,6 +595,7 @@ impl MacWindow {
             display_id,
             window_min_size,
             tabbing_identifier,
+            session_name: _,
         }: WindowParams,
         executor: ForegroundExecutor,
         renderer_context: renderer::Context,

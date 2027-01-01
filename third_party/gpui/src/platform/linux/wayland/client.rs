@@ -120,6 +120,10 @@ pub struct Globals {
     pub text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
     /// NAVP patch: outputs' logical geometry (see `Output::logical`).
     pub xdg_output_manager: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
+    /// NAVP patch: windows put back where they were (`session.rs`).
+    pub session_manager: Option<
+        super::session::protocol::xdg_session_manager_v1::XdgSessionManagerV1,
+    >,
     pub executor: ForegroundExecutor,
 }
 
@@ -158,6 +162,7 @@ impl Globals {
             blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
             text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
             xdg_output_manager: globals.bind(&qh, 1..=3, ()).ok(),
+            session_manager: globals.bind(&qh, 1..=1, ()).ok(),
             executor,
             qh,
         }
