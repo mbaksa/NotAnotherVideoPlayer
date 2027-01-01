@@ -984,6 +984,11 @@ pub struct EngineConfig {
     /// the first plays always), and one chosen by hand until a time.
     pub loudness_periods: Vec<super::dynamics::Period>,
     pub loudness_by_time: bool,
+    /// Normalizing (and riding) at all: off, normalized files play as
+    /// recorded.
+    pub leveling_on: bool,
+    /// How periods' ranges are kept to.
+    pub dynamics_method: super::dynamics::Method,
     pub loudness_period_chosen: Option<(String, i64)>,
 }
 
@@ -1025,6 +1030,8 @@ impl Default for EngineConfig {
             loudness_most_limiting: super::loudness::DEFAULT_MOST_LIMITING,
             loudness_periods: super::dynamics::default_periods(-14.0),
             loudness_by_time: true,
+            leveling_on: true,
+            dynamics_method: Default::default(),
             loudness_period_chosen: None,
             lut_dir: std::env::temp_dir().join("navp-luts"),
         }

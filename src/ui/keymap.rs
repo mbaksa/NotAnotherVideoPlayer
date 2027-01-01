@@ -139,6 +139,7 @@ commands! {
         AudioDelayIncrease, "Audio delay +100 ms", ["secondary-=", "secondary-+"];
         AudioDelayDecrease, "Audio delay −100 ms", ["secondary--"];
         ShowEffects, "Equalizer & effects", ["secondary-e"];
+        ToggleNormalization, "Normalize loudness on / off", [];
     ]
     "Subtitles" => [
         ToggleSubtitles, "Show / hide subtitles", ["v"];

@@ -34,6 +34,8 @@ struct Chunk {
     pts: f64,
     speed: f64,
     serial: i32,
+    /// The ride's gain in it (dB, `dynamics`), for the level meter.
+    ride: f32,
 }
 
 struct AbInner {
@@ -76,6 +78,8 @@ pub struct Filled {
     pub frames: usize,
     /// Frames of the faded-out tail before the first new sample.
     pub lead: usize,
+    /// The ride's gain in the last chunk heard (dB).
+    pub ride: Option<f32>,
 }
 
 impl AudioBuffer {
@@ -166,7 +170,7 @@ impl AudioBuffer {
     fn fill(&self, out: &mut [f32], channels: usize, rate: f64, finished: bool) -> Filled {
         let ch = channels.max(1);
         let fade = ((rate * DECLICK_SECS) as usize).max(1);
-        let mut res = Filled { first: None, end_pts: None, frames: 0, lead: 0 };
+        let mut res = Filled { first: None, end_pts: None, frames: 0, lead: 0, ride: None };
         let mut g = self.inner.lock();
         g.fmt = (ch, rate);
         let serial = g.serial;
@@ -224,6 +228,7 @@ impl AudioBuffer {
             c.pos += n;
             written += n;
             res.end_pts = Some(c.pts + (c.pos / ch) as f64 / rate * c.speed);
+            res.ride = Some(c.ride);
             if c.pos >= c.data.len() {
                 g.chunks.pop_front();
             }
@@ -456,6 +461,8 @@ struct CallbackState {
     /// (`limiter.rs`); it always delays the sound by its look-ahead, so
     /// turning it on or off changes nothing else.
     limiter: super::limiter::Limiter,
+    /// The period's compressor (`Method::Compressor`), before the limiter.
+    compressor: super::compressor::Compressor,
     /// Nothing is in the limiter (reset since the last sound).
     limiter_empty: bool,
     scratch: Vec<f32>,
@@ -493,6 +500,9 @@ impl CallbackState {
         }
         let finished = |c: &SessionCtx| c.audio_finished.load(Ordering::Acquire) == c.aq.serial();
         let r = ctx.abuf.fill(out, self.channels, self.rate, finished(ctx));
+        if let Some(ride) = r.ride {
+            ctx.controls.ride.store(ride.to_bits(), Ordering::Relaxed);
+        }
         let t = now();
         let written = r.frames * self.channels;
         if written < out.len()
@@ -565,9 +575,16 @@ impl CallbackState {
             && was != serial
         {
             self.limiter.reset();
+            self.compressor.reset();
         }
-        // The file's level, the limiter, then the volume.
+        // The file's level, the compressor, the limiter, then the volume.
         ramp_unclamped(out, self.channels, level_before, level);
+        let compressor = *ctx.level_compressor.lock();
+        if let Some(s) = compressor {
+            self.compressor.run(out, &s);
+            // The level meter shows what it does instead of a ride.
+            ctx.controls.ride.store(self.compressor.gain_db(&s).to_bits(), Ordering::Relaxed);
+        }
         self.limiter.run(out, ctx.level_limit.load(Ordering::Relaxed));
         self.limiter_empty = false;
         // For the level meter: the most it pressed since the meter looked.
@@ -590,6 +607,7 @@ fn leveled(ctx: &SessionCtx, levels: &mut super::dynamics::LevelsCache) -> super
     let mut cfg = ctx.controls.config.lock().clone();
     super::media_settings::resolve(file).apply(&mut cfg);
     let period = super::dynamics::period_now(&cfg, super::dynamics::unix_now());
+    cfg.leveling = cfg.leveling.switched(cfg.leveling_on);
     let stream = usize::try_from(ctx.audio_stream.load(Ordering::Acquire)).ok();
     let measured = match (stream, &cfg.keyframe_cache_dir) {
         (Some(stream), Some(dir)) if matches!(cfg.leveling, Leveling::Normalized | Leveling::NormalizedFull) => {
@@ -603,7 +621,14 @@ fn leveled(ctx: &SessionCtx, levels: &mut super::dynamics::LevelsCache) -> super
         }
         _ => (None, None),
     };
-    super::dynamics::level(cfg.leveling, measured.0, measured.1.as_deref(), period.as_ref(), cfg.loudness_most_limiting)
+    super::dynamics::level(
+        cfg.leveling,
+        measured.0,
+        measured.1.as_deref(),
+        period.as_ref(),
+        cfg.loudness_most_limiting,
+        cfg.dynamics_method,
+    )
 }
 
 /// How long a new period of the day takes to come in (`dynamics`).
@@ -804,6 +829,7 @@ fn callback_state(link: &Arc<OutputLink>, fmt: &OutFormat) -> CallbackState {
         level: None,
         volume: 0.0,
         limiter: super::limiter::Limiter::new(fmt.channels as usize, fmt.rate as f64),
+        compressor: super::compressor::Compressor::new(fmt.channels as usize, fmt.rate as f64),
         limiter_empty: true,
         scratch: Vec::new(),
         last_end: None,
@@ -1024,6 +1050,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, tb: ff::AVRational, o
                 ctx.level_limit.store(now.limits, Ordering::Relaxed);
                 ctx.level_gain.set(10f64.powf(f64::from(now.gain) / 20.0));
                 ctx.level_ride.lock().set(now.curve.clone(), over);
+                *ctx.level_compressor.lock() = now.compressor;
                 playing = Some(now);
             }
         }
@@ -1163,16 +1190,18 @@ fn drain(
         let rate = f64::from(filtered.raw().sample_rate.max(1));
         filtered.unref();
         // The ride (`dynamics`), by the stretch of the file each sample is of.
+        let mut ride_db = 0.0;
         {
             let ride = ctx.level_ride.lock();
             if !ride.idle() {
                 let t0 = media_pts - ctx.start_time.get();
                 let t1 = t0 + (n / channels as usize) as f64 / rate * speed;
-                let (g0, g1) = (db_to_gain(ride.gain_db(t0)), db_to_gain(ride.gain_db(t1)));
-                ramp_unclamped(&mut data, channels as usize, g0, g1);
+                let (d0, d1) = (ride.gain_db(t0), ride.gain_db(t1));
+                ramp_unclamped(&mut data, channels as usize, db_to_gain(d0), db_to_gain(d1));
+                ride_db = (d0 + d1) / 2.0;
             }
         }
-        let chunk = Chunk { data, pos: 0, pts: media_pts, speed, serial };
+        let chunk = Chunk { data, pos: 0, pts: media_pts, speed, serial, ride: ride_db };
         if !ctx.abuf.push(chunk, max_samples, stop, || aq.serial()) {
             return;
         }
@@ -1186,7 +1215,7 @@ mod tests {
     const RATE: f64 = 48000.0;
 
     fn push(b: &AudioBuffer, value: f32, frames: usize, serial: i32) {
-        let c = Chunk { data: vec![value; frames * 2], pos: 0, pts: 0.0, speed: 1.0, serial };
+        let c = Chunk { data: vec![value; frames * 2], pos: 0, pts: 0.0, speed: 1.0, serial, ride: 0.0 };
         assert!(b.push(c, usize::MAX, &AtomicBool::new(false), || serial));
     }
 

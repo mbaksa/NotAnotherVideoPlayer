@@ -1235,6 +1235,10 @@ pub struct Settings {
     pub loudness_periods: Vec<crate::engine::dynamics::Period>,
     /// Whether the clock picks the period (else the first always).
     pub loudness_by_time: bool,
+    /// Normalizing loudness at all (Audio › Normalize Loudness).
+    pub normalize_loudness: bool,
+    /// How periods' ranges are kept to (Preferences › Audio).
+    pub dynamics_method: crate::engine::dynamics::Method,
     /// A period chosen by hand (Audio menu) and until when (seconds since
     /// 1970: the next period's start).
     pub loudness_period_chosen: Option<(String, i64)>,
@@ -1591,6 +1595,8 @@ impl Default for Settings {
             loudness_most_limiting: crate::engine::loudness::DEFAULT_MOST_LIMITING,
             loudness_periods: Vec::new(),
             loudness_by_time: true,
+            normalize_loudness: true,
+            dynamics_method: Default::default(),
             loudness_period_chosen: None,
             show_normalization_strip: false,
             show_limiter_meter: true,
@@ -1931,6 +1937,8 @@ impl Settings {
             loudness_most_limiting: self.loudness_most_limiting(),
             loudness_periods: self.loudness_periods(),
             loudness_by_time: self.loudness_by_time,
+            leveling_on: self.normalize_loudness,
+            dynamics_method: self.dynamics_method,
             loudness_period_chosen: self.loudness_period_chosen.clone(),
             lut_dir: lut_dir(),
             ..EngineConfig::default()

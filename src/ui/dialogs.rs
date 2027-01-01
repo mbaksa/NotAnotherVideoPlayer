@@ -6668,8 +6668,11 @@ impl PlayerView {
                     ))
                     .child(self.toggle_row(
                         "limiter-meter",
-                        "Show the limiter beside the level meter",
-                        Some("A strip growing down while the limiter presses the peaks"),
+                        "Show leveling beside the level meter",
+                        Some(
+                            "Two strips: how far the level is raised (up from the middle) or lowered (down) now, \
+                             by the ride or the compressor; and the limiter pressing the peaks (from the top down)",
+                        ),
                         s.show_limiter_meter,
                         |t, _| t.settings.show_limiter_meter = !t.settings.show_limiter_meter,
                         cx,

@@ -131,6 +131,29 @@ pub fn period_for(periods: &[Period], by_time: bool, chosen: Option<&(String, i6
     period_at(periods, local_minutes(utc)).cloned()
 }
 
+/// How a period's range is kept to: the planned ride (measured files
+/// only), a compressor as it plays, or not at all (the gain and the
+/// limiter alone).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Method {
+    #[default]
+    Ride,
+    Compressor,
+    LimiterOnly,
+}
+
+impl Method {
+    pub const ALL: [Method; 3] = [Method::Ride, Method::Compressor, Method::LimiterOnly];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Method::Ride => "Riding the level (planned, gentle)",
+            Method::Compressor => "Compressor (as it plays)",
+            Method::LimiterOnly => "Limiter only (range kept)",
+        }
+    }
+}
+
 /// How a file plays: its gain (dB), the curve riding it (dB per stretch,
 /// added to the gain; none when its range fits), whether the limiter
 /// presses its peaks, and the period it plays in.
@@ -140,6 +163,8 @@ pub struct Leveled {
     pub curve: Option<Arc<Vec<f32>>>,
     pub limits: bool,
     pub period: Option<Period>,
+    /// The compressor narrowing it as it plays (`Method::Compressor`).
+    pub compressor: Option<super::compressor::Settings>,
 }
 
 impl Leveled {
@@ -157,17 +182,31 @@ pub fn level(
     levels: Option<&Levels>,
     period: Option<&Period>,
     most: f32,
+    method: Method,
 ) -> Leveled {
     let (target, range) = period.map_or((-14.0, None), |p| (p.target, p.range));
+    let range = if method == Method::LimiterOnly { None } else { range };
     match leveling {
         Leveling::AsRecorded => Leveled { period: period.cloned(), ..Leveled::default() },
         Leveling::Gain { db } => {
             Leveled { gain: db.clamp(-40.0, 24.0), limits: true, period: period.cloned(), ..Leveled::default() }
         }
         Leveling::Normalized | Leveling::NormalizedFull => {
-            let Some(l) = l else { return Leveled { limits: true, period: period.cloned(), ..Leveled::default() } };
             let range = if leveling == Leveling::Normalized { range } else { None };
-            let planned = range.and_then(|r| levels.and_then(|lv| plan(lv, l, r)));
+            // The compressor needs no measurement (streams, discs).
+            let compressor = match (method, range) {
+                (Method::Compressor, Some(r)) => {
+                    super::compressor::Settings::for_range(target, r, levels.and_then(|lv| lv.range()))
+                }
+                _ => None,
+            };
+            let Some(l) = l else {
+                return Leveled { limits: true, period: period.cloned(), compressor, ..Leveled::default() };
+            };
+            let planned = match method {
+                Method::Ride => range.and_then(|r| levels.and_then(|lv| plan(lv, l, r))),
+                _ => None,
+            };
             let gain = match &planned {
                 Some((curve, integrated)) => {
                     // The peaks as ridden decide how far the limiter presses.
@@ -178,7 +217,13 @@ pub fn level(
                 }
                 None => loudness::gain_db(l, target, most),
             };
-            Leveled { gain, curve: planned.map(|(c, _)| Arc::new(c)), limits: true, period: period.cloned() }
+            Leveled {
+                gain,
+                curve: planned.map(|(c, _)| Arc::new(c)),
+                limits: true,
+                period: period.cloned(),
+                compressor,
+            }
         }
     }
 }
@@ -358,10 +403,11 @@ mod tests {
             lufs: loudness::integrated(&(0..levels.len()).map(|i| levels.energy(i)).collect::<Vec<_>>()) as f32,
             peak_db: -2.0,
         };
-        let day = level(Leveling::Normalized, Some(l), Some(&levels), Some(&default_periods(-14.0)[0]), 6.0);
+        let day =
+            level(Leveling::Normalized, Some(l), Some(&levels), Some(&default_periods(-14.0)[0]), 6.0, Method::Ride);
         assert!(day.curve.is_none());
         let night_period = &default_periods(-14.0)[2];
-        let night = level(Leveling::Normalized, Some(l), Some(&levels), Some(night_period), 6.0);
+        let night = level(Leveling::Normalized, Some(l), Some(&levels), Some(night_period), 6.0, Method::Ride);
         let curve = night.curve.as_ref().expect("ridden at night");
         // Talk raised against the music, the music lowered.
         let talk = night.at(300);
@@ -371,7 +417,7 @@ mod tests {
         // The gain comes down before the music starts.
         assert!(curve[595] < curve[300] - 1.0, "{} {}", curve[595], curve[300]);
         // Full dynamics: no ride, whatever the period.
-        let full = level(Leveling::NormalizedFull, Some(l), Some(&levels), Some(night_period), 6.0);
+        let full = level(Leveling::NormalizedFull, Some(l), Some(&levels), Some(night_period), 6.0, Method::Ride);
         assert!(full.curve.is_none());
     }
 

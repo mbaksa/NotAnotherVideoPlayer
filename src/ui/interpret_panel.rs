@@ -129,6 +129,9 @@ fn leveling_set_global(s: &mut Settings, v: Option<Leveling>) {
 }
 fn leveling_describe(v: &PlayerView, l: &Leveling) -> String {
     match l {
+        Leveling::Normalized | Leveling::NormalizedFull if !v.settings.normalize_loudness => {
+            "Normalized (normalizing is off: as recorded)".to_owned()
+        }
         Leveling::Normalized => match v.loudness_period_now() {
             Some(p) => format!("Normalized (by the time of day; now {} LUFS)", fmt_db(p.target)),
             None => "Normalized".to_owned(),

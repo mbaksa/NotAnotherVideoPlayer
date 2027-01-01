@@ -94,7 +94,7 @@ impl PlayerView {
             file.clone(),
             stream,
             crate::engine::media_settings::generation(),
-            format!("{most}"),
+            format!("{most} {:?} {}", self.settings.dynamics_method, self.settings.normalize_loudness),
             period.as_ref().map(|p| format!("{p:?}")),
         );
         {
@@ -104,11 +104,21 @@ impl PlayerView {
             }
         }
         let dir = self.settings.thumbnail_cache_dir();
-        let leveling = crate::engine::media_settings::resolve(&file).leveling.unwrap_or(self.settings.leveling);
+        let leveling = crate::engine::media_settings::resolve(&file)
+            .leveling
+            .unwrap_or(self.settings.leveling)
+            .switched(self.settings.normalize_loudness);
         let in_sequence = self.media_overrides.read().in_open_sequence(&file);
         let loudness = loudness::cached(&file, stream, &dir);
         let levels = loudness::levels_or_measure(&file, stream, &dir).map(Arc::new);
-        let leveled = dynamics::level(leveling, loudness, levels.as_deref(), period.as_ref(), most);
+        let leveled = dynamics::level(
+            leveling,
+            loudness,
+            levels.as_deref(),
+            period.as_ref(),
+            most,
+            self.settings.dynamics_method,
+        );
         let made = Playing { loudness, levels, leveled, leveling, duration, in_sequence };
         *self.normalization.borrow_mut() = Memo { key: Some(key), made: Some(made.clone()) };
         Some(made)
@@ -160,6 +170,34 @@ impl PlayerView {
                 _ => ", full range".to_owned(),
             };
             lines.push(format!("{}: {} LUFS{range}", p.name, fmt_db(p.target)));
+        }
+        let normalized = matches!(playing.leveling, Leveling::Normalized | Leveling::NormalizedFull);
+        if !self.settings.normalize_loudness {
+            lines.push("Normalizing is off (Audio › Normalize Loudness): files play as recorded".to_owned());
+        } else if let Some(curve) = playing.leveled.curve.as_ref().filter(|_| normalized) {
+            // What the ride does, where a person can see it (purple above).
+            let heard: Vec<f32> = playing
+                .levels
+                .as_ref()
+                .map(|lv| (0..curve.len()).filter(|&i| lv.heard(i)).map(|i| curve[i]).collect())
+                .unwrap_or_default();
+            let up = heard.iter().copied().fold(0f32, f32::max);
+            let down = heard.iter().copied().fold(0f32, f32::min);
+            let moved = heard.iter().filter(|g| g.abs() > 1.0).count() as f32 / heard.len().max(1) as f32;
+            lines.push(format!(
+                "Riding: quiet passages raised by up to {up:.1} dB, loud ones lowered by up to {:.1} dB; \
+                 changed by more than 1 dB {} of the time (purple in the graph)",
+                -down,
+                share(moved)
+            ));
+        } else if let Some(c) = playing.leveled.compressor.filter(|_| normalized) {
+            lines.push(format!(
+                "Compressor as it plays: {:.1}:1 above {} dBFS, {} dB made up (the level meter's middle strip \
+                 shows it working)",
+                c.ratio,
+                fmt_db(c.threshold),
+                fmt_db(c.makeup)
+            ));
         }
         if playing.in_sequence {
             lines.push("A sequence's clip: as recorded unless it, its camera or the sequence set a level".to_owned());
@@ -262,6 +300,8 @@ fn paint_strip(window: &mut Window, b: Bounds<Pixels>, playing: Option<&Playing>
     let grey = gpui::rgb(0x6e6e6e);
     let light = gpui::rgb(0xa8a8a8);
     let amber = gpui::hsla(40. / 360., 0.9, 0.55, 1.);
+    let ride = super::vu_meter::ride_color();
+    let mut ride_marks = Vec::new();
     let mut x = from;
     while x < to {
         let a = (f64::from(x) * per_px).floor() as usize;
@@ -284,6 +324,22 @@ fn paint_strip(window: &mut Window, b: Bounds<Pixels>, playing: Option<&Playing>
             .sum::<f64>()
             / (hi - lo) as f64;
         let col_x = b.left() + px(x);
+        // What the ride changed here, in the ride's purple: raised (from
+        // where it would be up to where it is) or lowered (the part taken,
+        // fainter).
+        if p.leveled.curve.is_some() && energy > 0.0 {
+            let raw = (lo..hi).map(|i| levels.energy(i)).sum::<f64>() / (hi - lo) as f64;
+            if raw > 0.0 {
+                let y_raw = y_of((-0.691 + 10.0 * raw.log10()) as f32 + p.leveled.gain);
+                let y_now = y_of((-0.691 + 10.0 * energy.log10()) as f32 + p.leveled.gain);
+                let (top, bottom, alpha) = if y_now < y_raw { (y_now, y_raw, 1.0) } else { (y_raw, y_now, 0.45) };
+                if bottom - top >= 0.5 {
+                    let mut c = ride;
+                    c.a = alpha;
+                    ride_marks.push((col_x, top, bottom - top, c));
+                }
+            }
+        }
         if energy > 0.0 {
             let lufs = (-0.691 + 10.0 * energy.log10()) as f32 + p.leveled.gain;
             let y = y_of(lufs);
@@ -315,6 +371,9 @@ fn paint_strip(window: &mut Window, b: Bounds<Pixels>, playing: Option<&Playing>
             }
         }
         x += 1.0;
+    }
+    for (col_x, top, h, c) in ride_marks {
+        window.paint_quad(fill(Bounds::new(point(col_x, b.top() + px(top)), size(px(1.0), px(h))), c));
     }
     // The target, a faint line across.
     let line = gpui::hsla(t.accent.h, t.accent.s, t.accent.l, 0.55);

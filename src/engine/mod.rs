@@ -26,6 +26,7 @@ mod camera_metadata;
 pub mod cdda;
 pub mod clip_metadata;
 pub mod color;
+pub mod compressor;
 mod decoder;
 mod demux;
 pub mod disc;
@@ -157,6 +158,8 @@ pub struct Controls {
     /// The most the limiter pressed (dB, as f32 bits) since the level meter
     /// last took it (`LevelSource::limiting`).
     pub limiting: std::sync::atomic::AtomicU32,
+    /// The ride's gain in what is heard now (dB, as f32 bits; `dynamics`).
+    pub ride: std::sync::atomic::AtomicU32,
 }
 
 impl Controls {
@@ -260,6 +263,11 @@ impl LevelSource {
     pub fn limiting(&self) -> f32 {
         f32::from_bits(self.0.limiting.swap(0, Ordering::AcqRel))
     }
+
+    /// How far the ride raises (+) or lowers (−) what is heard now (dB).
+    pub fn ride(&self) -> f32 {
+        f32::from_bits(self.0.ride.load(Ordering::Relaxed))
+    }
 }
 
 /// Where an exact seek goes (stream time), and the serial it gave each queue.
@@ -332,6 +340,7 @@ pub struct SessionCtx {
     /// curve riding the file (`dynamics::Riding`, applied as it is decoded).
     pub level_glide: AtomicF64,
     pub level_ride: Mutex<dynamics::Riding>,
+    pub level_compressor: Mutex<Option<compressor::Settings>>,
     /// `LoadOptions::shape`, or NaN.
     pub shape: AtomicF64,
     /// The file's camera metadata (log curve, gamut), once the demuxer has read it.
@@ -798,6 +807,7 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         level_limit: AtomicBool::new(false),
         level_glide: AtomicF64::new(12.0),
         level_ride: Mutex::new(Default::default()),
+        level_compressor: Mutex::new(None),
         shape: AtomicF64::new(f64::NAN),
         camera: Mutex::new(None),
         color: Mutex::new(None),
@@ -914,6 +924,7 @@ impl Player {
                 room_size: AtomicU64::new(0),
                 scope: Default::default(),
                 limiting: std::sync::atomic::AtomicU32::new(0),
+                ride: std::sync::atomic::AtomicU32::new(0),
                 target_known: AtomicBool::new(false),
                 output: Mutex::new(Weak::new()),
             }),

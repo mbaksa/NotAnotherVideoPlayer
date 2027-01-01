@@ -86,6 +86,18 @@ impl PlayerView {
         false
     }
 
+    /// Normalizing on or off (Audio › Normalize Loudness, Preferences).
+    pub(super) fn toggle_normalization(&mut self, cx: &mut Context<Self>) {
+        self.settings.normalize_loudness = !self.settings.normalize_loudness;
+        self.periods_changed(cx);
+        let text = if self.settings.normalize_loudness {
+            "Loudness normalized"
+        } else {
+            "Loudness as recorded (normalizing off)"
+        };
+        self.osd(text, cx);
+    }
+
     fn periods_changed(&mut self, cx: &mut Context<Self>) {
         self.apply_settings(cx);
         self.media_settings_changed(cx);
@@ -101,7 +113,22 @@ impl PlayerView {
         } else {
             self.settings.loudness_periods.clone()
         };
+        let on = self.settings.normalize_loudness;
         let mut out = vec![self.toggle_row(
+            "loudness-on",
+            "Normalize loudness",
+            Some(
+                "Files play at the loudness of the period of the day, their range narrowed where the period asks. \
+                 Off, everything plays as recorded (a gain set by hand for a file still applies).",
+            ),
+            on,
+            |this, cx| this.toggle_normalization(cx),
+            cx,
+        )];
+        if !on {
+            return out;
+        }
+        out.push(self.toggle_row(
             "loudness-by-time",
             "Follow the time of day",
             Some(
@@ -114,7 +141,26 @@ impl PlayerView {
                 this.periods_changed(cx);
             },
             cx,
-        )];
+        ));
+        out.push(self.row(
+            "Narrowing the range",
+            Some(
+                "Riding: planned ahead from the file's measurement, whole passages raised or lowered slowly (the \
+                 gentlest; only measured files). Compressor: turns loud passages down as it hears them (also \
+                 streams and discs; heard more). Limiter only: the ranges below are left alone.",
+            ),
+            self.choice(
+                "dynamics-method",
+                dynamics::Method::ALL.iter().map(|&m| (m.name().to_owned(), m)).collect(),
+                self.settings.dynamics_method,
+                |this, m, cx| {
+                    this.settings.dynamics_method = m;
+                    this.periods_changed(cx);
+                },
+                cx,
+            ),
+        ));
+        let ranges = self.settings.dynamics_method != dynamics::Method::LimiterOnly;
         let now = self.loudness_period_now().map(|p| p.name);
         let head = |text: &'static str, w: Option<f32>| {
             let d = div().text_size(px(11.)).text_color(t.text_dim).child(text);
@@ -195,21 +241,23 @@ impl PlayerView {
                     cx,
                 ))
                 .child(
-                    self.narrow_choice(
-                        &format!("period-range-{i}"),
-                        RANGES
-                            .iter()
-                            .map(|&r| (r.map_or("Full (as made)".to_owned(), |r| format!("At most {r} LU")), r))
-                            .collect(),
-                        p.range.map(|r| r.round() as i32),
-                        (p.range.map_or("Full".to_owned(), |r| format!("{r:.0} LU")), RANGE_W),
-                        move |this, v, cx| {
-                            if let Some(p) = this.edited_periods().get_mut(i) {
-                                p.range = v.map(|r| r as f32);
-                            }
-                            this.periods_changed(cx);
-                        },
-                        cx,
+                    div().flex_none().when(!ranges, |d| d.opacity(0.4)).child(
+                        self.narrow_choice(
+                            &format!("period-range-{i}"),
+                            RANGES
+                                .iter()
+                                .map(|&r| (r.map_or("Full (as made)".to_owned(), |r| format!("At most {r} LU")), r))
+                                .collect(),
+                            p.range.map(|r| r.round() as i32),
+                            (p.range.map_or("Full".to_owned(), |r| format!("{r:.0} LU")), RANGE_W),
+                            move |this, v, cx| {
+                                if let Some(p) = this.edited_periods().get_mut(i) {
+                                    p.range = v.map(|r| r as f32);
+                                }
+                                this.periods_changed(cx);
+                            },
+                            cx,
+                        ),
                     ),
                 )
                 .child(div().flex_none().w(px(REMOVE_W)).children((periods.len() > 1).then(|| {

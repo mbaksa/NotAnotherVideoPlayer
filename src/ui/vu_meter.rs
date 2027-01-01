@@ -5,7 +5,9 @@
 //! it (`place`): a view inside the chrome asking for frames would have the
 //! whole chrome laid out again with each one. A third, narrower strip
 //! beside them (`limiter`) grows down while the loudness limiter presses
-//! the peaks (0…12 dB).
+//! the peaks (0…12 dB), and one before it shows the ride or compressor
+//! (`dynamics`): up from its middle while it raises the sound, down while
+//! it lowers it (±12 dB), so the level never changes unseen.
 
 use crate::engine::LevelSource;
 use gpui::{
@@ -33,8 +35,11 @@ const LIMIT_BACK_DB: f32 = 20.;
 
 /// The meter's width, with the limiter's strip or without.
 pub fn width(limiter: bool) -> f32 {
-    if limiter { WIDTH + GAP + LIMIT_BAR } else { WIDTH }
+    if limiter { WIDTH + 2. * (GAP + LIMIT_BAR) } else { WIDTH }
 }
+
+/// The ride's strip: the gain its half height stands for (dB).
+const RIDE_RANGE_DB: f32 = 12.;
 
 pub struct VuMeter {
     source: LevelSource,
@@ -51,6 +56,8 @@ pub struct VuMeter {
     pub limiter: bool,
     pressed: f32,
     pressed_mark: (f32, Instant),
+    /// The ride's gain as shown (dB), eased.
+    ride: f32,
     last: Instant,
     pub colors: Colors,
 }
@@ -61,6 +68,8 @@ pub struct Colors {
     pub low: Hsla,
     pub high: Hsla,
     pub over: Hsla,
+    /// The ride's strip (the brand's purple).
+    pub ride: Hsla,
 }
 
 /// The bars' colors: the accent, then amber, then red near full scale, on
@@ -74,7 +83,18 @@ pub fn meter_colors(t: &super::theme::Theme) -> Colors {
     } else {
         gpui::rgb(0x88b8ce).into()
     };
-    Colors { track: t.surface_alt, low, high: gpui::hsla(40. / 360., 0.9, 0.55, 1.), over: t.danger }
+    Colors {
+        track: t.surface_alt,
+        low,
+        high: gpui::hsla(40. / 360., 0.9, 0.55, 1.),
+        over: t.danger,
+        ride: ride_color(),
+    }
+}
+
+/// The ride's color wherever it is drawn: the icon's purple (`#A548A5`).
+pub fn ride_color() -> Hsla {
+    gpui::rgb(0xA548A5).into()
 }
 
 impl super::player::PlayerView {
@@ -122,6 +142,7 @@ impl VuMeter {
             limiter: false,
             pressed: 0.,
             pressed_mark: (0., now),
+            ride: 0.,
             last: now,
             colors,
         }
@@ -162,7 +183,14 @@ impl VuMeter {
         if self.pressed >= mark || now.duration_since(at).as_secs_f32() > HOLD {
             self.pressed_mark = (self.pressed, now);
         }
-        moving || self.pressed > 0. || self.pressed_mark.0 > 0.
+        // The ride or compressor: eased over ~50 ms (its changes are slow
+        // or the compressor's quick ones would flicker).
+        let ride = if self.active { self.source.ride() } else { 0. };
+        self.ride += (ride - self.ride) * (dt / 0.05).min(1.);
+        if self.ride.abs() < 0.02 {
+            self.ride = 0.;
+        }
+        moving || self.pressed > 0. || self.pressed_mark.0 > 0. || self.ride != 0.
     }
 }
 
@@ -172,7 +200,7 @@ impl Render for VuMeter {
             window.request_animation_frame();
         }
         let (shown, peak, colors) = (self.shown, [self.peak[0].0, self.peak[1].0], self.colors);
-        let limiter = self.limiter.then_some((self.pressed, self.pressed_mark.0));
+        let limiter = self.limiter.then_some((self.pressed, self.pressed_mark.0, self.ride));
         let place = self.place.clone();
         div().absolute().size_full().child(
             canvas(
@@ -205,9 +233,28 @@ impl Render for VuMeter {
                     }
                     // The limiter's strip, from the top down: amber, red
                     // past 6 dB.
-                    if let Some((pressed, mark)) = limiter {
-                        let x = b.origin.x + px(WIDTH + GAP);
+                    if let Some((pressed, mark, ride)) = limiter {
+                        // The ride: a middle line, up raises, down lowers.
                         let h = f32::from(b.size.height);
+                        let rx = b.origin.x + px(WIDTH + GAP);
+                        let mid = h / 2.;
+                        window.paint_quad(gpui::fill(
+                            Bounds::new(point(rx, b.origin.y), size(px(LIMIT_BAR), px(h))),
+                            colors.track,
+                        ));
+                        let reach = (ride.abs() / RIDE_RANGE_DB).min(1.) * mid;
+                        if reach >= 0.5 {
+                            let top = if ride > 0. { mid - reach } else { mid };
+                            window.paint_quad(gpui::fill(
+                                Bounds::new(point(rx, b.origin.y + px(top)), size(px(LIMIT_BAR), px(reach))),
+                                colors.ride,
+                            ));
+                        }
+                        window.paint_quad(gpui::fill(
+                            Bounds::new(point(rx, b.origin.y + px(mid - 0.5)), size(px(LIMIT_BAR), px(1.))),
+                            colors.low,
+                        ));
+                        let x = b.origin.x + px(WIDTH + 2. * GAP + LIMIT_BAR);
                         let strip = |from: f32, to: f32| {
                             Bounds::new(point(x, b.origin.y + px(h * from)), size(px(LIMIT_BAR), px(h * (to - from))))
                         };

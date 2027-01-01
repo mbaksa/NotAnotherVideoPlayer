@@ -5050,7 +5050,7 @@ impl PlayerView {
                 this.apply_settings(cx);
             })
             .checked(self.settings.show_level_meter),
-            M::action("Limiter beside the level meter", |this, _, cx| {
+            M::action("Leveling beside the level meter", |this, _, cx| {
                 this.settings.show_limiter_meter = !this.settings.show_limiter_meter;
                 this.apply_settings(cx);
             })
@@ -11347,6 +11347,7 @@ impl PlayerView {
             ProgramPart7 => |this, _w, cx| this.program_switch_part(6, cx),
             ProgramPart8 => |this, _w, cx| this.program_switch_part(7, cx),
             ProgramPart9 => |this, _w, cx| this.program_switch_part(8, cx),
+            ToggleNormalization => |this, _w, cx| this.toggle_normalization(cx),
             VolumeUp => |this, _w, cx| this.step_volume(1.0, cx),
             VolumeDown => |this, _w, cx| this.step_volume(-1.0, cx),
             ToggleMute => |this, _w, cx| {

@@ -686,8 +686,9 @@ impl PlayerView {
             }),
             M::Separator,
             act("Equalizer & Effects…", ShowEffects),
+            act("Normalize Loudness", ToggleNormalization).checked(self.settings.normalize_loudness),
+            self.sound_period_menu().enabled(self.settings.normalize_loudness),
             M::action("Sound Level…", |this, _, cx| this.show_looks_tab(super::looks_window::Tab::Interpret, cx)),
-            self.sound_period_menu(),
         ]
     }
 

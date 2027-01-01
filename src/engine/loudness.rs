@@ -25,6 +25,17 @@ pub enum Leveling {
     Gain { db: f32 },
 }
 
+impl Leveling {
+    /// What plays with normalizing switched off (`on` false): files
+    /// normalized play as recorded; a gain set by hand stays.
+    pub fn switched(self, on: bool) -> Self {
+        match self {
+            Leveling::Normalized | Leveling::NormalizedFull if !on => Leveling::AsRecorded,
+            other => other,
+        }
+    }
+}
+
 /// A file's measured sound.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Loudness {
