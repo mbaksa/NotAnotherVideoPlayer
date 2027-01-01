@@ -3736,7 +3736,7 @@ impl PlayerView {
                         format!("barcode-select-{index}").into(),
                         usize::from(selection.barcodes.enabled(mode)),
                         1,
-                        mode.label(),
+                        super::timeline_settings::label(mode),
                         move |this, _, _, cx| {
                             let rules = &mut this.visualization_selection.barcodes;
                             rules.set_enabled(mode, !rules.enabled(mode));
@@ -3744,7 +3744,7 @@ impl PlayerView {
                         },
                         cx,
                     ))
-                    .child(mode.label()),
+                    .child(super::timeline_settings::label(mode)),
             );
         }
         let mut footer = div().flex().gap_2().child(self.text_button(

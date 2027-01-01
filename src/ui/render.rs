@@ -5053,6 +5053,7 @@ impl PlayerView {
     ) {
         let Some(index) = self.playlist.items.iter().position(|it| it.id == item_id) else { return };
         self.sequence_rate_dropdown = None;
+        self.reset_generate_plan(item_id);
         let row_top = self.playlist_item_at(pos).filter(|(id, _)| *id == item_id).map_or(pos.y, |(_, y)| y);
         window.focus(&self.playlist_focus);
         if !self.playlist_selection.contains(item_id) {

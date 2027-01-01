@@ -15,7 +15,7 @@ use gpui::{
 pub(super) const MAIN: [V; 5] = [V::None, V::Filmstrip, V::Waveform, V::FilmstripWaveform, V::Bitrate];
 pub(super) const BARCODES: [V; 12] = crate::settings::BarcodeImportRules::MODES;
 
-fn label(mode: V) -> &'static str {
+pub(super) fn label(mode: V) -> &'static str {
     match mode {
         V::None => "None",
         V::BarcodeAverage => "Average color",

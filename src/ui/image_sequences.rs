@@ -279,16 +279,16 @@ impl PlayerView {
         let holds = self.sequence_choice_row(
             id,
             SequenceList::Hold,
-            Some("Hold last frame"),
-            Some(SharedString::from("Keep the last picture on screen this long before the sequence ends or starts again. The sequence gets that much longer.")),
+            None,
+            Some(SharedString::from(HOLD_TIP)),
             div().child(hold_label(seq.hold_ms)).into_any_element(),
             own,
-            FIELD_W,
+            HOLD_W,
             cx,
         );
         let loop_path = path.clone();
         let looped = seq.looped;
-        // Loop: its word and a small switch, in the middle of the row.
+        // Loop: its word and a small switch, at the end of the row.
         let toggle = div()
             .id("image-sequence-loop")
             .flex_none()
@@ -336,20 +336,30 @@ impl PlayerView {
                                 .child("IMAGE SEQUENCE"),
                         )
                         .child(export)
-                        .child(copy),
+                        .child(copy)
+                        .child(div().flex_none().w(px(6.)))
+                        .child(rate)
+                        .child(div().flex_1())
+                        .child(toggle),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .justify_between()
                         .gap_2()
-                        .px_2()
-                        .child(rate)
-                        .child(toggle)
-                        .child(backdrops),
+                        .child(backdrops)
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("image-sequence-hold-label")
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(if own { t.text } else { t.text_disabled })
+                                .child("Hold last frame")
+                                .tooltip(super::widgets::tooltip(HOLD_TIP, t)),
+                        )
+                        .child(holds),
                 )
-                .child(holds)
                 .when(!own, |d| {
                     d.child(div().text_size(px(11.)).text_color(t.text_disabled).child(
                         "This sequence's file is not NAVP's, so its frame rate, loop, hold and background stay as they are.",
@@ -602,6 +612,9 @@ pub enum SequenceList {
 
 /// The width of the panel's fields and their lists.
 const FIELD_W: f32 = 180.0;
+const HOLD_W: f32 = 104.0;
+const HOLD_TIP: &str = "Keep the last picture on screen this long before the sequence ends or starts again. \
+The sequence gets that much longer.";
 /// The frame rate and background fields, beside Loop in one row.
 const RATE_W: f32 = 96.0;
 const BACKDROP_W: f32 = 118.0;

@@ -877,6 +877,8 @@ pub struct PlayerView {
     /// under it (taken by `open_copy_combo`), and where those buttons are.
     pub(super) panel_dropdown_asked: Option<(&'static str, gpui::Point<gpui::Pixels>)>,
     pub(super) panel_dropdown_closed: Option<&'static str>,
+    /// The item panel's (RE)GENERATE choices (`generate_table.rs`).
+    pub(super) generate_plan: Option<super::generate_table::GeneratePlan>,
     pub(super) panel_buttons: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     /// Items' playlist groups, remembered (`playlist_groups.rs`).
     pub(super) playlist_group_memo: super::playlist_groups::GroupMemo,
@@ -1551,6 +1553,7 @@ impl PlayerView {
             lut_folder_renamed: None,
             panel_dropdown_asked: None,
             panel_dropdown_closed: None,
+            generate_plan: None,
             panel_buttons: Default::default(),
             playlist_group_memo: Default::default(),
             temporary_sync_groups: Default::default(),
@@ -2863,6 +2866,16 @@ impl PlayerView {
         self.generate_playlist_thumbnail_jobs(ids, true, true, cx);
     }
 
+    /// Playlist thumbnails made where missing, or again.
+    pub(super) fn generate_playlist_representatives_as(
+        &mut self,
+        ids: Option<&[u64]>,
+        missing_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.generate_playlist_thumbnail_jobs(ids, missing_only, true, cx);
+    }
+
     fn generate_playlist_thumbnail_jobs(
         &mut self,
         ids: Option<&[u64]>,
@@ -3327,6 +3340,11 @@ impl PlayerView {
 
     pub(super) fn generate_playlist_audio_sync(&mut self, ids: &[u64], cx: &mut Context<Self>) {
         self.generate_playlist_audio_analysis(Some(ids), true, true, cx);
+    }
+
+    /// Audio sync data made where missing, or again.
+    pub(super) fn generate_playlist_audio_sync_as(&mut self, ids: &[u64], missing_only: bool, cx: &mut Context<Self>) {
+        self.generate_playlist_audio_analysis(Some(ids), missing_only, true, cx);
     }
 
     fn generate_playlist_audio_analysis(

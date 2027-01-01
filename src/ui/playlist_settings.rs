@@ -1779,6 +1779,20 @@ impl PlayerView {
                         )));
                     }
                 }
+                // The item panel's generate commands: one table.
+                MenuItem::Header(label) if item_panel && label.as_ref() == "GENERATE" => {
+                    if let Some(controls) = sequence_section.take() {
+                        body = body.child(controls);
+                    }
+                    section = label.as_ref();
+                    i += 1;
+                    while i < items.len() && !matches!(&items[i], MenuItem::Header(_)) {
+                        i += 1;
+                    }
+                    if let Some(item) = menu.playlist_item {
+                        body = body.child(div().mt_1().h(px(1.)).bg(t.border)).child(self.generate_table(item, cx));
+                    }
+                }
                 MenuItem::Header(label) => {
                     if let Some(controls) = sequence_section.take() {
                         body = body.child(controls);
