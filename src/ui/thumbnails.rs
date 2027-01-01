@@ -219,14 +219,49 @@ thread_local! {
     /// it), drawn beneath its transparent pictures.
     static BACKDROP: std::cell::Cell<crate::engine::Backdrop> =
         const { std::cell::Cell::new(crate::engine::Backdrop::Checkerboard) };
-    /// A checkerboard texture to tile beneath them, for one scale factor.
-    static CHECKER: RefCell<Option<(f32, Arc<RenderImage>)>> = const { RefCell::new(None) };
+    /// A checkerboard texture to tile beneath them, for one square size
+    /// (device pixels).
+    static CHECKER: RefCell<Option<(u32, Arc<RenderImage>)>> = const { RefCell::new(None) };
 }
 
-/// The checkerboard's squares beneath timeline pictures, in logical pixels.
-const CHECKER_SQUARE: f32 = 6.0;
+/// The checkerboard's squares beneath a timeline picture `height` logical
+/// pixels high: smaller with smaller pictures, which stay readable.
+fn checker_square(height: f32) -> f32 {
+    (height / 9.0).clamp(2.5, 8.0)
+}
 /// The checker texture's side, in squares (even, so it tiles).
 const CHECKER_SQUARES: u32 = 32;
+
+/// `pixels` (BGRA, `w` wide) within `rect` (x0, y0, x1, y1) over the
+/// backdrop, its squares `square` device pixels from `origin`.
+fn flatten_rect(
+    pixels: &mut [u8],
+    w: usize,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    origin: (f32, f32),
+    square: f32,
+    backdrop: crate::engine::Backdrop,
+) {
+    let (a, b) = crate::engine::alpha::backdrop_colors(backdrop);
+    let square = square.max(1.0);
+    for y in y0..y1 {
+        let row = ((y as f32 - origin.1) / square).floor() as i64;
+        for x in x0..x1 {
+            let p = &mut pixels[(y * w + x) * 4..(y * w + x) * 4 + 4];
+            let alpha = u32::from(p[3]);
+            if alpha == 255 {
+                continue;
+            }
+            let col = ((x as f32 - origin.0) / square).floor() as i64;
+            let bg = if (row + col).rem_euclid(2) == 0 { a } else { b };
+            // BGRA over RGB.
+            for (c, k) in [(0, 2), (1, 1), (2, 0)] {
+                p[c] = ((u32::from(p[c]) * alpha + u32::from(bg[k]) * (255 - alpha) + 127) / 255) as u8;
+            }
+            p[3] = 255;
+        }
+    }
+}
 
 /// The backdrop of the timeline's file beneath a transparent picture at `bounds`.
 fn paint_backdrop(window: &mut gpui::Window, bounds: Bounds<gpui::Pixels>) {
@@ -239,10 +274,10 @@ fn paint_backdrop(window: &mut gpui::Window, bounds: Bounds<gpui::Pixels>) {
         return;
     }
     let scale = window.scale_factor();
-    let cell = ((CHECKER_SQUARE * scale).round() as u32).max(1);
+    let cell = ((checker_square(f32::from(bounds.size.height)) * scale).round() as u32).max(1);
     let side = cell * CHECKER_SQUARES;
     let image = CHECKER.with_borrow_mut(|checker| {
-        if checker.as_ref().is_none_or(|(s, _)| *s != scale) {
+        if checker.as_ref().is_none_or(|(c, _)| *c != cell) {
             let mut buf = vec![0u8; (side * side * 4) as usize];
             for (y, row) in buf.chunks_exact_mut((side * 4) as usize).enumerate() {
                 for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -252,7 +287,7 @@ fn paint_backdrop(window: &mut gpui::Window, bounds: Bounds<gpui::Pixels>) {
             }
             let img = image::RgbaImage::from_raw(side, side, buf)?;
             let new = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)]));
-            if let Some((_, old)) = checker.replace((scale, new)) {
+            if let Some((_, old)) = checker.replace((cell, new)) {
                 let _ = window.drop_image(old);
             }
         }
@@ -1000,6 +1035,8 @@ fn paint_strip(
     };
     let strip = colored(window, key, || {
         let mut out = vec![0u8; w * h * 4];
+        // Transparent pictures' rects, their squares from each picture's corner.
+        let mut clear = Vec::new();
         for (place, preview) in places {
             let Some((target, mask)) = place_geometry(*place, preview) else { continue };
             let Some(src) = preview.image.as_bytes(0) else { continue };
@@ -1018,6 +1055,10 @@ fn paint_strip(
                 (a, b)
             };
             let cols: Vec<_> = (x0..x1).map(|x| span(x, tx, tw, sw)).collect();
+            if preview.transparent {
+                let square = checker_square(f32::from(target.size.height)) * scale;
+                clear.push(((x0, y0, x1, y1), (tx, ty), square.round()));
+            }
             for y in y0..y1 {
                 let (sy0, sy1) = span(y, ty, th, sh);
                 for (i, &(sx0, sx1)) in cols.iter().enumerate() {
@@ -1040,8 +1081,8 @@ fn paint_strip(
         l.apply_bgra(&mut out);
         // Transparent pictures over their backdrop after the look, which
         // leaves the backdrop as it is.
-        if places.iter().any(|(_, p)| p.transparent) {
-            crate::engine::alpha::flatten_bgra(&mut out, w as u32, h as u32, BACKDROP.get());
+        for (rect, origin, square) in clear {
+            flatten_rect(&mut out, w, rect, origin, square, BACKDROP.get());
         }
         let buffer = image::RgbaImage::from_raw(w as u32, h as u32, out)?;
         Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)])))

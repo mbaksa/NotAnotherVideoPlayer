@@ -518,40 +518,18 @@ impl PlayerView {
             cx,
         ));
         let kept = draft.alpha && draft.codec.alpha();
-        let mut backdrop = row().child(label("Background"));
-        let color = self.settings.backdrop_color;
-        for (i, (name, choice)) in [
-            ("Black", crate::engine::Backdrop::Black),
-            ("White", crate::engine::Backdrop::White),
-            ("Checkerboard", crate::engine::Backdrop::Checkerboard),
-            ("Color", crate::engine::Backdrop::Color(color)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let on = match (draft.backdrop, choice) {
-                (crate::engine::Backdrop::Color(_), crate::engine::Backdrop::Color(_)) => true,
-                (a, b) => a == b,
-            };
-            let mut button = self.text_button(
-                ("export-backdrop", i),
-                name,
-                on,
-                move |this, _, _, cx| {
-                    if let Some(d) = this.export_draft.as_mut() {
-                        d.backdrop = choice;
-                    }
-                    cx.notify();
-                },
-                cx,
-            );
-            if matches!(choice, crate::engine::Backdrop::Color(_)) {
-                button = button.tooltip(super::widgets::tooltip("The color set in Preferences › Video", t));
-            }
-            backdrop = backdrop.child(button);
-        }
-        backdrop =
-            backdrop.child(div().size(px(18.)).rounded(px(4.)).border_1().border_color(t.border).bg(gpui::rgb(color)));
+        let backdrop = row().child(label("Background")).child(self.backdrop_choice(
+            "export-backdrop",
+            draft.backdrop,
+            self.settings.backdrop_color,
+            |this, choice, cx| {
+                if let Some(d) = this.export_draft.as_mut() {
+                    d.backdrop = choice;
+                }
+                cx.notify();
+            },
+            cx,
+        ));
         let mut range = row().child(label("Range")).child(self.text_button(
             "export-all",
             if file { "The whole file" } else { "Everything recorded" },

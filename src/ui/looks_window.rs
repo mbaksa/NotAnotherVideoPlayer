@@ -50,7 +50,8 @@ pub(super) enum Section {
 }
 
 /// A picture taken: file, time, pixels, the file's transform.
-type Taken = (PathBuf, f64, Arc<RgbaImage>, Option<Arc<CpuLut>>);
+/// (file, time, picture, transform, backdrop beneath transparent pictures)
+type Taken = (PathBuf, f64, Arc<RgbaImage>, Option<Arc<CpuLut>>, crate::engine::Backdrop);
 
 pub(super) struct LooksWindow {
     at: Option<At>,
@@ -400,7 +401,9 @@ impl PlayerView {
             let small =
                 image::imageops::resize(&image, TILE_PX, (h as u32).max(1), image::imageops::FilterType::Triangle);
             let transform = crate::engine::color::transform_table(&file).map(Arc::new);
-            anyhow::Ok((file, pos, Arc::new(small), transform))
+            // Transparent pictures: the tiles lay them over the file's backdrop.
+            let backdrop = crate::engine::alpha::backdrop_for(&file);
+            anyhow::Ok((file, pos, Arc::new(small), transform, backdrop))
         });
         cx.spawn(async move |this, cx| {
             let got = task.await;
@@ -422,7 +425,7 @@ impl PlayerView {
 
     fn looks_make_tiles(&mut self, cx: &mut Context<Self>) {
         let Some(w) = self.looks.as_ref() else { return };
-        let Some((_, time, image, transform)) = w.picture.clone() else { return };
+        let Some((_, time, image, transform, backdrop)) = w.picture.clone() else { return };
         let amount = w.amount;
         if w.making {
             return;
@@ -446,7 +449,10 @@ impl PlayerView {
         let tables = w.tables.clone();
         w.making = true;
         let task = cx.background_executor().spawn(async move {
-            styles.iter().map(|s| (s.clone(), tile(&image, transform.as_deref(), s, &tables))).collect::<Vec<_>>()
+            styles
+                .iter()
+                .map(|s| (s.clone(), tile(&image, transform.as_deref(), s, &tables, backdrop)))
+                .collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let tiles = task.await;
@@ -1044,6 +1050,7 @@ fn tile(
     transform: Option<&CpuLut>,
     style: &Style,
     tables: &std::collections::HashMap<PathBuf, Option<Arc<CpuLut>>>,
+    backdrop: crate::engine::Backdrop,
 ) -> Arc<RenderImage> {
     // The look as a table: NAVP's computed (as its file would be), a
     // file's mixed with the picture by the intensity.
@@ -1072,8 +1079,10 @@ fn tile(
         p[0] = b;
         p[1] = g;
         p[2] = r;
-        p[3] = 255;
     }
+    // Over the backdrop after the look, which leaves the backdrop as it is.
+    let (w, h) = out.dimensions();
+    crate::engine::alpha::flatten_bgra(&mut out, w, h, backdrop);
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(out)]))
 }
 

@@ -6,6 +6,7 @@ use std::fmt::Display;
 pub mod actions;
 mod activity;
 mod applause_track;
+mod backdrops;
 mod background_priority;
 mod background_tasks;
 pub mod bar;

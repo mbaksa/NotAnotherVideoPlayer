@@ -255,8 +255,7 @@ impl PlayerView {
         }));
         // Short in the field (its swatch shows which default); the list
         // and the tooltip name it.
-        let full =
-            backdrop_choice_label(seq.backdrop, self.settings.effective_backdrop(), self.settings.backdrop_color);
+        let full = super::backdrops::label(seq.backdrop, self.settings.effective_backdrop());
         let shown = if seq.backdrop.is_none() { "Default".to_owned() } else { full.clone() };
         let backdrop_tip: SharedString =
             format!("Background: {full} · What shows through the pictures' transparent parts").into();
@@ -269,7 +268,7 @@ impl PlayerView {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(backdrop_swatch(seq.backdrop.unwrap_or(self.settings.effective_backdrop()), t))
+                .child(super::backdrops::swatch(seq.backdrop.unwrap_or(self.settings.effective_backdrop()), t))
                 .child(shown)
                 .into_any_element(),
             own,
@@ -518,21 +517,15 @@ impl PlayerView {
                 }
             }
             SequenceList::Backdrop => {
-                use crate::engine::Backdrop;
-                let custom = self.settings.backdrop_color;
-                for value in [
-                    None,
-                    Some(Backdrop::Checkerboard),
-                    Some(Backdrop::Black),
-                    Some(Backdrop::White),
-                    Some(Backdrop::Color(custom)),
-                ] {
-                    let selected = seq.backdrop == value
-                        || (matches!(value, Some(Backdrop::Color(_)))
-                            && matches!(seq.backdrop, Some(Backdrop::Color(_))));
-                    let swatch = backdrop_swatch(value.unwrap_or(self.settings.effective_backdrop()), t);
+                let choices = super::backdrops::choices(self.settings.backdrop_color);
+                for value in std::iter::once(None).chain(choices.map(Some)) {
+                    let selected = match (seq.backdrop, value) {
+                        (Some(a), Some(b)) => super::backdrops::same(a, b),
+                        (a, b) => a.is_none() && b.is_none(),
+                    };
+                    let swatch = super::backdrops::swatch(value.unwrap_or(self.settings.effective_backdrop()), t);
                     options.push((
-                        backdrop_choice_label(value, self.settings.effective_backdrop(), custom),
+                        super::backdrops::label(value, self.settings.effective_backdrop()),
                         Some(swatch.into_any_element()),
                         selected,
                         std::rc::Rc::new(move |this, path, cx| this.set_image_sequence_backdrop(path, value, cx)),
@@ -618,42 +611,6 @@ The sequence gets that much longer.";
 /// The frame rate and background fields, beside Loop in one row.
 const RATE_W: f32 = 96.0;
 const BACKDROP_W: f32 = 118.0;
-
-/// A small square of what shows behind transparent parts.
-fn backdrop_swatch(backdrop: crate::engine::Backdrop, t: super::theme::Theme) -> gpui::Div {
-    use crate::engine::Backdrop;
-    let square = div().size(px(14.)).flex_none().rounded(px(2.)).border_1().border_color(t.border).overflow_hidden();
-    match backdrop {
-        Backdrop::Black => square.bg(gpui::black()),
-        Backdrop::White => square.bg(gpui::white()),
-        Backdrop::Color(c) => square.bg(gpui::rgb(c)),
-        // The checkerboard's own two greys, four squares.
-        Backdrop::Checkerboard => {
-            let (light, dark) = (gpui::rgb(0x999999), gpui::rgb(0x666666));
-            let row = |a, b| div().flex().child(div().size(px(6.)).bg(a)).child(div().size(px(6.)).bg(b));
-            square.flex().flex_col().child(row(light, dark)).child(row(dark, light))
-        }
-    }
-}
-
-/// A background's name in the list; the default says which it is.
-fn backdrop_choice_label(
-    value: Option<crate::engine::Backdrop>,
-    default: crate::engine::Backdrop,
-    custom: u32,
-) -> String {
-    use crate::engine::Backdrop;
-    let name = |b: Backdrop| match b {
-        Backdrop::Black => "Black".to_owned(),
-        Backdrop::White => "White".to_owned(),
-        Backdrop::Checkerboard => "Checkerboard".to_owned(),
-        Backdrop::Color(_) => format!("Color #{custom:06X}"),
-    };
-    match value {
-        None => format!("Default ({})", name(default)),
-        Some(b) => name(b),
-    }
-}
 
 /// The holds offered for a sequence's last picture (ms).
 const HOLDS: [u32; 7] = [0, 250, 500, 1000, 2000, 5000, 10000];

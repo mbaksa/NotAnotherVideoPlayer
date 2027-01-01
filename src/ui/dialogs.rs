@@ -1744,6 +1744,52 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
+        let leading = leading_icon.map(|leading| icon(leading, px(14.), t.text).into_any_element());
+        self.menu_choice_with(id, label, leading, items, cx)
+    }
+
+    /// The background chosen for transparent parts: a list with each
+    /// one's square before its name (`backdrops`), the same wherever a
+    /// background is chosen. `color`: Color's.
+    pub(super) fn backdrop_choice(
+        &self,
+        id: &str,
+        current: crate::engine::Backdrop,
+        color: u32,
+        set: impl Fn(&mut Self, crate::engine::Backdrop, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let swatch = super::backdrops::swatch(current, self.theme).into_any_element();
+        let set = std::rc::Rc::new(set);
+        self.menu_choice_with(
+            id,
+            super::backdrops::name(current),
+            Some(swatch),
+            move |_| {
+                super::backdrops::choices(color)
+                    .into_iter()
+                    .map(|choice| {
+                        let set = set.clone();
+                        M::action(super::backdrops::name(choice), move |this, _, cx| set(this, choice, cx))
+                            .selected(super::backdrops::same(choice, current))
+                            .backdrop_swatch(choice)
+                    })
+                    .collect()
+            },
+            cx,
+        )
+    }
+
+    /// `menu_choice` with any element before the label.
+    fn menu_choice_with(
+        &self,
+        id: &str,
+        label: String,
+        leading: Option<AnyElement>,
+        items: impl Fn(&Self) -> Vec<M> + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
         let anchor = std::rc::Rc::new(std::cell::Cell::new(gpui::point(px(0.), px(0.))));
         let click_anchor = anchor.clone();
         div()
@@ -1761,7 +1807,7 @@ impl PlayerView {
             .border_color(t.border)
             .cursor_pointer()
             .hover(|s| s.bg(t.hover))
-            .when_some(leading_icon, |d, leading| d.child(icon(leading, px(14.), t.text)))
+            .children(leading)
             .child(div().flex_1().truncate().text_size(px(13.)).child(label))
             .child(icon(Icon::DropDown, px(12.), t.text_dim))
             .child(
@@ -6293,15 +6339,10 @@ impl PlayerView {
                     .child(self.row(
                         "Behind transparent images",
                         Some("What shows through the transparent parts of images (and of videos with an alpha channel); each sequence can have its own in its right-click panel"),
-                        self.choice(
+                        self.backdrop_choice(
                             "backdrop",
-                            vec![
-                                ("Black".into(), crate::engine::Backdrop::Black),
-                                ("White".into(), crate::engine::Backdrop::White),
-                                ("Checkerboard".into(), crate::engine::Backdrop::Checkerboard),
-                                ("Color".into(), crate::engine::Backdrop::Color(s.backdrop_color)),
-                            ],
                             s.backdrop,
+                            s.backdrop_color,
                             |t, v, cx| {
                                 t.settings.backdrop = v;
                                 t.apply_settings(cx);

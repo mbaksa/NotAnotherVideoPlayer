@@ -14,6 +14,15 @@ use std::rc::Rc;
 
 pub type MenuFn = Rc<dyn Fn(&mut PlayerView, &mut Window, &mut Context<PlayerView>)>;
 
+/// The square before a menu item's label.
+#[derive(Clone, Copy)]
+pub enum Swatch {
+    /// Two colors, upper and lower half.
+    Halves(u32, u32),
+    /// What shows behind transparent parts.
+    Backdrop(crate::engine::Backdrop),
+}
+
 #[derive(Clone)]
 pub enum MenuItem {
     Action {
@@ -26,7 +35,7 @@ pub enum MenuItem {
         run: MenuFn,
         chapter_thumbnail: Option<(crate::engine::MediaSource, crate::engine::TrackId, f64, f64)>,
         /// A color square before the label: (upper half, lower half).
-        swatch: Option<(u32, u32)>,
+        swatch: Option<Swatch>,
     },
     Submenu {
         label: SharedString,
@@ -58,7 +67,14 @@ impl MenuItem {
     /// A color square before the label (`top` and `bottom` halves).
     pub fn swatch(mut self, top: u32, bottom: u32) -> Self {
         if let MenuItem::Action { swatch, .. } = &mut self {
-            *swatch = Some((top, bottom));
+            *swatch = Some(Swatch::Halves(top, bottom));
+        }
+        self
+    }
+    /// A square of what shows behind transparent parts before the label.
+    pub fn backdrop_swatch(mut self, backdrop: crate::engine::Backdrop) -> Self {
+        if let MenuItem::Action { swatch, .. } = &mut self {
+            *swatch = Some(Swatch::Backdrop(backdrop));
         }
         self
     }
@@ -1346,8 +1362,8 @@ impl PlayerView {
                                 |preview| preview.element_with_look(88., 50., self.thumbnails.timeline_look()),
                             ))
                         })
-                        .when_some(*swatch, |d, (top, bottom)| {
-                            d.child(
+                        .when_some(*swatch, |d, swatch| match swatch {
+                            Swatch::Halves(top, bottom) => d.child(
                                 div()
                                     .size(px(14.))
                                     .flex_none()
@@ -1359,7 +1375,8 @@ impl PlayerView {
                                     .border_color(theme.border)
                                     .child(div().flex_1().w_full().bg(gpui::rgb(top)))
                                     .child(div().flex_1().w_full().bg(gpui::rgb(bottom))),
-                            )
+                            ),
+                            Swatch::Backdrop(b) => d.child(super::backdrops::swatch(b, theme)),
                         })
                         .child(div().flex_1().truncate().child(label.clone()))
                         .when_some(shortcut.clone(), |d, sc| d.child(div().text_size(px(11.)).opacity(0.65).child(sc)))

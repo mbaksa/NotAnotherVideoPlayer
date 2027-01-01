@@ -368,7 +368,12 @@ fn persist_selection(
                 image = image.thumbnail(spec.width, spec.height);
             }
             let mut jpeg = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&image.into_rgb8())?;
+            if crate::engine::alpha::any_transparent(image.as_bytes()) {
+                // Transparent: kept with its alpha, as the caches keep it.
+                image.write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Png)?;
+            } else {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&image.into_rgb8())?;
+            }
             (key.spec(), sample.time, jpeg)
         }
         (Err(err), None) => return Err(err),
