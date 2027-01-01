@@ -882,6 +882,7 @@ impl PlayerView {
             Some(Level::Camera(_)) => Icon::Camera,
             Some(Level::Sequence(_)) => Icon::CameraGrid,
             Some(Level::Playlist(_)) => Icon::ScopePlaylist,
+            Some(Level::Collection(_)) => Icon::ScopeCollection,
             None => Icon::Everything,
         }
     }
@@ -906,6 +907,10 @@ impl PlayerView {
         if let Some((id, name)) = store.playlist() {
             let name = if name.is_empty() { "this playlist".to_owned() } else { format!("Playlist “{name}”") };
             levels.push((name, Level::Playlist(id.clone())));
+        }
+        if let Some((id, name)) = store.collection() {
+            let name = if name.is_empty() { "this collection".to_owned() } else { format!("Collection “{name}”") };
+            levels.push((name, Level::Collection(id.clone())));
         }
         levels
     }

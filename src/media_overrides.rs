@@ -1,7 +1,7 @@
 //! Settings for particular media, inherited down a chain: a file takes its
 //! own, else its folder's (the nearest folder above it with one), else its
 //! camera's in the sequence it plays in, else that sequence's, else the
-//! playlist's, else the general setting. At each level a value is either
+//! playlist's, else its collection's, else the general (global) setting. At each level a value is either
 //! set or inherited. Kept in `media-overrides.json` in the config folder
 //! (never next to the user's files, which NAVP doesn't write to).
 //!
@@ -61,6 +61,8 @@ pub enum Level {
     Sequence(String),
     /// A playlist: its id.
     Playlist(String),
+    /// A collection (of playlists): its id.
+    Collection(String),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -71,12 +73,16 @@ pub struct Store {
     cameras: BTreeMap<String, Overrides>,
     sequences: BTreeMap<String, Overrides>,
     playlists: BTreeMap<String, Overrides>,
+    collections: BTreeMap<String, Overrides>,
     /// The camera each file plays as in the sequence open now.
     #[serde(skip)]
     in_sequence: HashMap<PathBuf, String>,
     /// The playlist playing now: its id and name.
     #[serde(skip)]
     playlist: Option<(String, String)>,
+    /// The collection the playlist playing is in: its id and name.
+    #[serde(skip)]
+    collection: Option<(String, String)>,
 }
 
 pub type Shared = Arc<parking_lot::RwLock<Store>>;
@@ -109,6 +115,7 @@ impl Store {
             Level::Camera(k) => self.cameras.get(k),
             Level::Sequence(k) => self.sequences.get(k),
             Level::Playlist(k) => self.playlists.get(k),
+            Level::Collection(k) => self.collections.get(k),
         }
         .cloned()
         .unwrap_or_default()
@@ -128,6 +135,7 @@ impl Store {
             Level::Camera(k) => put(&mut self.cameras, k.clone(), value),
             Level::Sequence(k) => put(&mut self.sequences, k.clone(), value),
             Level::Playlist(k) => put(&mut self.playlists, k.clone(), value),
+            Level::Collection(k) => put(&mut self.collections, k.clone(), value),
         }
     }
 
@@ -138,6 +146,16 @@ impl Store {
 
     pub fn playlist(&self) -> Option<&(String, String)> {
         self.playlist.as_ref()
+    }
+
+    /// The collection of the playlist playing (`None`: none, or a
+    /// temporary session), its id and name.
+    pub fn set_collection(&mut self, collection: Option<(String, String)>) {
+        self.collection = collection;
+    }
+
+    pub fn collection(&self) -> Option<&(String, String)> {
+        self.collection.as_ref()
     }
 
     /// Which camera each file of the sequence open now plays as (empty: none open).
@@ -166,6 +184,7 @@ impl Store {
             Level::Camera(_) => 2,
             Level::Sequence(_) => 3,
             Level::Playlist(_) => 4,
+            Level::Collection(_) => 5,
         };
         match level {
             Level::File(_) => chain.extend(folders.cloned()),
@@ -188,6 +207,11 @@ impl Store {
             && let Some(playlist) = self.playlist.as_ref().and_then(|(id, _)| self.playlists.get(id))
         {
             chain.push(playlist.clone());
+        }
+        if rank < 5
+            && let Some(collection) = self.collection.as_ref().and_then(|(id, _)| self.collections.get(id))
+        {
+            chain.push(collection.clone());
         }
         chain
     }
@@ -288,5 +312,18 @@ mod tests {
         // Back to inherited: removed from the store.
         s.set(&Level::File(file.clone()), Overrides::default());
         assert!(s.files.is_empty());
+        // A collection sits above the playlist, under the global setting.
+        s.set(&Level::Sequence("seq".into()), Overrides::default());
+        s.set(&Level::Camera(camera_key("seq", "Side")), Overrides::default());
+        s.set(&Level::Folder("/v/Concert".into()), Overrides::default());
+        s.set(&Level::Folder("/v/Concert/Side".into()), Overrides::default());
+        s.set_playlist(Some(("p".into(), "P".into())));
+        s.set_collection(Some(("c".into(), "C".into())));
+        let deint = |d| Overrides { deinterlace: Some(d), ..Default::default() };
+        s.set(&Level::Collection("c".into()), deint(Deinterlace::On));
+        assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::On));
+        s.set(&Level::Playlist("p".into()), deint(Deinterlace::Off));
+        assert_eq!(s.effective(&file).deinterlace, Some(Deinterlace::Off));
+        assert_eq!(s.inherited(&file, &Level::Playlist("p".into())).deinterlace, Some(Deinterlace::On));
     }
 }

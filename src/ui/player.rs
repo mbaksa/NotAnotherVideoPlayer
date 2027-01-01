@@ -2089,6 +2089,14 @@ impl PlayerView {
         if self.media_overrides.read().playlist() != playlist.as_ref() {
             self.media_overrides.write().set_playlist(playlist);
         }
+        // And its collection.
+        let collection = self.playlist_library.collection_id().map(|id| {
+            let name = self.playlist_library.replay_collection_name(id);
+            (id.to_string(), name)
+        });
+        if self.media_overrides.read().collection() != collection.as_ref() {
+            self.media_overrides.write().set_collection(collection);
+        }
         if self.sequence.is_some() {
             self.sequence_tick(cx);
             cx.notify();

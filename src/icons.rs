@@ -126,6 +126,9 @@ pub enum Icon {
     Everything,
     /// Renaming (a pencil).
     Rename,
+    /// A setting taken from the level above (to the right in the levels'
+    /// row): NAVP's own, an arrow to the right out of a bar.
+    Inherit,
 }
 
 impl Icon {
@@ -218,6 +221,7 @@ impl Icon {
             Camera => "camera-video",
             Everything => "globe",
             Rename => "document-edit",
+            Inherit => "navp-inherit",
             Copy => "edit-copy",
         }
     }
@@ -369,6 +373,7 @@ const ALL: &[Icon] = &[
     Icon::Camera,
     Icon::Everything,
     Icon::Rename,
+    Icon::Inherit,
     Icon::Detach,
 ];
 
@@ -578,6 +583,10 @@ impl AssetSource for Assets {
             if name == "navp-audio-follows-video" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="11.5" y="2.5" width="10" height="8" rx="1.2"/><path d="M2.5 15.5h2.5l3.5-3v9l-3.5-3H2.5z" fill="currentColor"/><path d="M11.5 6.5H7a2 2 0 0 0-2 2v2"/><path d="M3 9l2 2 2-2"/><path d="M12 14.5a3.5 3.5 0 0 1 0 5"/></svg>"#)));
             }
+            // A setting from the level to the right: an arrow out of a bar.
+            if name == "navp-inherit" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5v14"/><path d="M8 12h12.5"/><path d="M15.5 7l5 5-5 5"/></svg>"#)));
+            }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
@@ -671,6 +680,7 @@ impl AssetSource for Assets {
             "navp-pip",
             "navp-audio-follows-video",
             "navp-skip-gaps",
+            "navp-inherit",
             "navp-sync-target",
             "navp-clock-target",
             "navp-grid-recording",
