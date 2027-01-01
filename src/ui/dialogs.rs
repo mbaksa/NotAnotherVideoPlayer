@@ -340,6 +340,7 @@ impl PlayerView {
                     let i = self.input(k, ph, window, cx);
                     i.update(cx, |i, cx| i.set_text(v, cx));
                 }
+                self.seed_period_inputs(window, cx);
                 self.refresh_audio_devices(cx);
                 self.capturing_key = None;
                 if tab == SHORTCUTS_TAB {
@@ -550,6 +551,9 @@ impl PlayerView {
 
     pub fn on_input_changed(&mut self, key: &'static str, cx: &mut Context<Self>) {
         let text = self.inputs.get(key).map(|i| i.read(cx).text()).unwrap_or_default();
+        if self.period_input_changed(key, &text, cx) {
+            return;
+        }
         match key {
             "collection_filter" => {
                 // Keep the selected playlist and its browse cache while it still matches.
@@ -1942,6 +1946,10 @@ impl PlayerView {
 
     pub(super) fn input_box(&self, key: &'static str) -> AnyElement {
         self.input_box_width(key, 220.)
+    }
+
+    pub(super) fn input_box_sized(&self, key: &'static str, width: f32) -> AnyElement {
+        self.input_box_width(key, width)
     }
 
     fn input_box_width(&self, key: &'static str, width: f32) -> AnyElement {
@@ -6551,31 +6559,14 @@ impl PlayerView {
                         self.input_box("audio_langs"),
                     ))
                     .child(self.section("Loudness"))
-                    .child(self.row(
-                        "Normalized files play at",
-                        Some(
-                            "Files are measured once (with their waveform, or when first played) and played at this \
-                             loudness. Each file, folder, playlist… can play as recorded or at a gain of its own \
-                             instead: Audio › Sound Level…",
-                        ),
-                        self.choice(
-                            "loudness-target",
-                            vec![
-                                ("−14 LUFS (streaming services)".into(), -14i32),
-                                ("−16 LUFS (podcasts, Apple)".into(), -16),
-                                ("−18 LUFS".into(), -18),
-                                ("−23 LUFS (EBU R128 broadcast)".into(), -23),
-                                ("−24 LUFS (ATSC A/85)".into(), -24),
-                            ],
-                            s.loudness_target.round() as i32,
-                            |t, v, cx| {
-                                t.settings.loudness_target = v as f32;
-                                t.apply_settings(cx);
-                                t.media_settings_changed(cx);
-                            },
-                            cx,
-                        ),
+                    .child(div().pb_1().text_size(px(12.)).text_color(self.theme.text_dim).child(
+                        "Files are measured once (with their waveform, or when first played) and played at the \
+                             loudness of the period of the day (−14 LUFS: streaming services, −23: EBU R128 \
+                             broadcast). Each file, folder, playlist… can play as recorded, with its full range or \
+                             at a gain of its own instead: Audio › Sound Level…. Only playback: exports and a \
+                             sequence's clips play as recorded.",
                     ))
+                    .children(self.periods_editor(cx))
                     .child(self.row(
                         "The limiter may press peaks by",
                         Some(
@@ -7771,17 +7762,6 @@ impl PlayerView {
                         fx.normalize,
                         |this, _| {
                             this.settings.audio_fx.normalize = !this.settings.audio_fx.normalize;
-                            this.player.set_audio_fx(this.settings.audio_fx.clone());
-                        },
-                        cx,
-                    ))
-                    .child(self.toggle_row(
-                        "fxnight",
-                        "Night mode",
-                        Some("Compresses loud effects so dialogue stays audible"),
-                        fx.night_mode,
-                        |this, _| {
-                            this.settings.audio_fx.night_mode = !this.settings.audio_fx.night_mode;
                             this.player.set_audio_fx(this.settings.audio_fx.clone());
                         },
                         cx,

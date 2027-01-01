@@ -1230,6 +1230,14 @@ pub struct Settings {
     pub loudness_target: f32,
     /// How far the limiter may press a normalized file's peaks (dB, 0–12).
     pub loudness_most_limiting: f32,
+    /// The day's periods with their loudness and range (empty: the
+    /// default three, the day at `loudness_target`).
+    pub loudness_periods: Vec<crate::engine::dynamics::Period>,
+    /// Whether the clock picks the period (else the first always).
+    pub loudness_by_time: bool,
+    /// A period chosen by hand (Audio menu) and until when (seconds since
+    /// 1970: the next period's start).
+    pub loudness_period_chosen: Option<(String, i64)>,
     /// The strip above the seek bar showing how a file plays normalized:
     /// its loudness over time against the target, and the limiter's work.
     pub show_normalization_strip: bool,
@@ -1581,6 +1589,9 @@ impl Default for Settings {
             leveling: Default::default(),
             loudness_target: -14.0,
             loudness_most_limiting: crate::engine::loudness::DEFAULT_MOST_LIMITING,
+            loudness_periods: Vec::new(),
+            loudness_by_time: true,
+            loudness_period_chosen: None,
             show_normalization_strip: false,
             show_limiter_meter: true,
             creative_lut_folder: None,
@@ -1748,6 +1759,18 @@ fn sub_lang_prefs(own: &str) -> Vec<String> {
 }
 
 impl Settings {
+    /// The day's periods, sorted by start (the default three when none
+    /// are set).
+    pub fn loudness_periods(&self) -> Vec<crate::engine::dynamics::Period> {
+        let mut p = if self.loudness_periods.is_empty() {
+            crate::engine::dynamics::default_periods(self.loudness_target.clamp(-31.0, -5.0))
+        } else {
+            self.loudness_periods.clone()
+        };
+        p.sort_by_key(|p| p.start);
+        p
+    }
+
     /// How far the limiter may press peaks, within 0–12 dB.
     pub fn loudness_most_limiting(&self) -> f32 {
         self.loudness_most_limiting.clamp(0.0, crate::engine::loudness::MOST_LIMITING)
@@ -1905,8 +1928,10 @@ impl Settings {
             creative_style: self.creative_style.clone(),
             picture: self.picture_adjust.clone(),
             leveling: self.leveling,
-            loudness_target: self.loudness_target.clamp(-31.0, -5.0),
             loudness_most_limiting: self.loudness_most_limiting(),
+            loudness_periods: self.loudness_periods(),
+            loudness_by_time: self.loudness_by_time,
+            loudness_period_chosen: self.loudness_period_chosen.clone(),
             lut_dir: lut_dir(),
             ..EngineConfig::default()
         }

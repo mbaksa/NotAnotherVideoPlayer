@@ -129,21 +129,16 @@ fn leveling_set_global(s: &mut Settings, v: Option<Leveling>) {
 }
 fn leveling_describe(v: &PlayerView, l: &Leveling) -> String {
     match l {
-        Leveling::Normalized => format!("Normalized ({} LUFS)", fmt_db(v.settings.loudness_target)),
+        Leveling::Normalized => match v.loudness_period_now() {
+            Some(p) => format!("Normalized (by the time of day; now {} LUFS)", fmt_db(p.target)),
+            None => "Normalized".to_owned(),
+        },
+        Leveling::NormalizedFull => "Normalized, full dynamics always".to_owned(),
         Leveling::AsRecorded => "As recorded".to_owned(),
         Leveling::Gain { db } => format!("{} dB", fmt_db(*db)),
     }
 }
-/// A number of decibels with its sign, a minus sign proper.
-fn fmt_db(db: f32) -> String {
-    let rounded = (db * 10.0).round() / 10.0;
-    let text = if rounded.fract() == 0.0 { format!("{:.0}", rounded.abs()) } else { format!("{:.1}", rounded.abs()) };
-    match rounded {
-        r if r > 0.0 => format!("+{text}"),
-        r if r < 0.0 => format!("\u{2212}{text}"),
-        _ => text,
-    }
-}
+use super::normalization::fmt_db;
 const LEVELING: Inherited<Leveling> = Inherited {
     a: "a sound level",
     the: "the sound level",
@@ -171,21 +166,6 @@ impl PlayerView {
             Some(crate::engine::MediaSource::File(p)) => Some(p.clone()),
             _ => None,
         })
-    }
-
-    /// The playing file's measured loudness and the gain normalizing gives
-    /// it, once measured.
-    fn playing_loudness(&self) -> Option<(crate::engine::loudness::Loudness, f32)> {
-        let (file, stream) = self.sequence_chosen_player().with_state(|s| {
-            let Some(crate::engine::MediaSource::File(p)) = &s.source else { return None };
-            let Some(crate::engine::TrackId::Stream(i)) = s.selected.audio else { return None };
-            Some((p.clone(), i))
-        })?;
-        let l = crate::engine::loudness::cached(&file, stream, &self.settings.thumbnail_cache_dir())?;
-        Some((
-            l,
-            crate::engine::loudness::gain_db(l, self.settings.loudness_target, self.settings.loudness_most_limiting()),
-        ))
     }
 
     fn interpret_chosen(&self, which: Which) -> &Chosen {
@@ -383,6 +363,8 @@ impl PlayerView {
                 let mut items = vec![
                     M::action(leveling_describe(this, &Leveling::Normalized), action(Leveling::Normalized))
                         .selected(own == Some(&Leveling::Normalized)),
+                    M::action(leveling_describe(this, &Leveling::NormalizedFull), action(Leveling::NormalizedFull))
+                        .selected(own == Some(&Leveling::NormalizedFull)),
                     M::action("As recorded", action(Leveling::AsRecorded)).selected(own == Some(&Leveling::AsRecorded)),
                     M::Separator,
                 ];
@@ -394,25 +376,20 @@ impl PlayerView {
             },
             cx,
         );
-        let measured = self.playing_loudness().map(|(l, gain)| {
+        let measured = self.playing_normalization().and_then(|p| {
+            let l = p.loudness?;
             let text = if l.lufs <= -70.0 {
                 "This file: silent".to_owned()
             } else {
-                // Peaks the gain lifts over −1 dBTP are pressed by the limiter.
-                let pressed = l.peak_db + gain + 1.0;
                 format!(
-                    "This file: {} LUFS, true peak {} dBTP; normalized it plays {} dB{}",
+                    "This file: {} LUFS, true peak {} dBTP; it plays {} dB{}",
                     fmt_db(l.lufs),
                     fmt_db(l.peak_db),
-                    fmt_db(gain),
-                    if pressed > 0.05 {
-                        format!(", its peaks limited by up to {pressed:.1} dB")
-                    } else {
-                        String::new()
-                    }
+                    fmt_db(p.leveled.gain),
+                    if p.leveled.curve.is_some() { ", ridden to narrow its range" } else { "" }
                 )
             };
-            div().pt_1().text_size(px(11.)).text_color(self.theme.text_dim).child(text)
+            Some(div().pt_1().text_size(px(11.)).text_color(self.theme.text_dim).child(text))
         });
         // A sound file: its sound alone (nothing to do with pictures).
         let pictures = self.sequence_chosen_player().with_state(|s| s.source.is_none() || s.video.is_some());
@@ -433,6 +410,6 @@ impl PlayerView {
             .children(measured)
             .children(self.normalization_summary());
         // Tabs, then the sections (heading, levels, status, list), the measurement.
-        (body.into_any_element(), 40. + sections * 122. + 36. + 90.)
+        (body.into_any_element(), 40. + sections * 122. + 36. + 150.)
     }
 }

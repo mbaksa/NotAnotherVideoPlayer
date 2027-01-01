@@ -7,6 +7,7 @@
 //! gain the engine plays the file with.
 
 use super::player::PlayerView;
+use crate::engine::dynamics::{self, Leveled, Period};
 use crate::engine::loudness::{self, Leveling, Levels, Limiting, Loudness};
 use gpui::*;
 use std::path::PathBuf;
@@ -24,34 +25,41 @@ const ABOVE: f32 = 6.0;
 /// What the limiter's full height stands for (dB).
 const PRESS_RANGE: f32 = 12.0;
 
-/// How the file playing plays: measured, leveled, limited.
+/// How the file playing plays: measured, leveled (`dynamics::level`, as
+/// the engine does), limited.
 #[derive(Clone)]
 pub(super) struct Playing {
     pub loudness: Option<Loudness>,
     pub levels: Option<Arc<Levels>>,
-    /// The gain it plays with (dB), whether the limiter is on, the target
-    /// (LUFS; normalized files) and the leveling in force.
-    pub gain: f32,
-    pub limits: bool,
-    pub target: f32,
+    pub leveled: Leveled,
     pub leveling: Leveling,
     pub duration: f64,
+    /// Played as a clip of the open sequence (as recorded unless set).
+    pub in_sequence: bool,
 }
 
 impl Playing {
-    /// The limiter's work over the whole file, and the loudness range.
+    /// The limiter's work over the whole file, and the loudness range (as
+    /// measured, and as played).
     pub fn summary(&self) -> Option<(Limiting, Option<f32>)> {
         let levels = self.levels.as_ref()?;
-        let limiting = if self.limits { levels.limiting(self.gain) } else { Limiting::default() };
+        let limiting = if self.leveled.limits { levels.limiting(|i| self.leveled.at(i)) } else { Limiting::default() };
         Some((limiting, levels.range()))
+    }
+
+    /// The range as ridden (LU), when ridden.
+    pub fn ridden_range(&self) -> Option<f32> {
+        let levels = self.levels.as_ref()?;
+        let curve = self.leveled.curve.as_ref()?;
+        levels.ridden(curve).range()
     }
 }
 
-/// The last worked out, by (file, stream, settings generation, target,
-/// most limiting).
+/// The last worked out, by (file, stream, settings generation, settings
+/// that change it, the period).
 #[derive(Default)]
 pub(super) struct Memo {
-    key: Option<(PathBuf, usize, u64, i32, i32)>,
+    key: Option<(PathBuf, usize, u64, String, Option<String>)>,
     made: Option<Playing>,
 }
 
@@ -66,17 +74,28 @@ impl PlayerView {
         })
     }
 
+    /// The period of the day in force now.
+    pub(super) fn loudness_period_now(&self) -> Option<Period> {
+        dynamics::period_for(
+            &self.settings.loudness_periods(),
+            self.settings.loudness_by_time,
+            self.settings.loudness_period_chosen.as_ref(),
+            dynamics::unix_now(),
+        )
+    }
+
     /// How the file playing plays (measured in the background if need be:
     /// the settings' generation moves on when it is done).
     pub(super) fn playing_normalization(&self) -> Option<Playing> {
         let (file, stream, duration) = self.normalized_file()?;
-        let (target, most) = (self.settings.loudness_target, self.settings.loudness_most_limiting());
+        let period = self.loudness_period_now();
+        let most = self.settings.loudness_most_limiting();
         let key = (
             file.clone(),
             stream,
             crate::engine::media_settings::generation(),
-            (target * 10.0) as i32,
-            (most * 10.0) as i32,
+            format!("{most}"),
+            period.as_ref().map(|p| format!("{p:?}")),
         );
         {
             let memo = self.normalization.borrow();
@@ -86,14 +105,11 @@ impl PlayerView {
         }
         let dir = self.settings.thumbnail_cache_dir();
         let leveling = crate::engine::media_settings::resolve(&file).leveling.unwrap_or(self.settings.leveling);
+        let in_sequence = self.media_overrides.read().in_open_sequence(&file);
         let loudness = loudness::cached(&file, stream, &dir);
         let levels = loudness::levels_or_measure(&file, stream, &dir).map(Arc::new);
-        let (gain, limits) = match leveling {
-            Leveling::AsRecorded => (0.0, false),
-            Leveling::Gain { db } => (db.clamp(-40.0, 24.0), true),
-            Leveling::Normalized => (loudness.map_or(0.0, |l| loudness::gain_db(l, target, most)), true),
-        };
-        let made = Playing { loudness, levels, gain, limits, target, leveling, duration };
+        let leveled = dynamics::level(leveling, loudness, levels.as_deref(), period.as_ref(), most);
+        let made = Playing { loudness, levels, leveled, leveling, duration, in_sequence };
         *self.normalization.borrow_mut() = Memo { key: Some(key), made: Some(made.clone()) };
         Some(made)
     }
@@ -133,8 +149,23 @@ impl PlayerView {
         let t = self.theme;
         let (limiting, range) = playing.summary().unzip();
         let mut lines = Vec::new();
+        if let Some(p) = playing
+            .leveled
+            .period
+            .as_ref()
+            .filter(|_| matches!(playing.leveling, Leveling::Normalized | Leveling::NormalizedFull))
+        {
+            let range = match (playing.leveling, p.range) {
+                (Leveling::Normalized, Some(r)) => format!(", range at most {r:.0} LU"),
+                _ => ", full range".to_owned(),
+            };
+            lines.push(format!("{}: {} LUFS{range}", p.name, fmt_db(p.target)));
+        }
+        if playing.in_sequence {
+            lines.push("A sequence's clip: as recorded unless it, its camera or the sequence set a level".to_owned());
+        }
         if let Some(l) = limiting {
-            lines.push(if !playing.limits {
+            lines.push(if !playing.leveled.limits {
                 "The limiter is off (as recorded)".to_owned()
             } else if l.most < 0.05 {
                 "The limiter never presses this file".to_owned()
@@ -149,7 +180,10 @@ impl PlayerView {
             });
         }
         if let Some(Some(r)) = range {
-            lines.push(format!("Loudness range {r:.1} LU (quieter and louder passages this far apart)"));
+            lines.push(match playing.ridden_range() {
+                Some(now) => format!("Loudness range {r:.1} LU, played narrowed to {now:.1} LU"),
+                None => format!("Loudness range {r:.1} LU (quieter and louder passages this far apart)"),
+            });
         }
         let graph =
             div().mt_1().h(px(44.)).w_full().rounded(px(3.)).bg(t.surface_alt).overflow_hidden().child(
@@ -170,6 +204,17 @@ impl PlayerView {
                 }))
                 .children(lines.into_iter().map(|l| div().pt_1().text_size(px(11.)).text_color(t.text_dim).child(l))),
         )
+    }
+}
+
+/// A number of decibels with its sign, a minus sign proper.
+pub(super) fn fmt_db(db: f32) -> String {
+    let rounded = (db * 10.0).round() / 10.0;
+    let text = if rounded.fract() == 0.0 { format!("{:.0}", rounded.abs()) } else { format!("{:.1}", rounded.abs()) };
+    match rounded {
+        r if r > 0.0 => format!("+{text}"),
+        r if r < 0.0 => format!("\u{2212}{text}"),
+        _ => text,
     }
 }
 
@@ -207,9 +252,10 @@ fn paint_strip(window: &mut Window, b: Bounds<Pixels>, playing: Option<&Playing>
     let to = (f32::from(mask.right() - b.left())).min(width).ceil();
     // The played loudness's range: the target (normalized) or the file's
     // own loudness raised by the gain.
+    let target = p.leveled.period.as_ref().map_or(-14.0, |q| q.target);
     let reference = match p.leveling {
-        Leveling::Normalized => p.target,
-        _ => p.loudness.map_or(p.target, |l| l.lufs + p.gain),
+        Leveling::Normalized | Leveling::NormalizedFull => target,
+        _ => p.loudness.map_or(target, |l| l.lufs + p.leveled.gain),
     };
     let y_of = |lufs: f32| loud_h * (1.0 - ((lufs - (reference - BELOW)) / (BELOW + ABOVE)).clamp(0.0, 1.0));
     let target_y = y_of(reference);
@@ -232,10 +278,14 @@ fn paint_strip(window: &mut Window, b: Bounds<Pixels>, playing: Option<&Playing>
         if lo >= hi {
             break;
         }
-        let energy = (lo..hi).map(|i| levels.energy(i)).sum::<f64>() / (hi - lo) as f64;
+        // As played: each stretch with its own gain (the ride).
+        let energy = (lo..hi)
+            .map(|i| levels.energy(i) * 10f64.powf(f64::from(p.leveled.at(i) - p.leveled.gain) / 10.0))
+            .sum::<f64>()
+            / (hi - lo) as f64;
         let col_x = b.left() + px(x);
         if energy > 0.0 {
-            let lufs = (-0.691 + 10.0 * energy.log10()) as f32 + p.gain;
+            let lufs = (-0.691 + 10.0 * energy.log10()) as f32 + p.leveled.gain;
             let y = y_of(lufs);
             if y < loud_h {
                 let top = y.max(target_y);
@@ -251,10 +301,10 @@ fn paint_strip(window: &mut Window, b: Bounds<Pixels>, playing: Option<&Playing>
                 }
             }
         }
-        if p.limits {
+        if p.leveled.limits {
             let a = a.min(levels.len() - 1);
             let b_end = ((f64::from(x + 1.0) * per_px).ceil() as usize).clamp(a + 1, levels.len());
-            let pressed = (a..b_end).map(|i| levels.pressed(i, p.gain)).fold(0f32, f32::max);
+            let pressed = (a..b_end).map(|i| levels.pressed(i, p.leveled.at(i))).fold(0f32, f32::max);
             if pressed > 0.05 {
                 let h = (pressed / PRESS_RANGE).clamp(0.0, 1.0) * press_h;
                 let color = if pressed > 6.0 { t.danger } else { amber };

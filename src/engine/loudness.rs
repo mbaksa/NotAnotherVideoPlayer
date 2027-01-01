@@ -12,9 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case")]
 pub enum Leveling {
-    /// At the loudness chosen in Preferences (`EngineConfig::loudness_target`).
+    /// At the loudness of the period of the day (`dynamics::Period`), with
+    /// its dynamics (a wide range narrowed in the evening, at night).
     #[default]
     Normalized,
+    /// At the period's loudness, its whole range always kept (concerts,
+    /// films one wants as made).
+    NormalizedFull,
     /// As it was recorded.
     AsRecorded,
     /// This much louder (dB; negative: quieter) than recorded.
@@ -87,6 +91,16 @@ impl Levels {
         self.loud.is_empty()
     }
 
+    /// Whether anything is heard in stretch `i`.
+    pub fn heard(&self, i: usize) -> bool {
+        self.loud.get(i).is_some_and(|&q| q > 0)
+    }
+
+    #[cfg(test)]
+    pub fn push_for_test(&mut self, lufs: f64, peak_db: f32) {
+        self.push(lufs, peak_db);
+    }
+
     fn push(&mut self, lufs: f64, peak_db: f32) {
         self.loud.push(((lufs + 70.0) * 2.0).round().clamp(0.0, 255.0) as u8);
         self.peak.push(((peak_db + 48.0) * 4.0).round().clamp(0.0, 255.0) as u8);
@@ -111,9 +125,9 @@ impl Levels {
         if q == 0 { 0.0 } else { (self.peak_db(i) + gain - CEILING_DB).max(0.0) }
     }
 
-    /// The limiter's work over the whole file at `gain` dB; time where
-    /// nothing is heard doesn't count.
-    pub fn limiting(&self, gain: f32) -> Limiting {
+    /// The limiter's work over the whole file, each stretch `i` played
+    /// `gain(i)` dB louder; time where nothing is heard doesn't count.
+    pub fn limiting(&self, gain: impl Fn(usize) -> f32) -> Limiting {
         let mut out = Limiting::default();
         let mut heard = 0usize;
         for i in 0..self.len() {
@@ -121,7 +135,7 @@ impl Levels {
                 continue;
             }
             heard += 1;
-            let p = self.pressed(i, gain);
+            let p = self.pressed(i, gain(i));
             out.most = out.most.max(p);
             for (share, over) in out.over.iter_mut().zip([1.0, 3.0, 6.0]) {
                 if p > over {
@@ -131,6 +145,21 @@ impl Levels {
         }
         if heard > 0 {
             out.over.iter_mut().for_each(|s| *s /= heard as f32);
+        }
+        out
+    }
+
+    /// These stretches played `curve` dB louder each (a ride).
+    pub fn ridden(&self, curve: &[f32]) -> Levels {
+        let mut out = Levels::default();
+        for i in 0..self.len() {
+            let g = curve.get(i).copied().unwrap_or(0.0);
+            if self.loud[i] == 0 {
+                out.loud.push(0);
+                out.peak.push(0);
+            } else {
+                out.push(f64::from(f32::from(self.loud[i]) / 2.0 - 70.0 + g), self.peak_db(i) + g);
+            }
         }
         out
     }
@@ -336,13 +365,7 @@ impl Meter {
 
     /// The loudness of everything pushed (gated blocks of 400 ms every 100 ms).
     pub fn finish(&self) -> Loudness {
-        let blocks: Vec<f64> = self.stretches.windows(4).map(|w| w.iter().sum::<f64>() / 4.0).collect();
-        let lufs = |e: f64| -0.691 + 10.0 * e.max(1e-20).log10();
-        let mean = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
-        let audible: Vec<f64> = blocks.iter().copied().filter(|&e| lufs(e) > -70.0).collect();
-        let relative = lufs(mean(&audible)) - 10.0;
-        let gated: Vec<f64> = audible.into_iter().filter(|&e| lufs(e) > relative).collect();
-        let integrated = if gated.is_empty() { -70.0 } else { lufs(mean(&gated)).max(-70.0) };
+        let integrated = integrated(&self.stretches);
         let peak = self.peak.peak;
         let peak_db = if peak > 0.0 { 20.0 * peak.log10() } else { -120.0 };
         Loudness { lufs: integrated as f32, peak_db }
@@ -353,6 +376,19 @@ impl Meter {
     pub fn levels(&self) -> &Levels {
         &self.levels
     }
+}
+
+/// BS.1770 integrated loudness (LUFS, −70 for silence) of 100 ms
+/// stretches' mean squares: blocks of 400 ms every 100 ms, gated at −70
+/// LUFS and 10 LU below their mean.
+pub fn integrated(stretches: &[f64]) -> f64 {
+    let blocks: Vec<f64> = stretches.windows(4).map(|w| w.iter().sum::<f64>() / 4.0).collect();
+    let lufs = |e: f64| -0.691 + 10.0 * e.max(1e-20).log10();
+    let mean = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+    let audible: Vec<f64> = blocks.iter().copied().filter(|&e| lufs(e) > -70.0).collect();
+    let relative = lufs(mean(&audible)) - 10.0;
+    let gated: Vec<f64> = audible.into_iter().filter(|&e| lufs(e) > relative).collect();
+    if gated.is_empty() { -70.0 } else { lufs(mean(&gated)).max(-70.0) }
 }
 
 /// Turns decoded audio frames of any format into the meter's and measures them.
@@ -645,11 +681,11 @@ mod tests {
         assert!((levels.peak_db(10) + 30.0).abs() < 0.3, "{}", levels.peak_db(10));
         assert!((levels.peak_db(50) + 3.0).abs() < 0.3, "{}", levels.peak_db(50));
         // Raised 20 dB: the burst goes 17 dB over full scale, 18 over the ceiling.
-        let limiting = levels.limiting(20.0);
+        let limiting = levels.limiting(|_| 20.0);
         assert!((limiting.most - 18.0).abs() < 0.5, "{limiting:?}");
         // One stretch, or two where the interpolator's delay carries it over.
         assert!((0.0099..=0.0201).contains(&limiting.over[2]), "{limiting:?}");
-        assert_eq!(levels.limiting(0.0).most, 0.0);
+        assert_eq!(levels.limiting(|_| 0.0).most, 0.0);
         // The range: steady reads none, a minute at −30 then one at −20 reads 10 LU.
         let mut steady = Levels::default();
         (0..600).for_each(|_| steady.push(-20.0, -10.0));

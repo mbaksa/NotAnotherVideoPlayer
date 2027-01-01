@@ -39,6 +39,7 @@ mod live_info;
 mod live_playlists;
 mod looks_window;
 mod lossless_cut;
+mod loudness_periods;
 mod marking;
 pub mod media_keys;
 pub mod menu;

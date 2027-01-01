@@ -29,6 +29,7 @@ pub mod color;
 mod decoder;
 mod demux;
 pub mod disc;
+pub mod dynamics;
 pub mod export;
 mod filters;
 pub mod gpu;
@@ -327,6 +328,10 @@ pub struct SessionCtx {
     /// The output's limiter presses peaks over −1 dBFS (the file's loudness
     /// is adjusted: normalized or a gain set by hand).
     pub level_limit: AtomicBool,
+    /// How fast `level_gain` glides to a new value (dB a second), and the
+    /// curve riding the file (`dynamics::Riding`, applied as it is decoded).
+    pub level_glide: AtomicF64,
+    pub level_ride: Mutex<dynamics::Riding>,
     /// `LoadOptions::shape`, or NaN.
     pub shape: AtomicF64,
     /// The file's camera metadata (log curve, gamut), once the demuxer has read it.
@@ -791,6 +796,8 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         audio_stream: AtomicI32::new(-1),
         level_gain: AtomicF64::new(1.0),
         level_limit: AtomicBool::new(false),
+        level_glide: AtomicF64::new(12.0),
+        level_ride: Mutex::new(Default::default()),
         shape: AtomicF64::new(f64::NAN),
         camera: Mutex::new(None),
         color: Mutex::new(None),

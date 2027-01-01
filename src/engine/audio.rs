@@ -8,6 +8,7 @@ mod pw_out;
 use super::av::{self, Frame, ff};
 use super::decoder::{DecodeResult, Decoder};
 use super::filters::Graph;
+use super::loudness::Leveling;
 use super::sync::now;
 use super::types::*;
 use super::{Controls, SessionCtx};
@@ -548,8 +549,9 @@ impl CallbackState {
         };
         let level = match self.level {
             Some((id, now)) if id == ctx.id && now > 0.0 && wanted > 0.0 => {
-                // At most 12 dB a second.
-                let step = 12.0 * (out.len() / self.channels.max(1)) as f32 / self.rate as f32;
+                // At most 12 dB a second (slower for a new period of the day).
+                let glide = ctx.level_glide.get() as f32;
+                let step = glide * (out.len() / self.channels.max(1)) as f32 / self.rate as f32;
                 let (now_db, wanted_db) = (20.0 * now.log10(), 20.0 * wanted.log10());
                 10f32.powf((now_db + (wanted_db - now_db).clamp(-step, step)) / 20.0)
             }
@@ -579,26 +581,36 @@ impl CallbackState {
     }
 }
 
-/// The gain (dB) the session's file plays with: as set for it, or what
-/// brings it to the chosen loudness once it is measured (0 until then);
-/// and whether the limiter presses the peaks (not as recorded).
-fn level_db(ctx: &SessionCtx) -> (f32, bool) {
-    let Some(file) = &ctx.file else { return (0.0, false) };
+/// How the session's file plays (`dynamics::level`): as set for it, or
+/// normalized to the period of the day (gain 0 until it is measured), with
+/// the curve riding a range wider than the period allows; `levels` keeps
+/// its stretches read.
+fn leveled(ctx: &SessionCtx, levels: &mut super::dynamics::LevelsCache) -> super::dynamics::Leveled {
+    let Some(file) = &ctx.file else { return Default::default() };
     let mut cfg = ctx.controls.config.lock().clone();
     super::media_settings::resolve(file).apply(&mut cfg);
-    match cfg.leveling {
-        super::loudness::Leveling::AsRecorded => (0.0, false),
-        super::loudness::Leveling::Gain { db } => (db.clamp(-40.0, 24.0), true),
-        super::loudness::Leveling::Normalized => {
-            let stream = ctx.audio_stream.load(Ordering::Acquire);
-            let db = match (usize::try_from(stream), &cfg.keyframe_cache_dir) {
-                (Ok(stream), Some(dir)) => super::loudness::known_or_measure(file, stream, dir)
-                    .map_or(0.0, |l| super::loudness::gain_db(l, cfg.loudness_target, cfg.loudness_most_limiting)),
-                _ => 0.0,
+    let period = super::dynamics::period_now(&cfg, super::dynamics::unix_now());
+    let stream = usize::try_from(ctx.audio_stream.load(Ordering::Acquire)).ok();
+    let measured = match (stream, &cfg.keyframe_cache_dir) {
+        (Some(stream), Some(dir)) if matches!(cfg.leveling, Leveling::Normalized | Leveling::NormalizedFull) => {
+            let l = super::loudness::known_or_measure(file, stream, dir);
+            let lv = if cfg.leveling == Leveling::Normalized && period.as_ref().is_some_and(|p| p.range.is_some()) {
+                levels.get(file, stream, dir)
+            } else {
+                None
             };
-            (db, true)
+            (l, lv)
         }
-    }
+        _ => (None, None),
+    };
+    super::dynamics::level(cfg.leveling, measured.0, measured.1.as_deref(), period.as_ref(), cfg.loudness_most_limiting)
+}
+
+/// How long a new period of the day takes to come in (`dynamics`).
+const TRANSITION: Duration = Duration::from_secs(120);
+
+fn db_to_gain(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
 }
 
 /// Scales `out` by a gain moving linearly from `from` to `to` across it,
@@ -929,9 +941,6 @@ fn fx_chain(fx: &AudioFx, in_channels: i32) -> Vec<String> {
             }
         }
     }
-    if fx.night_mode {
-        v.push("acompressor=threshold=-24dB:ratio=6:attack=10:release=200:makeup=8dB".into());
-    }
     if fx.normalize {
         v.push("dynaudnorm=f=200:g=11:p=0.9:m=8".into());
     }
@@ -984,20 +993,39 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, tb: ff::AVRational, o
 
     let mut level_gen = u64::MAX;
     let mut level_check = std::time::Instant::now();
+    let mut levels = super::dynamics::LevelsCache::default();
+    let mut playing: Option<super::dynamics::Leveled> = None;
     while ctx.alive() && !stop.load(Ordering::Acquire) {
-        // The file's gain: again when its settings change, and now and then
-        // (a measurement made in the background comes in).
+        // The file's gain and ride: again when its settings change, and now
+        // and then (a measurement made in the background comes in, the
+        // period of the day changes).
         let now_gen = super::media_settings::generation();
         if now_gen != level_gen || level_check.elapsed() > Duration::from_secs(2) {
             level_gen = now_gen;
             level_check = std::time::Instant::now();
-            let (db, limit) = level_db(&ctx);
-            let gain = 10f64.powf(f64::from(db) / 20.0);
-            ctx.level_limit.store(limit, Ordering::Relaxed);
-            if (gain - ctx.level_gain.get()).abs() > 1e-4 {
-                log::debug!("sound level: {:+.1} dB", 20.0 * gain.log10());
+            let now = leveled(&ctx, &mut levels);
+            if playing.as_ref() != Some(&now) {
+                // Another period while playing comes in over two minutes;
+                // anything else at once (the first) or quickly.
+                let (db, over) = match &playing {
+                    None => (12.0, Duration::ZERO),
+                    Some(was) if was.period != now.period => {
+                        (((now.gain - was.gain).abs() / TRANSITION.as_secs_f32()).max(0.01), TRANSITION)
+                    }
+                    Some(_) => (12.0, Duration::from_secs(2)),
+                };
+                log::debug!(
+                    "sound level: {:+.1} dB{}{}",
+                    now.gain,
+                    if now.curve.is_some() { ", ridden" } else { "" },
+                    now.period.as_ref().map(|p| format!(" ({})", p.name)).unwrap_or_default()
+                );
+                ctx.level_glide.set(f64::from(db));
+                ctx.level_limit.store(now.limits, Ordering::Relaxed);
+                ctx.level_gain.set(10f64.powf(f64::from(now.gain) / 20.0));
+                ctx.level_ride.lock().set(now.curve.clone(), over);
+                playing = Some(now);
             }
-            ctx.level_gain.set(gain);
         }
         let res = dec.decode(&mut frame);
         let serial = dec.pkt_serial;
@@ -1131,8 +1159,19 @@ fn drain(
         let out_pts = av::ts_to_secs(filtered.raw().pts, otb);
         // atempo stamps output on its own timeline; map back to media time.
         let media_pts = if out_pts.is_finite() { start + (out_pts - start) * speed } else { start };
-        let data = unsafe { std::slice::from_raw_parts((*filtered.0).data[0] as *const f32, n) }.to_vec();
+        let mut data = unsafe { std::slice::from_raw_parts((*filtered.0).data[0] as *const f32, n) }.to_vec();
+        let rate = f64::from(filtered.raw().sample_rate.max(1));
         filtered.unref();
+        // The ride (`dynamics`), by the stretch of the file each sample is of.
+        {
+            let ride = ctx.level_ride.lock();
+            if !ride.idle() {
+                let t0 = media_pts - ctx.start_time.get();
+                let t1 = t0 + (n / channels as usize) as f64 / rate * speed;
+                let (g0, g1) = (db_to_gain(ride.gain_db(t0)), db_to_gain(ride.gain_db(t1)));
+                ramp_unclamped(&mut data, channels as usize, g0, g1);
+            }
+        }
         let chunk = Chunk { data, pos: 0, pts: media_pts, speed, serial };
         if !ctx.abuf.push(chunk, max_samples, stop, || aq.serial()) {
             return;

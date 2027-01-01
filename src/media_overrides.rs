@@ -282,11 +282,26 @@ impl Store {
         out
     }
 
-    /// What applies to `file`, down the whole chain.
+    /// What applies to `file`, down the whole chain. A clip of the open
+    /// sequence plays as recorded unless it, its folders, camera or the
+    /// sequence set a level (normalizing is for playing files one after
+    /// another; a sequence sets its own, as an export plays them as they are).
     pub fn effective(&self, file: &Path) -> Overrides {
         let mut out = self.get(&Level::File(file.to_path_buf()));
         out.inherit(&self.inherited(file, &Level::File(file.to_path_buf())));
+        if self.in_sequence.contains_key(file) {
+            let mut near = self.clip_own(file);
+            if let Some(sequence) = self.sequence_of(file).and_then(|k| self.sequences.get(k)) {
+                near.inherit(sequence);
+            }
+            out.leveling = Some(near.leveling.unwrap_or(crate::engine::loudness::Leveling::AsRecorded));
+        }
         out
+    }
+
+    /// Whether `file` plays as a clip of the open sequence.
+    pub fn in_open_sequence(&self, file: &Path) -> bool {
+        self.in_sequence.contains_key(file)
     }
 }
 

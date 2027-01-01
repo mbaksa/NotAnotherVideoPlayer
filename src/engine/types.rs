@@ -909,7 +909,6 @@ pub struct AudioFx {
     pub preamp_db: f32,
     pub eq_db: [f32; 10],
     pub normalize: bool,
-    pub night_mode: bool,
     pub stereo_widen: bool,
     pub swap_channels: bool,
     pub karaoke: bool,
@@ -922,7 +921,6 @@ impl Default for AudioFx {
             preamp_db: 0.0,
             eq_db: [0.0; 10],
             normalize: false,
-            night_mode: false,
             stereo_widen: false,
             swap_channels: false,
             karaoke: false,
@@ -977,12 +975,16 @@ pub struct EngineConfig {
     pub creative_style: super::color::Style,
     /// The picture's color and enhancement (a file's own, or the general).
     pub picture: PictureAdjust,
-    /// How loud files play, and the loudness normalized files play at (LUFS).
+    /// How loud files play.
     pub leveling: super::loudness::Leveling,
-    pub loudness_target: f32,
     /// How far the limiter may press a normalized file's peaks (dB) to
     /// bring it to the target; past that it plays quieter.
     pub loudness_most_limiting: f32,
+    /// The day's periods (`dynamics`), whether the clock picks one (else
+    /// the first plays always), and one chosen by hand until a time.
+    pub loudness_periods: Vec<super::dynamics::Period>,
+    pub loudness_by_time: bool,
+    pub loudness_period_chosen: Option<(String, i64)>,
 }
 
 impl Default for EngineConfig {
@@ -1020,8 +1022,10 @@ impl Default for EngineConfig {
             creative_style: Default::default(),
             picture: Default::default(),
             leveling: Default::default(),
-            loudness_target: -14.0,
             loudness_most_limiting: super::loudness::DEFAULT_MOST_LIMITING,
+            loudness_periods: super::dynamics::default_periods(-14.0),
+            loudness_by_time: true,
+            loudness_period_chosen: None,
             lut_dir: std::env::temp_dir().join("navp-luts"),
         }
     }
