@@ -1694,6 +1694,17 @@ impl PlayerView {
         let cache = if dur > 0.0 && !local_file { self.bar_fraction(read) } else { 0.0 };
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let (b1, b2, b3, b4) = (bounds.clone(), bounds.clone(), bounds.clone(), bounds.clone());
+        let (b5, b6) = (bounds.clone(), bounds.clone());
+        // Zoomed (`bar_zoom`): the track and the strips drawn with it show
+        // the stretch (from, span) of the bar, in rows as wide as the whole
+        // file would be at this zoom, clipped to the bar.
+        let (from, span) = if seekable { self.bar_view() } else { (0.0, 1.0) };
+        let zoomed = span < 1.0;
+        let inner = self.bar_zoom.inner.clone();
+        let (inner1, inner2, inner3) = (inner.clone(), inner.clone(), inner.clone());
+        // Where a label for the pointer goes across the bar.
+        let hover_zoomed = self.bar_zoom.hover_zoomed;
+        let place = move |f: f32| if hover_zoomed { ((f64::from(f) - from) / span) as f32 } else { f };
         let preview_bounds = self.seek_preview_bounds.clone();
         let chapters: Vec<f32> = st
             .media
@@ -1910,7 +1921,8 @@ impl PlayerView {
         let height = super::thumbnails::filmstrip_height(&self.settings, window, cx);
         let extra = if filmstrip || waiting { height + 2.0 } else { 0.0 };
         self.filmstrip_laid_out.set(extra);
-        let extra = extra + if keyframe_strip.is_some() { KEYFRAME_STRIP + 2.0 } else { 0.0 };
+        let rows_h = 18.0 + if keyframe_strip.is_some() { KEYFRAME_STRIP + 2.0 } else { 0.0 };
+        let extra = extra + rows_h - 18.0;
         let resizing = self.drag.is_some()
             && (self.timeline_edge_drag
                 || matches!(self.dialog, Some(super::dialogs::Dialog::Settings(1)))
@@ -1999,25 +2011,118 @@ impl PlayerView {
                     )
                 })
             })
-            .children(keyframe_strip)
-            .child(
-                div().absolute().bottom_0().left_0().w_full().h(px(18.)).flex().items_center().child(track).child(
+            // The stretch seen, outlined on the strips showing the whole file.
+            .when(zoomed && (filmstrip || waiting), |d| {
+                d.child(
                     div()
                         .absolute()
-                        .left(relative(frac))
-                        .ml(px(-7.))
-                        .size(px(14.))
-                        .rounded_full()
-                        .bg(gpui::white())
-                        .shadow_md()
-                        .opacity(if self.scrub.is_some() { 1.0 } else { 0.0 })
-                        .group_hover("seek", |s| s.opacity(1.0)),
+                        .top_0()
+                        .h(px(height))
+                        .left(relative(from as f32))
+                        .w(relative(span as f32))
+                        .min_w(px(2.))
+                        .border_1()
+                        .border_color(rgba(0xffffffb0))
+                        .bg(rgba(0xffffff18)),
+                )
+            })
+            .child(
+                div().absolute().left_0().bottom_0().w_full().h(px(rows_h + 6.)).overflow_hidden().child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative((-from / span) as f32))
+                        .w(relative((1.0 / span) as f32))
+                        .child(
+                            canvas(move |b, _, _| inner1.set(b), |_, _, _, _| {})
+                                .absolute()
+                                .left_0()
+                                .bottom_0()
+                                .w_full()
+                                .h(px(18.)),
+                        )
+                        .children(keyframe_strip)
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(18.))
+                                .flex()
+                                .items_center()
+                                .child(track)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(relative(frac))
+                                        .ml(px(-7.))
+                                        .size(px(14.))
+                                        .rounded_full()
+                                        .bg(gpui::white())
+                                        .shadow_md()
+                                        .opacity(if self.scrub.is_some() { 1.0 } else { 0.0 })
+                                        .group_hover("seek", |s| s.opacity(1.0)),
+                                ),
+                        ),
                 ),
             )
+            // Zoomed: a scroll bar under the track (a double click shows
+            // the whole file again).
+            .when(zoomed, |d| {
+                d.child(
+                    div()
+                        .id("seek-zoom")
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .w_full()
+                        .h(px(6.))
+                        .cursor_default()
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(1.))
+                                .h(px(3.))
+                                .left(relative(from as f32))
+                                .w(relative(span as f32))
+                                .min_w(px(12.))
+                                .rounded_full()
+                                .bg(rgba(0xffffffa0)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if ev.click_count == 2 {
+                                    this.bar_zoom_reset(cx);
+                                    return;
+                                }
+                                let f = f64::from(frac_in(b6.get(), ev.position, false));
+                                let (from, span) = this.bar_view();
+                                // Held where pressed; beside it, it comes under the pointer.
+                                this.bar_zoom.grab = if f >= from && f <= from + span { f - from } else { span / 2.0 };
+                                this.bar_zoom_scroll(f - this.bar_zoom.grab, cx);
+                                let on_change: SliderFn = Rc::new(|this, f, _, cx| {
+                                    this.bar_zoom_scroll(f64::from(f) - this.bar_zoom.grab, cx)
+                                });
+                                this.drag = Some(Drag {
+                                    shield: None,
+                                    bounds: b6.clone(),
+                                    vertical: false,
+                                    on_change,
+                                    on_release: None,
+                                    last: f as f32,
+                                });
+                            }),
+                        ),
+                )
+            })
             .when_some(hover_preview.as_ref(), |d, (f, preview, dimensions)| {
                 let time = if hover_bitrate.is_some() { f64::from(*f) * dur } else { preview.time };
                 d.child(super::thumbnails::hover_preview(
-                    *f,
+                    place(*f),
                     preview,
                     *dimensions,
                     Hsla { a: 1.0, ..t.osd_bg },
@@ -2037,7 +2142,7 @@ impl PlayerView {
             .when_some(hover_bitrate.as_ref().filter(|_| hover_preview.is_none()), |d, (f, label)| {
                 let track_width = f32::from(self.seek_preview_bounds.get().size.width).max(0.0);
                 let width = (label.chars().count() as f32 * 7.0 + 16.0).min(track_width);
-                let left = (track_width * *f - width / 2.0).clamp(0.0, track_width - width);
+                let left = (track_width * place(*f) - width / 2.0).clamp(0.0, track_width - width);
                 let label_height = 20.0_f32.min(height);
                 d.child(
                     div()
@@ -2064,7 +2169,7 @@ impl PlayerView {
                     div()
                         .absolute()
                         .bottom(px(22. + extra))
-                        .left(relative(f))
+                        .left(relative(place(f)))
                         .ml(px(-200.))
                         .w(px(400.))
                         .flex()
@@ -2106,12 +2211,25 @@ impl PlayerView {
                 if this.scrub.is_some() || this.timeline_edge_drag {
                     return; // the drag keeps the label under the pointer
                 }
-                let f = frac_in(b2.get(), ev.position, false);
-                if this.seek_hover != Some(f) {
+                let b = b2.get();
+                // The zoomed rows give a time of their stretch, the strips above the whole file's.
+                let in_rows = ev.position.y >= b.bottom() - px(rows_h + 2.);
+                let f = frac_in(if in_rows { inner2.get() } else { b }, ev.position, false);
+                if this.seek_hover != Some(f) || this.bar_zoom.hover_zoomed != in_rows {
                     this.seek_hover = Some(f);
+                    this.bar_zoom.hover_zoomed = in_rows;
                     cx.notify();
                 }
             }))
+            .when(seekable, |d| {
+                d.on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+                    let b = b5.get();
+                    let x = frac_in(b, ev.position, false);
+                    if this.bar_zoom_wheel(ev, x, f32::from(b.size.width), cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .on_hover(cx.listener(|this, h: &bool, _, cx| {
                 if !*h && this.scrub.is_none() {
                     this.seek_hover = None;
@@ -2123,11 +2241,14 @@ impl PlayerView {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         window.focus(&this.focus);
-                        let f = frac_in(b3.get(), ev.position, false);
+                        let in_rows = ev.position.y >= b3.get().bottom() - px(rows_h + 2.);
+                        let held = if in_rows { inner3.clone() } else { b3.clone() };
+                        this.bar_zoom.hover_zoomed = in_rows;
+                        let f = frac_in(held.get(), ev.position, false);
                         // A double click on a marker: its settings (the first
                         // click brought the playhead there).
                         if ev.click_count == 2 {
-                            let width = f32::from(b3.get().size.width).max(1.);
+                            let width = f32::from(held.get().size.width).max(1.);
                             let dur = this.player.duration();
                             let at = this.bar_time(f as f64);
                             let slack = 4.0 / width as f64 * dur;
@@ -2157,7 +2278,7 @@ impl PlayerView {
                         });
                         this.drag = Some(Drag {
                             shield: None,
-                            bounds: b3.clone(),
+                            bounds: held,
                             vertical: false,
                             on_change,
                             on_release: Some(on_release),

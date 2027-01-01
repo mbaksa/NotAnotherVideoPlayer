@@ -857,6 +857,7 @@ pub struct PlayerView {
     pub drag: Option<Drag>,
     pub(super) timeline_edge_drag: bool,
     pub seek_hover: Option<f32>,
+    pub bar_zoom: super::bar_zoom::BarZoom,
     /// The detections a surveillance camera logged while the file playing
     /// now recorded, and which file they are for.
     pub file_events: (Option<PathBuf>, Rc<Vec<crate::engine::audio_alignment::FileEvent>>),
@@ -1533,6 +1534,7 @@ impl PlayerView {
             drag: None,
             timeline_edge_drag: false,
             seek_hover: None,
+            bar_zoom: Default::default(),
             file_events: (None, Rc::new(Vec::new())),
             shuttle: Default::default(),
             marker_store: crate::markers::Store::load(),
@@ -2058,6 +2060,7 @@ impl PlayerView {
         self.export_tick(cx);
         self.keyframes_tick(cx);
         self.looks_tick(cx);
+        self.bar_zoom_tick(cx);
         // The pointer left the window over the fullscreen controls (onto
         // another screen below): the hover-exit may never come, or come
         // while the window still counts as hovered at the last position.

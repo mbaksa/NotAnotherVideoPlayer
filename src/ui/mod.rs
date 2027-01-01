@@ -9,6 +9,7 @@ mod applause_track;
 mod background_priority;
 mod background_tasks;
 pub mod bar;
+mod bar_zoom;
 mod barcode;
 mod bitrate_generation;
 mod bitrate_panel;
