@@ -583,8 +583,15 @@ impl PlayerView {
             .child(self.scope_group(chips))
             .child(div().flex_1())
             .child(
-                icon_chip("looks-add-folder", t, false, true, crate::icons::Icon::Add, "Add LUT folder…".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.looks_pick_folder(cx))),
+                icon_chip(
+                    "looks-add-folder",
+                    t,
+                    false,
+                    true,
+                    crate::icons::Icon::Add,
+                    "Add LUT folder… (each subfolder with LUTs comes as a folder of its own)".into(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.looks_pick_folder(cx))),
             );
 
         let status = match &own {
@@ -908,33 +915,83 @@ impl PlayerView {
         ("Global".into(), self.settings.creative_style.clone())
     }
 
+    /// Adds a folder of LUTs: a pack of them in subfolders, each with .cube
+    /// files, comes as folders of their own (no tree of folders in the list).
+    pub(super) fn looks_add_folder(&mut self, dir: &std::path::Path, cx: &mut Context<Self>) {
+        let folders = &mut self.settings.creative_lut_folders;
+        let mut first = None;
+        for dir in lut_folders_in(dir) {
+            let i = folders.iter().position(|f| f.path == dir).unwrap_or_else(|| {
+                folders.push(crate::settings::LutFolder { path: dir, name: None });
+                folders.len() - 1
+            });
+            first.get_or_insert(i);
+        }
+        let Some(i) = first else { return };
+        // The (first) folder added is the one open.
+        self.settings.creative_looks_open = Some(self.section_key(&Section::Folder(i)));
+        self.settings.save();
+        self.looks_make_tiles(cx);
+        cx.notify();
+    }
+
     fn looks_pick_folder(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Add LUT folder".into()),
+            prompt: Some("Add LUT folder (its subfolders with LUTs come too)".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(p))) = rx.await
                 && let Some(dir) = p.into_iter().next()
             {
-                let _ = this.update(cx, |v, cx| {
-                    let folders = &mut v.settings.creative_lut_folders;
-                    let i = folders.iter().position(|f| f.path == dir).unwrap_or_else(|| {
-                        folders.push(crate::settings::LutFolder { path: dir, name: None });
-                        folders.len() - 1
-                    });
-                    // The folder added is the one open.
-                    v.settings.creative_looks_open = Some(v.section_key(&Section::Folder(i)));
-                    v.settings.save();
-                    v.looks_make_tiles(cx);
-                    cx.notify();
-                });
+                let _ = this.update(cx, |v, cx| v.looks_add_folder(&dir, cx));
             }
         })
         .detach();
     }
+}
+
+/// The folders a folder chosen as LUTs brings: itself when it has .cube
+/// files, and each folder below it that has (three levels down, at most 64,
+/// by name); the folder itself when none has any (it shows "No .cube files").
+fn lut_folders_in(dir: &std::path::Path) -> Vec<PathBuf> {
+    fn has_cubes(dir: &std::path::Path) -> bool {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+            e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("cube"))
+                && e.file_type().is_ok_and(|t| !t.is_dir())
+        })
+    }
+    fn walk(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if out.len() >= 64 {
+            return;
+        }
+        if has_cubes(dir) {
+            out.push(dir.to_path_buf());
+        }
+        if depth == 0 {
+            return;
+        }
+        let mut subs: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+            .collect();
+        subs.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+        for sub in subs {
+            walk(&sub, depth - 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, 3, &mut out);
+    if out.is_empty() {
+        out.push(dir.to_path_buf());
+    }
+    out
 }
 
 /// A level's button: its icon, accented when chosen, dim when the level
@@ -1018,4 +1075,26 @@ fn tile(
         p[3] = 255;
     }
     Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(out)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lut_folders_in;
+
+    #[test]
+    fn a_pack_of_lut_folders_comes_as_folders() {
+        let root = std::env::temp_dir().join(format!("navp-lut-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, file) in [("b", "x.cube"), ("a", "y.CUBE"), ("a/deeper", "z.cube"), ("docs", "readme.txt")] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join(file), "").unwrap();
+        }
+        let found = lut_folders_in(&root);
+        assert_eq!(found, vec![root.join("a"), root.join("a/deeper"), root.join("b")]);
+        // A folder of LUTs alone is itself.
+        assert_eq!(lut_folders_in(&root.join("b")), vec![root.join("b")]);
+        // None anywhere: the folder itself.
+        assert_eq!(lut_folders_in(&root.join("docs")), vec![root.join("docs")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
