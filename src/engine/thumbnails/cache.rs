@@ -608,7 +608,9 @@ fn decode_jpeg_dimensions(jpeg: Vec<u8>, width: u32, height: u32, time: f64) -> 
 }
 
 fn decode_jpeg_dimensions_inner(jpeg: Vec<u8>, width: u32, height: u32, time: f64) -> anyhow::Result<Thumbnail> {
-    let mut reader = image::ImageReader::with_format(Cursor::new(jpeg), ImageFormat::Jpeg);
+    // Transparent pictures are kept as PNG (`encode_thumbnail_inner`).
+    let format = if jpeg.starts_with(b"\x89PNG") { ImageFormat::Png } else { ImageFormat::Jpeg };
+    let mut reader = image::ImageReader::with_format(Cursor::new(jpeg), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(width);
     limits.max_image_height = Some(height);
@@ -1051,6 +1053,23 @@ fn encode_thumbnail(thumb: Thumbnail) -> anyhow::Result<(f64, Vec<u8>)> {
 }
 
 fn encode_thumbnail_inner(thumb: Thumbnail) -> anyhow::Result<(f64, Vec<u8>)> {
+    // Transparent pictures as PNG, keeping their alpha; the rest as JPEG.
+    if crate::engine::alpha::any_transparent(thumb.image.as_raw()) {
+        let mut png = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new_with_quality(
+            &mut png,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Adaptive,
+        );
+        image::ImageEncoder::write_image(
+            encoder,
+            thumb.image.as_raw(),
+            thumb.image.width(),
+            thumb.image.height(),
+            image::ExtendedColorType::Rgba8,
+        )?;
+        return Ok((thumb.time, png));
+    }
     let rgb = image::DynamicImage::ImageRgba8(thumb.image).into_rgb8();
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&rgb)?;
@@ -1232,6 +1251,19 @@ pub fn maintain_with_sync(policy: &Policy, clear: bool, clear_sync: bool) -> any
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_thumbnails_keep_their_alpha() {
+        let mut image = image::RgbaImage::from_pixel(8, 4, image::Rgba([200, 100, 50, 255]));
+        let (_, jpeg) = encode_thumbnail(Thumbnail { time: 1.0, image: image.clone() }).unwrap();
+        assert!(!jpeg.starts_with(b"\x89PNG"));
+        image.put_pixel(3, 2, image::Rgba([10, 20, 30, 0]));
+        image.put_pixel(4, 2, image::Rgba([10, 20, 30, 128]));
+        let (time, png) = encode_thumbnail(Thumbnail { time: 2.0, image: image.clone() }).unwrap();
+        assert!(png.starts_with(b"\x89PNG"));
+        let back = decode_jpeg_dimensions(png, 8, 4, time).unwrap();
+        assert_eq!(back.image, image);
+    }
 
     #[test]
     fn thumbnail_compatibility_requires_matching_source_revision() {

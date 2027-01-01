@@ -283,8 +283,8 @@ fn open_pack_for_write(
 
 /// RGBA to BGRA, untouched (playlists show the pictures as recorded,
 /// whatever transform or look is set: `color::thumbnail_plain_bgra`).
-fn to_bgra(mut thumb: Thumbnail, _path: &std::path::Path) -> Thumbnail {
-    crate::engine::color::thumbnail_plain_bgra(thumb.image.as_mut());
+fn to_bgra(mut thumb: Thumbnail, path: &std::path::Path) -> Thumbnail {
+    crate::engine::color::thumbnail_flat_bgra(path, &mut thumb.image);
     thumb
 }
 

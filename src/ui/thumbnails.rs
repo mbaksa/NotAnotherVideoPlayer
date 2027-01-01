@@ -214,13 +214,83 @@ fn look_key(look: &crate::engine::color::LookTable) -> (usize, u32) {
     (Arc::as_ptr(&look.table) as usize, look.mix.to_bits())
 }
 
-/// `image` (BGRA) drawn at `bounds` through `look`.
+thread_local! {
+    /// The backdrop of the file the timeline shows (`timeline_look` keeps
+    /// it), drawn beneath its transparent pictures.
+    static BACKDROP: std::cell::Cell<crate::engine::Backdrop> =
+        const { std::cell::Cell::new(crate::engine::Backdrop::Checkerboard) };
+    /// A checkerboard texture to tile beneath them, for one scale factor.
+    static CHECKER: RefCell<Option<(f32, Arc<RenderImage>)>> = const { RefCell::new(None) };
+}
+
+/// The checkerboard's squares beneath timeline pictures, in logical pixels.
+const CHECKER_SQUARE: f32 = 6.0;
+/// The checker texture's side, in squares (even, so it tiles).
+const CHECKER_SQUARES: u32 = 32;
+
+/// The backdrop of the timeline's file beneath a transparent picture at `bounds`.
+fn paint_backdrop(window: &mut gpui::Window, bounds: Bounds<gpui::Pixels>) {
+    use crate::engine::{Backdrop, alpha::backdrop_colors};
+    let backdrop = BACKDROP.get();
+    let (a, b) = backdrop_colors(backdrop);
+    let rgb = |c: [u8; 3]| gpui::rgb(((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32);
+    window.paint_quad(gpui::fill(bounds, rgb(a)));
+    if backdrop != Backdrop::Checkerboard {
+        return;
+    }
+    let scale = window.scale_factor();
+    let cell = ((CHECKER_SQUARE * scale).round() as u32).max(1);
+    let side = cell * CHECKER_SQUARES;
+    let image = CHECKER.with_borrow_mut(|checker| {
+        if checker.as_ref().is_none_or(|(s, _)| *s != scale) {
+            let mut buf = vec![0u8; (side * side * 4) as usize];
+            for (y, row) in buf.chunks_exact_mut((side * 4) as usize).enumerate() {
+                for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let c = if (x as u32 / cell + y as u32 / cell).is_multiple_of(2) { a } else { b };
+                    px.copy_from_slice(&[c[2], c[1], c[0], 255]);
+                }
+            }
+            let img = image::RgbaImage::from_raw(side, side, buf)?;
+            let new = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(img)]));
+            if let Some((_, old)) = checker.replace((scale, new)) {
+                let _ = window.drop_image(old);
+            }
+        }
+        checker.as_ref().map(|(_, image)| image.clone())
+    });
+    let Some(image) = image else { return };
+    let step = px(side as f32 / scale);
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        let mut y = bounds.origin.y;
+        while y < bounds.origin.y + bounds.size.height {
+            let mut x = bounds.origin.x;
+            while x < bounds.origin.x + bounds.size.width {
+                let _ = window.paint_image(
+                    Bounds::new(point(x, y), size(step, step)),
+                    Corners::default(),
+                    image.clone(),
+                    0,
+                    false,
+                );
+                x += step;
+            }
+            y += step;
+        }
+    });
+}
+
+/// `image` (BGRA) drawn at `bounds` through `look`, over the backdrop
+/// when it is `transparent`.
 fn draw_picture(
     window: &mut gpui::Window,
     bounds: Bounds<gpui::Pixels>,
     image: &Arc<RenderImage>,
     look: &TimelineLook,
+    transparent: bool,
 ) {
+    if transparent {
+        paint_backdrop(window, bounds);
+    }
     let Some(l) = look else {
         let _ = window.paint_image(bounds, Corners::default(), image.clone(), 0, false);
         return;
@@ -252,16 +322,20 @@ pub(super) struct Preview {
     pub(super) image: Arc<RenderImage>,
     pub(super) width: u32,
     pub(super) height: u32,
+    /// Transparent somewhere: the backdrop is drawn beneath it.
+    pub(super) transparent: bool,
 }
 
 impl Preview {
     pub(super) fn from_bgra(t: Thumbnail) -> Self {
         let (width, height) = t.image.dimensions();
+        let transparent = crate::engine::alpha::any_transparent(t.image.as_raw());
         Self {
             time: t.time,
             image: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(t.image)])),
             width,
             height,
+            transparent,
         }
     }
 
@@ -278,6 +352,7 @@ impl Preview {
     /// Drawn through `look` (a timeline picture: `TimelineThumbnails::timeline_look`).
     pub(super) fn element_with_look(&self, width: f32, height: f32, look: TimelineLook) -> AnyElement {
         let image = self.image.clone();
+        let transparent = self.transparent;
         let aspect = self.width as f32 / self.height as f32;
         canvas(
             |_, _, _| (),
@@ -290,7 +365,7 @@ impl Preview {
                     point(bounds.origin.x + px((w - tw) * 0.5), bounds.origin.y + px((h - th) * 0.5)),
                     size(px(tw), px(th)),
                 );
-                draw_picture(window, target, &image, &look);
+                draw_picture(window, target, &image, &look, transparent);
             },
         )
         .w(px(width))
@@ -436,7 +511,7 @@ impl PartialFilmstrip {
                 if crate::engine::gpu_looks() {
                     crate::engine::color::thumbnail_plain_bgra(t.image.as_mut());
                 } else {
-                    crate::engine::color::thumbnail_to_bgra(path, t.image.as_mut());
+                    crate::engine::color::thumbnail_to_bgra(path, &mut t.image);
                 }
                 self.decoded.insert(*key, Preview::from_bgra(t));
             }
@@ -881,7 +956,7 @@ fn place_geometry(
 fn paint_place(window: &mut gpui::Window, place: Bounds<gpui::Pixels>, preview: &Preview, look: &TimelineLook) {
     let Some((target, mask)) = place_geometry(place, preview) else { return };
     window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
-        draw_picture(window, target, &preview.image, look);
+        draw_picture(window, target, &preview.image, look, preview.transparent);
     });
 }
 
@@ -912,7 +987,7 @@ fn paint_strip(
     let key = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        ("strip", w, h, look_key(l)).hash(&mut hasher);
+        ("strip", w, h, look_key(l), BACKDROP.get().to_text()).hash(&mut hasher);
         for (place, preview) in places {
             (
                 f32::from(place.origin.x - clip.origin.x).to_bits(),
@@ -946,22 +1021,28 @@ fn paint_strip(
             for y in y0..y1 {
                 let (sy0, sy1) = span(y, ty, th, sh);
                 for (i, &(sx0, sx1)) in cols.iter().enumerate() {
-                    let mut sum = [0u32; 3];
+                    let mut sum = [0u32; 4];
                     for sy in sy0..sy1 {
                         let row = &src[(sy * sw + sx0) * 4..(sy * sw + sx1) * 4];
                         for p in row.as_chunks::<4>().0 {
-                            sum[0] += u32::from(p[0]);
-                            sum[1] += u32::from(p[1]);
-                            sum[2] += u32::from(p[2]);
+                            for k in 0..4 {
+                                sum[k] += u32::from(p[k]);
+                            }
                         }
                     }
                     let n = ((sy1 - sy0) * (sx1 - sx0)).max(1) as u32;
                     let o = (y * w + x0 + i) * 4;
-                    out[o..o + 4].copy_from_slice(&[(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, 255]);
+                    let alpha = if preview.transparent { (sum[3] / n) as u8 } else { 255 };
+                    out[o..o + 4].copy_from_slice(&[(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8, alpha]);
                 }
             }
         }
         l.apply_bgra(&mut out);
+        // Transparent pictures over their backdrop after the look, which
+        // leaves the backdrop as it is.
+        if places.iter().any(|(_, p)| p.transparent) {
+            crate::engine::alpha::flatten_bgra(&mut out, w as u32, h as u32, BACKDROP.get());
+        }
         let buffer = image::RgbaImage::from_raw(w as u32, h as u32, out)?;
         Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)])))
     });
@@ -1561,6 +1642,7 @@ impl TimelineThumbnails {
     pub(super) fn timeline_look(&self) -> TimelineLook {
         let Some(request) = &self.request else { return None };
         let path = &request.path;
+        BACKDROP.set(crate::engine::alpha::backdrop_for(path));
         let held = self.held_look.as_ref();
         let key = (
             path.clone(),
@@ -2983,6 +3065,7 @@ pub(super) fn hover_preview(
     look: TimelineLook,
 ) -> AnyElement {
     let image = preview.image.clone();
+    let transparent = preview.transparent;
     let (w, h) = dimensions;
     div()
         .absolute()
@@ -3000,7 +3083,7 @@ pub(super) fn hover_preview(
             canvas(
                 |bounds, _, _| bounds,
                 move |bounds, _, window, _| {
-                    draw_picture(window, bounds, &image, &look);
+                    draw_picture(window, bounds, &image, &look, transparent);
                 },
             )
             .w(px(w))

@@ -1582,15 +1582,22 @@ pub fn thumbnail_plain_bgra(pixels: &mut [u8]) {
     }
 }
 
-/// RGBA thumbnail pixels of `path` to BGRA (as pictures are drawn), with
-/// the file's color transform applied.
-pub fn thumbnail_to_bgra(path: &Path, pixels: &mut [u8]) {
+/// A thumbnail of `path` (RGBA) to BGRA, untouched, over its backdrop
+/// where it is transparent (for what draws no backdrop beneath).
+pub fn thumbnail_flat_bgra(path: &Path, image: &mut image::RgbaImage) {
+    let (w, h) = image.dimensions();
+    super::alpha::flatten(image.as_mut(), w, h, super::alpha::backdrop_for(path));
+    thumbnail_plain_bgra(image.as_mut());
+}
+
+/// A thumbnail of `path` (RGBA) to BGRA (as pictures are drawn), with the
+/// file's color transform applied, then laid over its backdrop where it
+/// is transparent (so the transform doesn't color the backdrop).
+pub fn thumbnail_to_bgra(path: &Path, image: &mut image::RgbaImage) {
     if let Some(lut) = thumbnail_lut(path) {
-        lut.apply_rgba(pixels);
+        lut.apply_rgba(image.as_mut());
     }
-    for p in pixels.as_chunks_mut::<4>().0 {
-        p.swap(0, 2);
-    }
+    thumbnail_flat_bgra(path, image);
 }
 
 #[cfg(test)]

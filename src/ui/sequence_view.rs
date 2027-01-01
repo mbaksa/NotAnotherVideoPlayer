@@ -7134,7 +7134,7 @@ impl Thumbs {
         let Ok(mut thumbnail) = cache.decode_at(index, &AtomicBool::new(false)) else { return (None, None) };
         // Decoded as RGBA; pictures are drawn from BGRA, as the filmstrip's,
         // with the file's color transform.
-        crate::engine::color::thumbnail_to_bgra(&clip.path, thumbnail.image.as_mut());
+        crate::engine::color::thumbnail_to_bgra(&clip.path, &mut thumbnail.image);
         let preview = super::thumbnails::Preview::from_bgra(thumbnail);
         let old = self.shown.replace((clip.path.clone(), index, preview.clone()));
         (Some((preview, true)), old.map(|(_, _, p)| p.image.id))
@@ -7220,7 +7220,7 @@ impl Thumbs {
         let mut picture = match self.files.get(file)? {
             ThumbFile::Ready(cache) => {
                 let mut picture = cache.decode_at(index, &AtomicBool::new(false)).ok()?;
-                crate::engine::color::thumbnail_to_bgra(file, picture.image.as_mut());
+                crate::engine::color::thumbnail_to_bgra(file, &mut picture.image);
                 picture
             }
             ThumbFile::Single(picture) => {
@@ -7323,7 +7323,7 @@ fn read_thumbnails(
         SourcePictures::Filmstrip(cache) => ThumbFile::Ready(Arc::new(cache)),
         SourcePictures::Single(mut picture) => {
             // Decoded as RGBA; pictures are drawn from BGRA.
-            crate::engine::color::thumbnail_to_bgra(path, picture.image.as_mut());
+            crate::engine::color::thumbnail_to_bgra(path, &mut picture.image);
             ThumbFile::Single(picture)
         }
     })

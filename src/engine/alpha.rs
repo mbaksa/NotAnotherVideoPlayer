@@ -39,11 +39,34 @@ pub fn backdrop_for(path: &std::path::Path) -> Backdrop {
 /// its thumbnails are made again when it changes); nothing for other files,
 /// whose thumbnails would otherwise all be made again for the few with alpha.
 pub fn thumbnail_key(path: &std::path::Path) -> String {
-    if crate::image_sequence::read(path).is_some() {
-        format!("{} {:?}", backdrop_for(path).to_text(), default_view())
-    } else {
-        String::new()
+    // Thumbnails keep their alpha (the backdrop is laid under them when
+    // they are shown), so only the view of linear light counts.
+    if crate::image_sequence::read(path).is_some() { format!("alpha {:?}", default_view()) } else { String::new() }
+}
+
+/// A thumbnail (RGBA, straight alpha) laid over `backdrop`, in place, where
+/// it is transparent: for what shows pictures without drawing a backdrop
+/// beneath them (playlist rows, cards, sequence lanes).
+pub fn flatten(pixels: &mut [u8], w: u32, h: u32, backdrop: Backdrop) {
+    let (w, h) = (w as usize, h as usize);
+    if pixels.len() < w * h * 4 || !any_transparent(pixels) {
+        return;
     }
+    blend(pixels, w * 4, w, h, backdrop);
+}
+
+/// `flatten` for BGRA pixels.
+pub fn flatten_bgra(pixels: &mut [u8], w: u32, h: u32, backdrop: Backdrop) {
+    let backdrop = match backdrop {
+        Backdrop::Color(c) => Backdrop::Color((c & 0x00ff00) | ((c >> 16) & 0xff) | ((c & 0xff) << 16)),
+        other => other,
+    };
+    flatten(pixels, w, h, backdrop);
+}
+
+/// Whether RGBA or BGRA `pixels` are transparent anywhere.
+pub fn any_transparent(pixels: &[u8]) -> bool {
+    pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255)
 }
 
 /// Whether pictures in the pixel format named `name` can be transparent.
@@ -544,7 +567,8 @@ fn square(w: usize, h: usize) -> usize {
 fn blend(pixels: &mut [u8], stride: usize, w: usize, h: usize, backdrop: Backdrop) {
     let (a, b) = backdrop_colors(backdrop);
     let size = square(w, h);
-    let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
+    let threads =
+        if w * h < 200_000 { 1 } else { std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4) };
     let rows_each = h.div_ceil(threads).max(1);
     std::thread::scope(|s| {
         for (chunk_index, chunk) in pixels.chunks_mut(stride * rows_each).enumerate() {

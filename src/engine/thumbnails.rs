@@ -489,8 +489,8 @@ fn generate_each_impl(
     let ic = super::demux::open_input(&source, cfg, None)?;
     let info = super::demux::build_media_info(&ic, &source);
     anyhow::ensure!(info.seekable && info.duration.is_finite() && info.duration > 0.0, "media is not seekable");
-    // Transparent pictures over their backdrop, as playback shows them.
-    let backdrop = super::alpha::backdrop_for(path);
+    // Transparent pictures keep their alpha (linear light encoded for
+    // display): the backdrop is laid under them where they are shown.
     let mut compositor = super::alpha::Compositor::default();
     anyhow::ensure!(spec.stream < ic.nb_streams(), "invalid video stream");
     let stream = ic.stream(spec.stream);
@@ -662,9 +662,7 @@ fn generate_each_impl(
                                 };
                                 let composited = sw.filter(|f| super::alpha::needs_compositing(f)).and_then(|f| {
                                     let mut copy = f.clone_ref()?;
-                                    compositor
-                                        .apply(&mut copy, Some(backdrop), super::alpha::default_view())
-                                        .then_some(copy)
+                                    compositor.apply(&mut copy, None, super::alpha::default_view()).then_some(copy)
                                 });
                                 let sw = composited.as_ref().or(sw);
                                 sw.and_then(|f| convert(&mut converter, f, &si, spec, source_resolution))
@@ -777,9 +775,12 @@ fn convert(
         (w, h)
     };
     let mut pixels = converter.convert(frame, w, h, 0, ScaleQuality::Linear)?;
+    let alpha = super::alpha::has_alpha(frame.format());
     for p in pixels.as_chunks_mut::<4>().0 {
         p.swap(0, 2); // BGRA -> RGBA
-        p[3] = 255;
+        if !alpha {
+            p[3] = 255;
+        }
     }
     let image = RgbaImage::from_raw(w, h, pixels)?;
     Some(match si.rotation {
