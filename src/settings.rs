@@ -1028,6 +1028,11 @@ pub struct Settings {
     pub controls_in_window: bool,
     /// That window's size.
     pub controls_window_size: Option<(f32, f32)>,
+    /// The scopes' window (View › Scopes) is open, which scopes it shows,
+    /// and its size.
+    pub scopes_open: bool,
+    pub scopes_shown: Vec<crate::ui::ScopeKind>,
+    pub scopes_window_size: Option<(f32, f32)>,
     /// Its height set by the user: no longer fitted to the bar's.
     pub controls_window_sized: bool,
     pub playlist_width: f32,
@@ -1476,6 +1481,9 @@ impl Default for Settings {
             playlist_window_size: None,
             controls_in_window: false,
             controls_window_size: None,
+            scopes_open: false,
+            scopes_shown: vec![crate::ui::ScopeKind::Waveform, crate::ui::ScopeKind::Vectorscope],
+            scopes_window_size: None,
             controls_window_sized: false,
             playlist_width: 320.,
             collection_panel_width: 280.,

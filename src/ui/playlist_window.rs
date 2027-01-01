@@ -36,6 +36,10 @@ pub struct Windows {
     /// The height the controls' window was last made to fit the bar
     /// (none once the user sized it).
     pub controls_fitted: Option<f32>,
+    /// The scopes' own window (`scopes_window.rs`).
+    pub scopes: Option<AnyWindowHandle>,
+    pub scopes_opening: bool,
+    pub scopes_closing: bool,
     /// Asked to open (it opens after the render that asks).
     opening: bool,
     /// When it opened: its size is kept only once it has settled (see
@@ -64,6 +68,9 @@ impl Windows {
             controls_opened_at: None,
             controls_closing: false,
             controls_fitted: None,
+            scopes: None,
+            scopes_opening: false,
+            scopes_closing: false,
             opening: false,
             opened_at: None,
             requested: None,

@@ -58,6 +58,11 @@ impl PlayerView {
         {
             places.push(("controls", p));
         }
+        if let Some(h) = self.scopes_window()
+            && let Ok(p) = gpui::AnyWindowHandle::update(h, cx, |_, w, _| place_of(w))
+        {
+            places.push(("scopes", p));
+        }
         for (name, place) in places {
             if self.settings.window_places.get(name) != Some(&place) {
                 self.settings.window_places.insert(name.to_owned(), place);

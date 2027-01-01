@@ -1348,6 +1348,7 @@ impl PlayerView {
             act("Playlist", TogglePlaylist).checked(self.playlist_enabled()).icon(Icon::Playlist),
             M::action("Playlist in Its Own Window", |this, _, cx| this.toggle_playlist_window(cx))
                 .checked(self.playlist_detached()),
+            M::action("Scopes", |this, _, cx| this.toggle_scopes_window(cx)).checked(self.settings.scopes_open),
             M::action("Control Bar in Its Own Window", |this, _, cx| this.toggle_controls_window(cx))
                 .checked(self.controls_detached()),
             act("Precise Time", TogglePreciseTime).checked(self.settings.precise_time),

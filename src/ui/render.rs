@@ -5841,6 +5841,7 @@ impl PlayerView {
         self.thumbnails.age_barcode_display();
         self.sync_playlist_window(cx);
         self.sync_controls_window(cx);
+        self.sync_scopes_window(cx);
         self.follow_collection_open(window, cx);
         let detached = self.playlist_detached();
         // Too narrow for both side by side: the one in place of the other.
