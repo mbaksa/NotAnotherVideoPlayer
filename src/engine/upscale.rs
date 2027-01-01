@@ -196,6 +196,17 @@ pub fn shared_device_ok() -> bool {
     SHARED_PROBED.load(Ordering::Relaxed) && SHARED_OK.load(Ordering::Relaxed)
 }
 
+/// Whether the shared device is one `without_queue_sync` made again.
+static REMADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a color transform may go to libplacebo. Not on a device made
+/// again for it: there libplacebo never ran the transforms before, and its
+/// LUT differs from lut3d's by about a level (interpolation, chroma), while
+/// the transforms were checked against Resolve through lut3d.
+pub fn color_transform_on_gpu() -> bool {
+    shared_device_ok() && !REMADE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Builds a tiny libplacebo graph on the shared device, to learn whether
 /// libplacebo takes it (once, on the thread that created the device).
 fn probe_shared() {
@@ -350,6 +361,10 @@ fn device() -> Option<*mut ff::AVBufferRef> {
                 0,
             )
         };
+        // A device libplacebo refuses is made again without what it refuses.
+        if r >= 0 && !buf.is_null() {
+            buf = unsafe { without_queue_sync(buf) };
+        }
         *slot = if r < 0 || buf.is_null() {
             log::warn!("no Vulkan device for GPU upscaling: {}", av::err_str(r));
             Slot::Unavailable
@@ -365,6 +380,217 @@ fn device() -> Option<*mut ff::AVBufferRef> {
             (!r.is_null()).then_some(r)
         }
         _ => None,
+    }
+}
+
+const INTERNAL_SYNC_EXT: &[u8] = b"VK_KHR_internally_synchronized_queues";
+/// `VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INTERNALLY_SYNCHRONIZED_QUEUES_FEATURES_KHR`.
+const INTERNAL_SYNC_FEATURES: i32 = 1_000_504_000;
+
+/// The start every Vulkan structure shares.
+#[repr(C)]
+struct VkBase {
+    s_type: i32,
+    p_next: *mut VkBase,
+}
+
+#[repr(C)]
+struct VkDeviceQueueCreateInfo {
+    s_type: i32,
+    p_next: *const c_void,
+    flags: u32,
+    queue_family_index: u32,
+    queue_count: u32,
+    queue_priorities: *const f32,
+}
+
+#[repr(C)]
+struct VkDeviceCreateInfo {
+    s_type: i32,
+    p_next: *const c_void,
+    flags: u32,
+    queue_create_info_count: u32,
+    queue_create_infos: *const VkDeviceQueueCreateInfo,
+    enabled_layer_count: u32,
+    enabled_layer_names: *const *const std::os::raw::c_char,
+    enabled_extension_count: u32,
+    enabled_extension_names: *const *const std::os::raw::c_char,
+    enabled_features: *const c_void,
+}
+
+type CreateDevice =
+    unsafe extern "C" fn(ff::VkPhysicalDevice, *const VkDeviceCreateInfo, *const c_void, *mut ff::VkDevice) -> i32;
+type DestroyDevice = unsafe extern "C" fn(ff::VkDevice, *const c_void);
+
+/// What a device made by `without_queue_sync` holds: FFmpeg's device (its
+/// instance, extension names and feature structures stay in use) and the
+/// names of the extensions enabled.
+struct Replacement {
+    original: *mut ff::AVBufferRef,
+    extensions: Vec<*const std::os::raw::c_char>,
+    destroy: DestroyDevice,
+}
+
+unsafe extern "C" fn free_replacement(ctx: *mut ff::AVHWDeviceContext) {
+    unsafe {
+        let hw = (*ctx).hwctx as *mut ff::AVVulkanDeviceContext;
+        let mut held = Box::from_raw((*ctx).user_opaque as *mut Replacement);
+        if !(*hw).act_dev.is_null() {
+            (held.destroy)((*hw).act_dev, ptr::null());
+        }
+        ff::av_buffer_unref(&mut held.original);
+    }
+}
+
+/// Whether libplacebo accepts the device `buf` (a tiny graph on it).
+unsafe fn placebo_takes(buf: *mut ff::AVBufferRef) -> bool {
+    let args = format!(
+        "video_size=16x16:pix_fmt={}:time_base=1/25:pixel_aspect=1/1",
+        ff::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
+    );
+    super::filters::Graph::with_setup(
+        "buffer",
+        &args,
+        "buffersink",
+        "libplacebo=w=16:h=16:format=yuv444p",
+        1,
+        &mut |f| {
+            if unsafe { av::from_cstr((*(*f).filter).name) }.unwrap_or_default() != "libplacebo" {
+                return Ok(());
+            }
+            let r = unsafe { ff::av_buffer_ref(buf) };
+            anyhow::ensure!(!r.is_null(), "no reference");
+            unsafe { (*f).hw_device_ctx = r };
+            Ok(())
+        },
+    )
+    .is_ok()
+}
+
+/// FFmpeg 9 enables `VK_KHR_internally_synchronized_queues` where the
+/// driver has it (NVIDIA), and libplacebo before API 365 refuses such a
+/// device (`copy_pl_queue`: EINVAL, without a word), so every libplacebo
+/// filter made a device of its own: 400–500 ms a graph, during which the
+/// driver held up the other devices, the window's drawing included (a
+/// looping image sequence with NIS stopped for half a second as the next
+/// round's graph was built). This makes the device again on FFmpeg's
+/// instance without that extension (queues locked by FFmpeg's mutexes
+/// instead), and closes FFmpeg's. Anything failing gives `buf` back as it is.
+unsafe fn without_queue_sync(buf: *mut ff::AVBufferRef) -> *mut ff::AVBufferRef {
+    unsafe {
+        let ctx = (*buf).data as *mut ff::AVHWDeviceContext;
+        let orig = (*ctx).hwctx as *mut ff::AVVulkanDeviceContext;
+        if (*orig).queue_flags == 0 || placebo_takes(buf) {
+            return buf;
+        }
+        let Some(get_proc) = (*orig).get_proc_addr else { return buf };
+        let create = get_proc((*orig).inst, c"vkCreateDevice".as_ptr());
+        let destroy = get_proc((*orig).inst, c"vkDestroyDevice".as_ptr());
+        let (Some(create), Some(destroy)) = (create, destroy) else { return buf };
+        let create: CreateDevice = std::mem::transmute(create);
+        let destroy: DestroyDevice = std::mem::transmute(destroy);
+        // Its extensions without that one.
+        let names = if (*orig).enabled_dev_extensions.is_null() {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts((*orig).enabled_dev_extensions, (*orig).nb_enabled_dev_extensions as usize)
+        };
+        let extensions: Vec<_> = names
+            .iter()
+            .copied()
+            .filter(|&n| !n.is_null() && std::ffi::CStr::from_ptr(n).to_bytes() != INTERNAL_SYNC_EXT)
+            .collect();
+        // Its features without that extension's structure.
+        let mut features = (*orig).device_features;
+        let mut link: *mut *mut VkBase = &mut features.pNext as *mut *mut c_void as *mut *mut VkBase;
+        while !(*link).is_null() {
+            if (**link).s_type == INTERNAL_SYNC_FEATURES {
+                *link = (**link).p_next;
+            } else {
+                link = &mut (**link).p_next;
+            }
+        }
+        // The same queues, without the flag.
+        let all = &(&(*orig).qf)[..];
+        let families = &all[..((*orig).nb_qf.max(0) as usize).min(all.len())];
+        let mut counts: Vec<(u32, u32)> = Vec::new();
+        for qf in families {
+            match counts.iter_mut().find(|(idx, _)| *idx == qf.idx as u32) {
+                Some((_, n)) => *n = (*n).max(qf.num as u32),
+                None => counts.push((qf.idx as u32, qf.num as u32)),
+            }
+        }
+        let priorities = vec![1.0f32; counts.iter().map(|(_, n)| *n as usize).max().unwrap_or(1)];
+        let queues: Vec<_> = counts
+            .iter()
+            .map(|&(idx, n)| VkDeviceQueueCreateInfo {
+                s_type: 2, // VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
+                p_next: ptr::null(),
+                flags: 0,
+                queue_family_index: idx,
+                queue_count: n,
+                queue_priorities: priorities.as_ptr(),
+            })
+            .collect();
+        let info = VkDeviceCreateInfo {
+            s_type: 3, // VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO
+            p_next: &features as *const _ as *const c_void,
+            flags: 0,
+            queue_create_info_count: queues.len() as u32,
+            queue_create_infos: queues.as_ptr(),
+            enabled_layer_count: 0,
+            enabled_layer_names: ptr::null(),
+            enabled_extension_count: extensions.len() as u32,
+            enabled_extension_names: extensions.as_ptr(),
+            enabled_features: ptr::null(),
+        };
+        let mut device: ff::VkDevice = ptr::null_mut();
+        let r = create((*orig).phys_dev, &info, (*orig).alloc as *const c_void, &mut device);
+        if r != 0 || device.is_null() {
+            log::debug!("upscale: remaking the Vulkan device failed ({r})");
+            return buf;
+        }
+        let mut new = ff::av_hwdevice_ctx_alloc(ff::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN);
+        if new.is_null() {
+            destroy(device, ptr::null());
+            return buf;
+        }
+        let new_ctx = (*new).data as *mut ff::AVHWDeviceContext;
+        let hw = (*new_ctx).hwctx as *mut ff::AVVulkanDeviceContext;
+        (*hw).alloc = (*orig).alloc;
+        (*hw).get_proc_addr = (*orig).get_proc_addr;
+        (*hw).inst = (*orig).inst;
+        (*hw).phys_dev = (*orig).phys_dev;
+        (*hw).act_dev = device;
+        (*hw).device_features = features;
+        (*hw).enabled_inst_extensions = (*orig).enabled_inst_extensions;
+        (*hw).nb_enabled_inst_extensions = (*orig).nb_enabled_inst_extensions;
+        (*hw).qf = (*orig).qf;
+        (*hw).nb_qf = (*orig).nb_qf;
+        (*hw).queue_flags = 0;
+        let held = Box::new(Replacement { original: buf, extensions, destroy });
+        (*hw).enabled_dev_extensions = held.extensions.as_ptr();
+        (*hw).nb_enabled_dev_extensions = held.extensions.len() as c_int;
+        (*new_ctx).user_opaque = Box::into_raw(held) as *mut c_void;
+        (*new_ctx).free = Some(free_replacement);
+        let r = ff::av_hwdevice_ctx_init(new);
+        if r < 0 {
+            // Freeing it destroys our device and gives FFmpeg's back.
+            let held = (*new_ctx).user_opaque as *mut Replacement;
+            let original = ff::av_buffer_ref((*held).original);
+            ff::av_buffer_unref(&mut new);
+            log::debug!("upscale: the remade Vulkan device failed ({})", av::err_str(r));
+            return if original.is_null() { ptr::null_mut() } else { original };
+        }
+        // FFmpeg's own device isn't used: closed now (its setup made
+        // nothing on it), its instance kept for ours.
+        if !(*orig).act_dev.is_null() {
+            destroy((*orig).act_dev, (*orig).alloc as *const c_void);
+            (*orig).act_dev = ptr::null_mut();
+        }
+        log::debug!("upscale: Vulkan device made again without internally synchronized queues");
+        REMADE.store(true, std::sync::atomic::Ordering::Relaxed);
+        new
     }
 }
 

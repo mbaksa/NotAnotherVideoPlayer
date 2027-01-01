@@ -173,8 +173,8 @@ fn build_chain(
     // adjustments work on the corrected one. On the GPU (libplacebo, which
     // resizes in the same pass) when it can; else lut3d on the CPU.
     // Only on a Vulkan device libplacebo shares: one of its own per graph
-    // costs 400–500 ms at every seek (see `upscale::shared_device_ok`).
-    let gpu_lut = gpu_lut && lut.is_some() && upscale::available() && upscale::shared_device_ok();
+    // costs 400–500 ms at every seek (see `upscale::color_transform_on_gpu`).
+    let gpu_lut = gpu_lut && lut.is_some() && upscale::available() && upscale::color_transform_on_gpu();
     if let Some(lut) = lut
         && (gpu_lut || av::filter_available("lut3d"))
     {
@@ -282,6 +282,17 @@ fn build_chain(
         chain.desc = f.join(",");
     }
     chain
+}
+
+/// The chain made to keep the picture's alpha, when it is libplacebo alone
+/// (the upscaler, the color transform on the GPU), which takes alpha
+/// through when its output has it. Other filters drop it.
+fn keeping_alpha(chain: &Chain) -> Option<String> {
+    if chain.front.is_some() {
+        return None;
+    }
+    let only_placebo = chain.desc.split(',').all(|f| f.starts_with("libplacebo") || f == "setsar=1");
+    only_placebo.then(|| chain.desc.replace(":format=yuv444p", ":format=yuva444p"))
 }
 
 /// Clockwise rotation of the picture, in degrees: the container's and the
@@ -778,6 +789,12 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             build_chain(&adj, &cfg, &info, &frame, saw_interlaced, target, try_upscale, lut, !broken_gpu_lut);
         if let Some((backdrop, view)) = transparent {
             if chain.desc.is_empty() {
+                *ctx.backdrop.lock() = Some(backdrop);
+            } else if let Some(desc) = keeping_alpha(&chain) {
+                // libplacebo alone (upscaler, color transform) keeps it: the
+                // screen still draws the backdrop, at its own size, untouched
+                // by the look or the transform.
+                chain.desc = desc;
                 *ctx.backdrop.lock() = Some(backdrop);
             } else {
                 // Filters to run: over the backdrop here, as they drop alpha.
