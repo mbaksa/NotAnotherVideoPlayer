@@ -87,12 +87,13 @@ impl PlayerView {
                 |this, _, cx| this.toggle_strip_adjust(cx),
             ),
             M::Separator,
-            M::action("Keyframes", |this, _, cx| this.toggle_show_keyframes(cx)).checked(self.settings.show_keyframes),
+            // Top to bottom, as they lie above the track.
             M::action("Normalization", |this, _, cx| {
                 this.settings.show_normalization_strip = !this.settings.show_normalization_strip;
                 this.apply_settings(cx);
             })
             .checked(self.settings.show_normalization_strip),
+            M::action("Keyframes", |this, _, cx| this.toggle_show_keyframes(cx)).checked(self.settings.show_keyframes),
         ]
     }
 
