@@ -165,6 +165,9 @@ pub struct OpenMenu {
     pub(super) collection_choices: Option<Vec<crate::playlist::collections::CollectionId>>,
     pub(super) recovery_choices: bool,
     pub(super) copy_choice: Option<CopyChoice>,
+    /// The item panel's transfer picker, a dropdown under the button that
+    /// opened it (the panel stays): the button and where the list goes.
+    pub(super) panel_dropdown: Option<(&'static str, Point<Pixels>)>,
     pub(super) playlist_context: bool,
     pub(super) playlist_settings: bool,
     pub(super) playlist_properties: bool,
@@ -224,6 +227,7 @@ impl PlayerView {
             collection_choices: None,
             recovery_choices: false,
             copy_choice: None,
+            panel_dropdown: None,
             playlist_context: false,
             playlist_settings: false,
             playlist_properties: false,
@@ -246,6 +250,8 @@ impl PlayerView {
     }
 
     pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.panel_dropdown_asked = None;
+        self.panel_dropdown_closed = None;
         if let Some(menu) = self.menu.take() {
             if menu.playlist_item.is_some() {
                 self.cache_badges.audio_hover = None;
@@ -441,7 +447,7 @@ impl PlayerView {
         } else {
             layer.child(backdrop("menu-backdrop").top_0().bottom_0())
         };
-        if menu.playlist_switch.is_some() {
+        if menu.playlist_switch.is_some() && menu.panel_dropdown.is_none() {
             layer = layer.child(self.playlist_switch_panel(menu, window, cx));
             return Some(deferred(layer).with_priority(10).into_any_element());
         }
@@ -505,6 +511,10 @@ impl PlayerView {
         }
         if menu.playlist_context && menu.open_path.is_empty() {
             layer = layer.child(self.playlist_context_panel(menu, window, cx));
+            // A transfer picker under its button, over the panel.
+            if menu.panel_dropdown.is_some() {
+                layer = layer.child(self.playlist_switch_panel(menu, window, cx));
+            }
             if let Some(list) = self.image_sequence_rate_list(menu, cx) {
                 layer = layer.child(list);
             }
@@ -954,14 +964,23 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The playlist panel may be hidden or replaced by the collection panel.
-        // Anchor transfer pickers at the invoking pointer, not stale playlist bounds.
-        self.open_menu(Vec::new(), window.mouse_position(), None, cx);
+        // From the item panel's transfer buttons: a dropdown under the
+        // button, the panel staying open.
+        let dropdown =
+            self.panel_dropdown_asked.take().filter(|_| self.menu.as_ref().is_some_and(|m| m.playlist_item.is_some()));
+        if dropdown.is_none() {
+            // The playlist panel may be hidden or replaced by the collection panel.
+            // Anchor transfer pickers at the invoking pointer, not stale playlist bounds.
+            self.open_menu(Vec::new(), window.mouse_position(), None, cx);
+        }
         if let Some(menu) = self.menu.as_mut() {
+            let mut combo = combo;
+            combo.narrow = dropdown.is_some();
             menu.playlist_switch = Some(combo);
             menu.collection_choices = collections;
             menu.copy_choice = Some(choice);
             menu.playlist_context = true;
+            menu.panel_dropdown = dropdown;
         }
         let t = self.theme;
         let input = self.input("playlist_switch", "Filter…", window, cx);
@@ -981,7 +1000,17 @@ impl PlayerView {
             .map(|choices| choices.get(index).copied());
         let pos = self.menu.as_ref().map(|menu| menu.pos).unwrap_or_else(|| window.mouse_position());
         let copy = self.menu.as_mut().and_then(|menu| menu.copy_choice.take());
-        self.close_menu(cx);
+        // A collection chosen in a list under an item panel's button: its
+        // playlists come next in the same place, the panel staying.
+        let next_step = matches!(copy, Some(CopyChoice::QueueItems(_) | CopyChoice::QueueMoveItems(_)));
+        match self.menu.as_mut().and_then(|menu| menu.panel_dropdown.take().map(|d| (d, menu))) {
+            Some((dropdown, menu)) if next_step => {
+                menu.playlist_switch = None;
+                menu.collection_choices = None;
+                self.panel_dropdown_asked = Some(dropdown);
+            }
+            _ => self.close_menu(cx),
+        }
         if self.dialog == Some(super::dialogs::Dialog::RecycleBin) {
             window.focus(&self.focus);
         } else if self.collection_panel.open && self.playlist_region_shown() && copy.is_none() && collection.is_some() {
@@ -1163,7 +1192,7 @@ impl PlayerView {
     fn playlist_switch_panel(&self, menu: &OpenMenu, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(combo) = menu.playlist_switch.as_ref() else { return div().into_any_element() };
         combo.render(
-            menu.pos,
+            menu.panel_dropdown.map_or(menu.pos, |(_, at)| at),
             self.theme,
             menu.scroll(0),
             self.inputs.get("playlist_switch").cloned(),

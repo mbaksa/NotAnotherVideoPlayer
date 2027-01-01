@@ -457,6 +457,95 @@ impl PlayerView {
             .into_any_element()
     }
 
+    /// A panel action as an icon button (the item panel's toolbar). With
+    /// `dropdown` (its id and icon), it opens its list under itself and
+    /// shows the arrow of a dropdown.
+    fn playlist_icon_button(
+        &self,
+        index: usize,
+        item: &MenuItem,
+        dropdown: Option<(&'static str, Icon)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let MenuItem::Action { label, icon: ic, enabled, run, shortcut, .. } = item else {
+            return div().into_any_element();
+        };
+        let enabled = *enabled;
+        let run = run.clone();
+        let color = if enabled { t.text } else { t.text_disabled };
+        let ic = dropdown.map(|(_, ic)| ic).or(*ic).unwrap_or(Icon::Play);
+        let tip: SharedString = match shortcut {
+            Some(sc) => format!("{label} ({sc})").into(),
+            None => label.clone(),
+        };
+        let open = dropdown.is_some_and(|(id, _)| {
+            self.menu.as_ref().and_then(|m| m.panel_dropdown).is_some_and(|(open, _)| open == id)
+        });
+        let buttons = self.panel_buttons.clone();
+        let key = dropdown.map(|(id, _)| id);
+        div()
+            .id(SharedString::from(format!("playlist-panel-icon-{index}")))
+            .flex_none()
+            .h(px(26.))
+            .px(px(5.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(t.border)
+            .bg(if open { t.accent_soft } else { t.surface_alt })
+            .child(icon(ic, px(15.), color))
+            .when(dropdown.is_some(), |d| {
+                d.child(icon(Icon::DropDown, px(10.), if enabled { t.text_dim } else { color }))
+            })
+            .tooltip(tooltip(action_tooltip(tip.as_ref()), t))
+            .when_some(key, |d, key| {
+                d.child(
+                    canvas(
+                        move |b, _, _| {
+                            buttons.borrow_mut().insert(key, b);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+            })
+            .when(enabled, |d| {
+                d.cursor_pointer().hover(|s| s.bg(t.hover)).on_click(cx.listener(
+                    move |this, ev: &gpui::ClickEvent, window, cx| {
+                        this.playlist_previews.pointer = Some(ev.position());
+                        if let Some(key) = key {
+                            // A second click on the button whose list is open
+                            // only closes it (closed already as it was pressed).
+                            if this.panel_dropdown_closed.take() == Some(key) {
+                                cx.notify();
+                                return;
+                            }
+                            let at = this
+                                .panel_buttons
+                                .borrow()
+                                .get(key)
+                                .map_or(ev.position(), |b| point(b.left(), b.bottom() + px(2.)));
+                            this.panel_dropdown_asked = Some((key, at));
+                            run(this, window, cx);
+                            this.panel_dropdown_asked = None;
+                        } else {
+                            this.close_menu(cx);
+                            run(this, window, cx);
+                            this.note_activity(cx);
+                        }
+                        cx.notify();
+                    },
+                ))
+            })
+            .into_any_element()
+    }
+
     fn playlist_action_button(&self, index: usize, item: &MenuItem, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let (label, ic, enabled, submenu) = match item {
@@ -937,6 +1026,7 @@ impl PlayerView {
         let scroll = menu.scroll(0);
         let item_panel = menu.playlist_item.is_some() && !menu.playlist_settings && !menu.collection_settings;
         let body_h = self.item_panel_body_h.clone();
+        let mut play_button: Option<AnyElement> = None;
         let mut body = div().relative().flex().flex_col().gap_1().p_2().when(item_panel, |d| {
             d.child(
                 canvas(move |bounds, _, _| body_h.set(f32::from(bounds.size.height)), |_, _, _, _| {})
@@ -1378,13 +1468,16 @@ impl PlayerView {
             let play = div()
                 .id("item-play")
                 .flex_none()
-                .size(px(22.))
+                .size(px(26.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(4.))
                 .cursor_pointer()
                 .hover(|s| s.bg(t.hover))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.surface_alt)
                 .child(super::widgets::icon(play_icon, px(15.), t.text))
                 .tooltip(tooltip(play_tip, t))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1397,6 +1490,7 @@ impl PlayerView {
                     }
                     cx.notify();
                 }));
+            play_button = Some(play.into_any_element());
             body = body.child(
                 div().flex().items_center().gap_2().p_1().child(picture).child(
                     div()
@@ -1410,12 +1504,11 @@ impl PlayerView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(play)
                                 .child(div().min_w_0().truncate().child(title))
                                 .child(edit_title),
                         )
                         .when_some(filename, |d, name| {
-                            d.child(div().pl(px(26.)).text_size(px(11.)).text_color(t.text_dim).child(name))
+                            d.child(div().text_size(px(11.)).text_color(t.text_dim).child(name))
                         }),
                 ),
             );
@@ -1428,6 +1521,68 @@ impl PlayerView {
         let mut section = "";
         while i < items.len() {
             match &items[i] {
+                // The item panel: Play, then ORGANIZE and HISTORY as icons in
+                // one row under the picture, without their headings.
+                MenuItem::Header(label) if item_panel && label.as_ref() == "ORGANIZE" => {
+                    let mut row = div().flex().items_center().gap_1().children(play_button.take());
+                    let mut first = true;
+                    i += 1;
+                    while i < items.len() && !matches!(&items[i], MenuItem::Header(l) if l.as_ref() != "HISTORY") {
+                        match &items[i] {
+                            MenuItem::Header(_) => first = true,
+                            item => {
+                                if first {
+                                    row = row.child(div().flex_none().w(px(11.)));
+                                    first = false;
+                                }
+                                row = row.child(self.playlist_icon_button(i, item, None, cx));
+                            }
+                        }
+                        i += 1;
+                    }
+                    body = body.child(row);
+                }
+                // Transfer: icons with a dropdown arrow, the list opening
+                // under the button, the panel staying.
+                MenuItem::Header(label) if item_panel && label.as_ref() == "TRANSFER" => {
+                    if let Some(controls) = sequence_section.take() {
+                        body = body.child(controls);
+                    }
+                    section = label.as_ref();
+                    body = body.child(div().mt_1().h(px(1.)).bg(t.border)).child(heading(label.clone(), t));
+                    i += 1;
+                    let mut row = div().flex().items_center().gap_1();
+                    let mut rest = Vec::new();
+                    while i < items.len() && !matches!(&items[i], MenuItem::Header(_) | MenuItem::Separator) {
+                        let dropdown = match &items[i] {
+                            MenuItem::Action { label, .. } => match label.as_ref() {
+                                "Copy to playlist…" => Some(("copy-pl", Icon::CopyToPlaylist)),
+                                "Move to playlist…" => Some(("move-pl", Icon::MoveToPlaylist)),
+                                "Copy to playlist in another collection…" => {
+                                    Some(("copy-col", Icon::CopyToCollection))
+                                }
+                                "Move to playlist in another collection…" => {
+                                    Some(("move-col", Icon::MoveToCollection))
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        match dropdown {
+                            Some(d) => row = row.child(self.playlist_icon_button(i, &items[i], Some(d), cx)),
+                            None => rest.push(i),
+                        }
+                        i += 1;
+                    }
+                    body = body.child(row);
+                    for index in rest {
+                        body = body.child(div().flex().gap_1().child(self.playlist_action_button(
+                            index,
+                            &items[index],
+                            cx,
+                        )));
+                    }
+                }
                 MenuItem::Header(label) => {
                     if let Some(controls) = sequence_section.take() {
                         body = body.child(controls);
@@ -1558,6 +1713,20 @@ impl PlayerView {
                     this.clear_playlist_panel_scrub(cx);
                 }))
             })
+            // A press anywhere on the panel closes a transfer list open
+            // under one of its buttons (that button's click then does nothing).
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.panel_dropdown_closed = None;
+                if let Some(menu) = this.menu.as_mut()
+                    && let Some((open, _)) = menu.panel_dropdown.take()
+                {
+                    menu.playlist_switch = None;
+                    menu.collection_choices = None;
+                    menu.copy_choice = None;
+                    this.panel_dropdown_closed = Some(open);
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(title)

@@ -131,6 +131,12 @@ pub enum Icon {
     Inherit,
     /// This picture as the playlist's: NAVP's own, a picture over list lines.
     PlaylistThumbnail,
+    /// Copy or move items to another playlist, or to one in another
+    /// collection (NAVP's own: a sheet to a list, a list of a stack).
+    CopyToPlaylist,
+    MoveToPlaylist,
+    CopyToCollection,
+    MoveToCollection,
 }
 
 impl Icon {
@@ -225,6 +231,10 @@ impl Icon {
             Rename => "document-edit",
             Inherit => "navp-inherit",
             PlaylistThumbnail => "navp-playlist-thumbnail",
+            CopyToPlaylist => "navp-copy-to-playlist",
+            MoveToPlaylist => "navp-move-to-playlist",
+            CopyToCollection => "navp-copy-to-collection",
+            MoveToCollection => "navp-move-to-collection",
             Copy => "edit-copy",
         }
     }
@@ -378,6 +388,10 @@ const ALL: &[Icon] = &[
     Icon::Rename,
     Icon::Inherit,
     Icon::PlaylistThumbnail,
+    Icon::CopyToPlaylist,
+    Icon::MoveToPlaylist,
+    Icon::CopyToCollection,
+    Icon::MoveToCollection,
     Icon::Detach,
 ];
 
@@ -595,6 +609,18 @@ impl AssetSource for Assets {
             if name == "navp-playlist-thumbnail" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2.5" width="18" height="12" rx="1.5"/><path d="M5.5 12.5l4-4 3 3 2-2 3.5 3.5"/><circle cx="16" cy="6.2" r="1.2" fill="currentColor" stroke="none"/><path d="M3 18h18M3 21.5h12"/></svg>"#)));
             }
+            if name == "navp-copy-to-playlist" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="11" height="13" rx="1.5"/><rect x="9.5" y="8.5" width="12" height="13" rx="1.5" fill="none"/><path d="M12.5 12.5h6M12.5 15.5h6M12.5 18.5h4"/></svg>"#)));
+            }
+            if name == "navp-move-to-playlist" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 12h7M6 9l3 3-3 3"/><rect x="11" y="3.5" width="10.5" height="17" rx="1.5"/><path d="M14 8.5h4.5M14 12h4.5M14 15.5h3"/></svg>"#)));
+            }
+            if name == "navp-copy-to-collection" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="9" height="11" rx="1.5"/><path d="M14 3.5h7a1.5 1.5 0 0 1 1.5 1.5v11"/><rect x="8" y="7" width="12" height="14.5" rx="1.5"/><path d="M11 11.5h6M11 14.5h6M11 17.5h4"/></svg>"#)));
+            }
+            if name == "navp-move-to-collection" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12.5h5.5M4 10l2.5 2.5L4 15"/><path d="M12 3h8.5A1.5 1.5 0 0 1 22 4.5V16"/><rect x="8.5" y="6" width="11" height="15.5" rx="1.5"/><path d="M11.5 10.5h5M11.5 13.5h5M11.5 16.5h3.5"/></svg>"#)));
+            }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
@@ -690,6 +716,10 @@ impl AssetSource for Assets {
             "navp-skip-gaps",
             "navp-inherit",
             "navp-playlist-thumbnail",
+            "navp-copy-to-playlist",
+            "navp-move-to-playlist",
+            "navp-copy-to-collection",
+            "navp-move-to-collection",
             "navp-sync-target",
             "navp-clock-target",
             "navp-grid-recording",

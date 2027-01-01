@@ -11,12 +11,12 @@ use gpui::{
     prelude::*, px,
 };
 
-// 32px input + 8px vertical header padding + 1px separator,
+// 26px input + 8px vertical header padding + 1px separator,
 // 2px outer border, and 8px padding around the rows. Leave one
 // additional logical pixel for fractional layout rounding.
-const ROW_HEIGHT: f32 = 42.;
+const ROW_HEIGHT: f32 = 26.;
 const ROW_PADDING: f32 = 4.;
-const PANEL_CHROME: f32 = 52.;
+const PANEL_CHROME: f32 = 46.;
 
 fn panel_height(count: usize, viewport_height: Pixels) -> (Pixels, bool) {
     let natural = px(PANEL_CHROME + count.max(1) as f32 * ROW_HEIGHT);
@@ -36,6 +36,8 @@ pub(super) struct SearchCombo {
     visible: Vec<usize>,
     selected: Option<usize>,
     active: Option<usize>,
+    /// Narrower, as a dropdown under a panel's button.
+    pub(super) narrow: bool,
 }
 
 impl SearchCombo {
@@ -44,7 +46,7 @@ impl SearchCombo {
         let visible = (0..entries.len()).collect();
         let selected =
             entries.iter().position(|entry| Some(entry.id) == active).or_else(|| (!entries.is_empty()).then_some(0));
-        Self { entries, visible, selected, active }
+        Self { entries, visible, selected, active, narrow: false }
     }
 
     pub(super) fn filter(&mut self, text: &str) {
@@ -106,7 +108,7 @@ impl SearchCombo {
         cx: &mut Context<PlayerView>,
     ) -> AnyElement {
         let viewport = window.viewport_size();
-        let width = px(400.).min((viewport.width - px(8.)).max(px(100.)));
+        let width = px(if self.narrow { 300. } else { 400. }).min((viewport.width - px(8.)).max(px(100.)));
         let count = self.visible.len();
         let selected = self.selected_index();
         let (height, needs_scroll) = panel_height(count, viewport.height);
@@ -141,9 +143,9 @@ impl SearchCombo {
                     .when(selected == Some(index), |d| d.bg(t.hover))
                     .when(active, |d| d.text_color(t.accent))
                     .hover(|s| s.bg(t.hover))
-                    .child(icon(item_icon, px(18.), t.text_dim))
+                    .child(icon(item_icon, px(15.), t.text_dim))
                     .child(div().flex_1().min_w_0().truncate().child(entry.label.clone()))
-                    .when(active, |d| d.child(icon(Icon::Check, px(16.), t.accent)))
+                    .when(active, |d| d.child(icon(Icon::Check, px(14.), t.accent)))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         on_select(this, id, w, cx);
                         cx.notify();
@@ -180,7 +182,7 @@ impl SearchCombo {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .h(px(32.))
+                            .h(px(26.))
                             .px_2()
                             .flex()
                             .items_center()
@@ -230,13 +232,13 @@ mod tests {
 
     #[test]
     fn search_combo_height_accounts_for_padding_and_borders() {
-        assert_eq!(panel_height(0, px(900.)), (px(94.), false));
-        assert_eq!(panel_height(1, px(900.)), (px(94.), false));
-        assert_eq!(panel_height(10, px(900.)), (px(472.), false));
-        assert_eq!(panel_height(11, px(900.)), (px(480.), true));
-        assert_eq!(panel_height(4, px(200.)), (px(192.), true));
-        assert_eq!(panel_height(4, px(226.)), (px(218.), false));
-        assert_eq!(panel_height(4, px(224.)), (px(216.), true));
+        assert_eq!(panel_height(0, px(900.)), (px(72.), false));
+        assert_eq!(panel_height(1, px(900.)), (px(72.), false));
+        assert_eq!(panel_height(10, px(900.)), (px(306.), false));
+        assert_eq!(panel_height(16, px(900.)), (px(462.), false));
+        assert_eq!(panel_height(17, px(900.)), (px(480.), true));
+        assert_eq!(panel_height(4, px(150.)), (px(142.), true));
+        assert_eq!(panel_height(4, px(156.)), (px(148.), false));
     }
 
     #[test]
