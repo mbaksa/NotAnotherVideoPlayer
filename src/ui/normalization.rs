@@ -61,7 +61,15 @@ impl Playing {
 pub(super) struct Memo {
     key: Option<(PathBuf, usize, u64, String, Option<String>)>,
     made: Option<Playing>,
+    /// The file shown without its stretches yet, and when they came for
+    /// it: the strip fades in then (read from the cache at once, it is
+    /// simply there).
+    waiting_for: Option<PathBuf>,
+    arrived: Option<(PathBuf, std::time::Instant)>,
 }
+
+/// How long the strip takes to fade in once its measurement comes.
+const FADE_IN: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl PlayerView {
     /// The file playing (the chosen camera's in a sequence) and its audio
@@ -120,7 +128,18 @@ impl PlayerView {
             self.settings.dynamics_method,
         );
         let made = Playing { loudness, levels, leveled, leveling, duration, in_sequence };
-        *self.normalization.borrow_mut() = Memo { key: Some(key), made: Some(made.clone()) };
+        let mut memo = self.normalization.borrow_mut();
+        if made.levels.is_none() {
+            memo.waiting_for = Some(file.clone());
+        } else if memo.waiting_for.as_ref() == Some(&file) {
+            memo.waiting_for = None;
+            memo.arrived = Some((file.clone(), std::time::Instant::now()));
+        }
+        if memo.arrived.as_ref().is_some_and(|(f, _)| *f != file) {
+            memo.arrived = None;
+        }
+        memo.key = Some(key);
+        memo.made = Some(made.clone());
         Some(made)
     }
 
@@ -149,9 +168,36 @@ impl PlayerView {
     pub(super) fn normalization_strip(&self) -> AnyElement {
         let playing = self.playing_normalization();
         let t = self.theme;
-        canvas(|_, _, _| {}, move |b, _, window, _| paint_strip(window, b, playing.as_ref(), &t))
+        let fade = self.normalization_fade();
+        div()
             .size_full()
+            .opacity(fade)
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |b, _, window, _| {
+                        if fade < 1.0 {
+                            window.request_animation_frame();
+                        }
+                        paint_strip(window, b, playing.as_ref(), &t)
+                    },
+                )
+                .size_full(),
+            )
             .into_any_element()
+    }
+
+    /// The strip's opacity: fading in just after its measurement came.
+    fn normalization_fade(&self) -> f32 {
+        let mut memo = self.normalization.borrow_mut();
+        let Some((_, at)) = memo.arrived.as_ref() else { return 1.0 };
+        let t = at.elapsed().as_secs_f32() / FADE_IN.as_secs_f32();
+        if t >= 1.0 {
+            memo.arrived = None;
+            return 1.0;
+        }
+        // Eased, as the visualizations' fades.
+        t * t * (3.0 - 2.0 * t)
     }
 
     /// The Interpret tab's picture of the whole file and its numbers.
@@ -225,10 +271,21 @@ impl PlayerView {
                 None => format!("Loudness range {r:.1} LU (quieter and louder passages this far apart)"),
             });
         }
-        let graph =
-            div().mt_1().h(px(44.)).w_full().rounded(px(3.)).bg(t.surface_alt).overflow_hidden().child(
-                canvas(|_, _, _| {}, move |b, _, window, _| paint_strip(window, b, Some(&playing), &t)).size_full(),
-            );
+        let fade = self.normalization_fade();
+        let graph = div().mt_1().h(px(44.)).w_full().rounded(px(3.)).bg(t.surface_alt).overflow_hidden().child(
+            div().size_full().opacity(fade).child(
+                canvas(
+                    |_, _, _| {},
+                    move |b, _, window, _| {
+                        if fade < 1.0 {
+                            window.request_animation_frame();
+                        }
+                        paint_strip(window, b, Some(&playing), &t)
+                    },
+                )
+                .size_full(),
+            ),
+        );
         let waiting = limiting.is_none();
         let height = 48.0
             + if waiting { text_height("Measuring the sound stretch by stretch…") } else { 0.0 }
