@@ -5117,7 +5117,7 @@ impl PlayerView {
                         .hover(|s| s.bg(t.hover))
                         .child(super::widgets::icon(Icon::TimeWindow, px(14.), t.text_dim))
                         .tooltip(tooltip(
-                            "How long the sequence is: the last hours or days up to the last recording, or every recording (kept for this sequence) · the wheel zooms, Shift+wheel scrolls".to_owned(),
+                            "How long the time frame is: hours or days (move it along the strip below or pick a day in the calendar), or every recording (kept for this sequence) · the wheel zooms, Shift+wheel scrolls".to_owned(),
                             t,
                         ))
                         .on_mouse_down(
@@ -6446,19 +6446,19 @@ impl PlayerView {
             .into_any_element()
     }
 
-    /// How long a surveillance sequence is: the last stretch of time up to
-    /// its last recording, or all of it.
+    /// How long a surveillance sequence's time frame is (it can be moved
+    /// back to older recordings), or all of it.
     fn open_time_window_menu(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         use super::menu::MenuItem as M;
         let now = self.sequence.as_ref().and_then(|s| s.window);
         let hour = 3600.0;
         let mut items: Vec<M> = [
-            ("Last hour", hour),
-            ("Last 6 hours", 6. * hour),
-            ("Last 12 hours", 12. * hour),
-            ("Last day", 24. * hour),
-            ("Last 2 days", 48. * hour),
-            ("Last week", 7. * 24. * hour),
+            ("1 hour", hour),
+            ("6 hours", 6. * hour),
+            ("12 hours", 12. * hour),
+            ("1 day", 24. * hour),
+            ("2 days", 48. * hour),
+            ("1 week", 7. * 24. * hour),
         ]
         .into_iter()
         .map(|(label, span)| {
