@@ -6257,7 +6257,10 @@ impl PlayerView {
         if let Some(card) = side_card {
             root = root.child(card);
         }
-        if !detached && let Some(preview) = self.collection_scrub_popup(window, cx) {
+        // (The collection panel is in the playlist's window when that is detached.)
+        if !self.playlist_detached()
+            && let Some(preview) = self.collection_scrub_popup(window, cx)
+        {
             root = root.child(preview);
         }
         // The panel may be the first consumer of the audio texture (e.g. None mode).
@@ -6270,7 +6273,8 @@ impl PlayerView {
         {
             let _ = self.cache_badges.waveform(&entry, t.accent);
         }
-        if !detached && let Some(looks) = self.render_looks_window(window, cx) {
+        // Over the player's picture, wherever the controls or the playlist are.
+        if let Some(looks) = self.render_looks_window(window, cx) {
             root = root.child(looks);
         }
         let (menu_here, dialog_here) = self.overlays_in_main();
