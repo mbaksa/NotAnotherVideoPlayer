@@ -384,7 +384,8 @@ impl<'a> Iterator for BatchIterator<'a> {
                 })
             }
             PrimitiveKind::PolychromeSprite => {
-                let texture_id = self.polychrome_sprites_iter.peek().unwrap().tile.texture_id;
+                let first = self.polychrome_sprites_iter.peek().unwrap();
+                let (texture_id, lut) = (first.tile.texture_id, first.lut);
                 let sprites_start = self.polychrome_sprites_start;
                 let mut sprites_end = self.polychrome_sprites_start + 1;
                 self.polychrome_sprites_iter.next();
@@ -393,6 +394,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                     .next_if(|sprite| {
                         (sprite.order, batch_kind) < max_order_and_kind
                             && sprite.tile.texture_id == texture_id
+                            && sprite.lut >> 8 == lut >> 8
                     })
                     .is_some()
                 {
@@ -638,7 +640,9 @@ impl From<MonochromeSprite> for Primitive {
 #[repr(C)]
 pub(crate) struct PolychromeSprite {
     pub order: DrawOrder,
-    pub pad: u32, // align to 8 bytes
+    /// A picture LUT (NAVP): its id (`set_picture_lut`) in the top 24 bits,
+    /// how much of it in the low 8; 0 for none. Also aligns to 8 bytes.
+    pub lut: u32,
     pub grayscale: bool,
     pub opacity: f32,
     pub bounds: Bounds<ScaledPixels>,

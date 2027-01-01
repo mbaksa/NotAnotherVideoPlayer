@@ -11,6 +11,7 @@ use blade_util::{BufferBelt, BufferBeltDescriptor};
 use bytemuck::{Pod, Zeroable};
 #[cfg(target_os = "macos")]
 use media::core_video::CVMetalTextureCache;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const MAX_FRAME_TIME_MS: u32 = 10000;
@@ -96,6 +97,41 @@ struct ShaderPolySpritesData {
     t_sprite: gpu::TextureView,
     s_sprite: gpu::Sampler,
     b_poly_sprites: gpu::BufferPiece,
+    t_lut: gpu::TextureView,
+    s_lut: gpu::Sampler,
+}
+
+/// A picture LUT on the GPU (NAVP): a 3D texture, the change it was made
+/// from, and the frame it was last drawn in.
+struct LutTexture {
+    change: u64,
+    texture: gpu::Texture,
+    view: gpu::TextureView,
+    used: u64,
+}
+
+fn create_lut_texture(gpu: &gpu::Context, size: u32) -> (gpu::Texture, gpu::TextureView) {
+    let texture = gpu.create_texture(gpu::TextureDesc {
+        name: "picture lut",
+        format: gpu::TextureFormat::Rgba8Unorm,
+        size: gpu::Extent { width: size, height: size, depth: size },
+        array_layer_count: 1,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D3,
+        usage: gpu::TextureUsage::COPY | gpu::TextureUsage::RESOURCE,
+        external: None,
+    });
+    let view = gpu.create_texture_view(
+        texture,
+        gpu::TextureViewDesc {
+            name: "picture lut",
+            format: gpu::TextureFormat::Rgba8Unorm,
+            dimension: gpu::ViewDimension::D3,
+            subresources: &Default::default(),
+        },
+    );
+    (texture, view)
 }
 
 #[derive(blade_macros::ShaderData)]
@@ -341,6 +377,11 @@ pub struct BladeRenderer {
     path_intermediate_msaa_texture: Option<gpu::Texture>,
     path_intermediate_msaa_texture_view: Option<gpu::TextureView>,
     rendering_parameters: RenderingParameters,
+    /// Picture LUTs by id, and a 2×2×2 one bound when a sprite has none.
+    luts: HashMap<u32, LutTexture>,
+    lut_none: (gpu::Texture, gpu::TextureView),
+    lut_none_ready: bool,
+    frames: u64,
 }
 
 impl BladeRenderer {
@@ -427,7 +468,76 @@ impl BladeRenderer {
             path_intermediate_msaa_texture,
             path_intermediate_msaa_texture_view,
             rendering_parameters,
+            luts: HashMap::default(),
+            lut_none: create_lut_texture(&context.gpu, 2),
+            lut_none_ready: false,
+            frames: 0,
         })
+    }
+
+    /// Uploads the picture LUTs the scene's images use that are new or
+    /// changed, and lets go of those unused for a while.
+    fn prepare_luts(&mut self, scene: &Scene) {
+        self.frames += 1;
+        let mut wanted: Vec<u32> = scene
+            .polychrome_sprites
+            .iter()
+            .filter(|s| s.lut != 0)
+            .map(|s| s.lut >> 8)
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut uploads = Vec::new();
+        if !self.lut_none_ready {
+            self.lut_none_ready = true;
+            let data = self.instance_belt.alloc_bytes(&[0u8; 2 * 2 * 2 * 4], &self.gpu);
+            uploads.push((self.lut_none.0, 2, data));
+        }
+        for id in wanted {
+            let Some((change, lut)) = crate::picture_lut::picture_lut(id) else { continue };
+            if let Some(t) = self.luts.get_mut(&id) {
+                t.used = self.frames;
+                if t.change == change {
+                    continue;
+                }
+            }
+            // A table the GPU may still be reading is replaced: wait for it.
+            if let Some(old) = self.luts.remove(&id) {
+                self.wait_for_gpu();
+                self.gpu.destroy_texture_view(old.view);
+                self.gpu.destroy_texture(old.texture);
+            }
+            let (texture, view) = create_lut_texture(&self.gpu, lut.size);
+            let data = self.instance_belt.alloc_bytes(&lut.rgba, &self.gpu);
+            uploads.push((texture, lut.size, data));
+            self.luts.insert(id, LutTexture { change, texture, view, used: self.frames });
+        }
+        if !uploads.is_empty() {
+            for (texture, _, _) in &uploads {
+                self.command_encoder.init_texture(*texture);
+            }
+            let mut transfers = self.command_encoder.transfer("picture luts");
+            for (texture, size, data) in uploads {
+                transfers.copy_buffer_to_texture(
+                    data,
+                    size * 4,
+                    gpu::TexturePiece { texture, mip_level: 0, array_layer: 0, origin: [0, 0, 0] },
+                    gpu::Extent { width: size, height: size, depth: size },
+                );
+            }
+        }
+        // Unused for 10 s at 60 frames a second.
+        let stale: Vec<u32> =
+            self.luts.iter().filter(|(_, t)| self.frames - t.used > 600).map(|(id, _)| *id).collect();
+        if !stale.is_empty() {
+            self.wait_for_gpu();
+            for id in stale {
+                if let Some(old) = self.luts.remove(&id) {
+                    self.gpu.destroy_texture_view(old.view);
+                    self.gpu.destroy_texture(old.texture);
+                }
+            }
+        }
     }
 
     fn wait_for_gpu(&mut self) {
@@ -623,6 +733,12 @@ impl BladeRenderer {
 
     pub fn destroy(&mut self) {
         self.wait_for_gpu();
+        for (_, t) in self.luts.drain() {
+            self.gpu.destroy_texture_view(t.view);
+            self.gpu.destroy_texture(t.texture);
+        }
+        self.gpu.destroy_texture_view(self.lut_none.1);
+        self.gpu.destroy_texture(self.lut_none.0);
         self.atlas.destroy();
         self.gpu.destroy_sampler(self.atlas_sampler);
         self.instance_belt.destroy(&self.gpu);
@@ -643,6 +759,7 @@ impl BladeRenderer {
     pub fn draw(&mut self, scene: &Scene) {
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
+        self.prepare_luts(scene);
 
         let frame = {
             profiling::scope!("acquire frame");
@@ -801,6 +918,12 @@ impl BladeRenderer {
                     let tex_info = self.atlas.get_texture_info(texture_id);
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(sprites, &self.gpu) };
+                    // A batch has one LUT (the scene splits them so).
+                    let lut = sprites
+                        .first()
+                        .filter(|s| s.lut != 0)
+                        .and_then(|s| self.luts.get(&(s.lut >> 8)))
+                        .map_or(self.lut_none.1, |t| t.view);
                     let mut encoder = pass.with(&self.pipelines.poly_sprites);
                     encoder.bind(
                         0,
@@ -809,6 +932,8 @@ impl BladeRenderer {
                             t_sprite: tex_info.raw_view,
                             s_sprite: self.atlas_sampler,
                             b_poly_sprites: instance_buf,
+                            t_lut: lut,
+                            s_lut: self.atlas_sampler,
                         },
                     );
                     encoder.draw(0, 4, 0, sprites.len() as u32);

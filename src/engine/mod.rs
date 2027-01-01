@@ -65,6 +65,18 @@ pub fn dvd_menus_available() -> bool {
 
 /// Whether the GPU upscalers (libplacebo: EWA Lanczos and shaders) are
 /// available in this FFmpeg build.
+/// Whether the screen lays creative looks over pictures on the GPU as it
+/// draws them (`PresentedFrame::look`); else the presenter does, on the CPU.
+static GPU_LOOKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn set_gpu_looks(on: bool) {
+    GPU_LOOKS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn gpu_looks() -> bool {
+    GPU_LOOKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn gpu_upscaling_available() -> bool {
     upscale::available()
 }
@@ -1581,6 +1593,9 @@ fn a_backstep_retry_cannot_replace_a_newer_seek_already_taken_by_the_demuxer() {
 
 /// One-time library initialisation.
 pub fn init(verbose: bool) {
+    // Creative looks on the GPU as pictures are drawn, where gpui can
+    // (NAVP_CPU_LOOKS: on the CPU).
+    set_gpu_looks(gpui::picture_luts_supported() && std::env::var_os("NAVP_CPU_LOOKS").is_none());
     av::init_logging(verbose);
     unsafe {
         av::ff::avformat_network_init();

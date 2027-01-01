@@ -5558,6 +5558,11 @@ impl Render for PlayerView {
         let (frame, size, shape, pad) = self.shown_picture();
         let (aspect, zoom) = (self.aspect, self.zoom);
         let backdrop = self.frame.as_ref().and(self.frame_backdrop);
+        // The look goes over the video's own picture only (not a cover of the user's).
+        let look = match (&frame, &self.frame) {
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => super::picture_luts::gpu_look(self.frame_look.as_ref()),
+            _ => None,
+        };
         // Frosted glass while the fullscreen controls float over the picture.
         let glass = self.glass_now(window);
         let music = self.music_frame(window, cx);
@@ -5579,6 +5584,7 @@ impl Render for PlayerView {
             p.shape = shape;
             p.pad = pad;
             p.backdrop = backdrop;
+            p.look = look;
             p.aspect = aspect;
             p.zoom = zoom;
             p.glass = glass;

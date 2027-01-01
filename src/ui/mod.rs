@@ -38,6 +38,7 @@ pub mod menus;
 mod music;
 mod naming;
 pub mod picture;
+mod picture_luts;
 pub mod player;
 mod playlist_bitrate;
 mod playlist_groups;

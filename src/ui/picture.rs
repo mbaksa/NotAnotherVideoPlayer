@@ -39,6 +39,8 @@ pub struct Picture {
     pub dimmed: bool,
     /// Set when the picture is transparent: what is drawn beneath it.
     pub backdrop: Option<Backdrop>,
+    /// The creative look the GPU lays over `frame` as it draws it.
+    pub look: super::picture_luts::GpuLook,
     /// Frosted glass: the picture blurred (`glass.rs`), drawn over it within
     /// `glass_area` (the fullscreen controls, as the chrome laid them out).
     pub glass: Option<Arc<RenderImage>>,
@@ -110,6 +112,7 @@ impl Picture {
             grid: None,
             dimmed: false,
             backdrop: None,
+            look: None,
             glass: None,
             music: None,
             cover_backdrop: None,
@@ -206,6 +209,7 @@ pub struct GridTile {
     pub shape: f64,
     pub pad: u32,
     pub backdrop: Option<Backdrop>,
+    pub look: super::picture_luts::GpuLook,
     /// Frosted glass, where the fullscreen controls cover it.
     pub glass: Option<Arc<RenderImage>>,
 }
@@ -401,7 +405,7 @@ fn paint_music(window: &mut Window, b: Bounds<Pixels>, music: &super::music::Mus
         };
         if let Some((img, (fsize, shape), pad)) = cover {
             let room = Bounds::new(point(b.origin.x + px((w / 2. - side) / 2.), top), size(px(side), px(side)));
-            paint_frame(window, room, img, (fsize, shape), pad, Aspect::Auto, 1.0, None);
+            paint_frame(window, room, img, (fsize, shape), pad, (Aspect::Auto, 1.0), None, None);
         }
         let at = Bounds::new(point(scope_x, top), size(px(side), px(side)));
         let _ = window.paint_image(at, Corners::default(), music.bars.clone(), 0, false);
@@ -412,7 +416,7 @@ fn paint_music(window: &mut Window, b: Bounds<Pixels>, music: &super::music::Mus
         let room =
             Bounds::new(point(b.origin.x + px(w * 0.1), b.origin.y + px(h * 0.07)), size(px(w * 0.8), px(h * 0.5)));
         let r = picture_rect(room, fsize, shape, Aspect::Auto, 1.0, window.scale_factor());
-        paint_frame(window, room, img, (fsize, shape), pad, Aspect::Auto, 1.0, None);
+        paint_frame(window, room, img, (fsize, shape), pad, (Aspect::Auto, 1.0), None, None);
         bars_top = r.bottom() + px(h * 0.04);
     }
     let bars = Bounds::new(
@@ -481,9 +485,9 @@ fn paint_frame(
     img: Arc<RenderImage>,
     (fsize, shape): ((u32, u32), f64),
     pad: f32,
-    aspect: Aspect,
-    zoom: f32,
+    (aspect, zoom): (Aspect, f32),
     backdrop: Option<(Backdrop, Option<&Checker>)>,
+    look: super::picture_luts::GpuLook,
 ) {
     let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
     if let Some((backdrop, checker)) = backdrop {
@@ -500,7 +504,7 @@ fn paint_frame(
         size(r.size.width + px(2. * pad * px_w), r.size.height + px(2. * pad * px_h)),
     );
     window.with_content_mask(Some(ContentMask { bounds: r.intersect(&b) }), |window| {
-        let _ = window.paint_image(padded, Corners::default(), img, 0, false);
+        let _ = window.paint_image_with_lut(padded, Corners::default(), img, 0, false, look);
     });
 }
 
@@ -516,6 +520,7 @@ impl Render for Picture {
         let darken = self.glass_darken;
         let streaks = self.glass_streaks.clone();
         let (backdrop, checker) = (self.backdrop, self.checker.clone());
+        let look = self.look;
         let area = self.area.clone();
         let grid = self.grid.clone();
         let dimmed = self.dimmed;
@@ -543,7 +548,7 @@ impl Render for Picture {
                         if let Some(tile) = tile {
                             let (frame, size, pad) = (tile.frame.clone(), (tile.size, tile.shape), tile.pad as f32);
                             let under = tile.backdrop.map(|b| (b, checker.as_ref()));
-                            paint_frame(window, cell, frame, size, pad, Aspect::Auto, 1.0, under);
+                            paint_frame(window, cell, frame, size, pad, (Aspect::Auto, 1.0), under, tile.look);
                             if let Some(glass) = tile.glass.clone() {
                                 let scale = window.scale_factor();
                                 let r = picture_rect(cell, tile.size, tile.shape, Aspect::Auto, 1.0, scale);
@@ -577,7 +582,7 @@ impl Render for Picture {
                 let b = above;
                 let Some(img) = frame else { return };
                 let under = backdrop.map(|b| (b, checker.as_ref()));
-                paint_frame(window, b, img, (fsize, shape), pad, aspect, zoom, under);
+                paint_frame(window, b, img, (fsize, shape), pad, (aspect, zoom), under, look);
                 if let Some(glass) = glass {
                     let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
                     paint_glass(window, (r, b), glass, streaks.as_ref(), glass_area.get(), darken);

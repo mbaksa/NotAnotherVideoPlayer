@@ -1025,6 +1025,8 @@ pub struct PlayerView {
     pub frame_pad: u32,
     /// Set when the picture on show is transparent: what is drawn beneath it.
     pub frame_backdrop: Option<crate::engine::types::Backdrop>,
+    /// The creative look the GPU lays over `frame` (`picture_luts`).
+    pub frame_look: Option<Arc<crate::engine::color::LookTable>>,
     /// The current frame has been drawn (has a GPU texture to free later).
     pub frame_painted: bool,
     last_render: Instant,
@@ -1632,6 +1634,7 @@ impl PlayerView {
             surface_translucent: false,
             frame_pad: 0,
             frame_backdrop: None,
+            frame_look: None,
             frame_painted: false,
             last_render: Instant::now(),
             video_hidden: false,
@@ -1726,6 +1729,7 @@ impl PlayerView {
             chrome |= self.sequence_saw_frame(f.position);
             self.frame_pad = f.pad;
             self.frame_backdrop = f.backdrop;
+            self.frame_look = f.look.clone();
             if let Some(buf) = image::RgbaImage::from_raw(f.width + 2 * f.pad, f.height + 2 * f.pad, f.bgra) {
                 self.frame_session = f.session_id;
                 let img = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)]));

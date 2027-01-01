@@ -1119,6 +1119,16 @@ impl CpuLut {
         out
     }
 
+    /// The table as RGBA8 (red fastest), for the GPU, and its size.
+    pub fn rgba8(&self) -> (u32, Vec<u8>) {
+        let mut out = Vec::with_capacity(self.data.len() * 4);
+        for c in &self.data {
+            out.extend(c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+            out.push(255);
+        }
+        (self.size as u32, out)
+    }
+
     /// `mix` of the table over 8-bit BGRA pixels (trilinear).
     fn apply_bgra_part(&self, pixels: &mut [u8], mix: f32) {
         let n = self.size;

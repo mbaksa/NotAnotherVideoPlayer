@@ -162,3 +162,16 @@ NAVP (`0012-hit-test-half-open.patch`):
   outside). `Bounds::contains` includes both edges, so with the pointer
   exactly on the line between two menu rows both counted as hovered and
   both were highlighted.
+
+NAVP (`0013-picture-luts.patch`):
+
+- Picture LUTs: `set_picture_lut(id, PictureLut)` registers a 3D color table
+  (RGBA8, red fastest) and `Window::paint_image_with_lut` draws an image
+  through one, with how much of it in the sprite's former `pad` field (id in
+  the top 24 bits, mix in the low 8; the layout is unchanged, so the Metal
+  and HLSL shaders need nothing). The blade renderer uploads each table as a
+  3D texture, samples it in `fs_poly_sprite` (hardware trilinear) and lets
+  go of tables unused for 600 frames; the scene splits sprite batches where
+  the LUT changes. `picture_luts_supported()` is true on Linux and FreeBSD
+  only: Metal and DirectX draw such images without the LUT (NAVP then lays
+  the look over on the CPU).

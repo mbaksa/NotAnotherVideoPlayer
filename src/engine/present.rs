@@ -1323,11 +1323,14 @@ fn prepare(ctx: &SessionCtx, conv: &mut Converter, vf: &VideoFrame, stats: &mut 
         log::debug!("video: converting a {w}x{h} frame to {dw}x{dh} failed");
         return None;
     };
-    // The creative look, laid over in memory.
-    let look = ctx.look.lock().clone();
-    if let Some(look) = look {
+    // The creative look: the screen lays it over on the GPU, else it is
+    // laid over here.
+    let mut look = ctx.look.lock().clone();
+    if !super::gpu_looks()
+        && let Some(l) = look.take()
+    {
         let t = std::time::Instant::now();
-        look.apply_bgra(&mut bgra);
+        l.apply_bgra(&mut bgra);
         stats.look_time += t.elapsed();
     }
     // Bitmap subtitles are positioned on the picture as decoded.
@@ -1343,6 +1346,7 @@ fn prepare(ctx: &SessionCtx, conv: &mut Converter, vf: &VideoFrame, stats: &mut 
         height: dh,
         pad: PRESENT_PAD,
         bgra,
+        look,
         position,
         backdrop,
         shape,

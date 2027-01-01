@@ -408,6 +408,7 @@ struct Tile {
     shape: f64,
     pad: u32,
     backdrop: Option<crate::engine::types::Backdrop>,
+    look: Option<Arc<crate::engine::color::LookTable>>,
     /// Pictures taken from its player (the frame rate meter).
     frames_taken: u64,
     /// Whether `frame` was drawn (only drawn frames have a texture to free).
@@ -2224,6 +2225,7 @@ impl PlayerView {
                         shape: 0.0,
                         pad: 0,
                         backdrop: None,
+                        look: None,
                         frames_taken: 0,
                         painted: false,
                         corrected: Instant::now(),
@@ -2324,6 +2326,7 @@ impl PlayerView {
         let main_shape = std::mem::replace(&mut self.frame_shape, tile.shape);
         let main_pad = std::mem::replace(&mut self.frame_pad, tile.pad);
         let main_backdrop = std::mem::replace(&mut self.frame_backdrop, tile.backdrop);
+        let main_look = std::mem::replace(&mut self.frame_look, tile.look.take());
         self.frame_session = 0;
         self.fps_meter.reset();
         match old_camera {
@@ -2335,6 +2338,7 @@ impl PlayerView {
                 tile.shape = main_shape;
                 tile.pad = main_pad;
                 tile.backdrop = main_backdrop;
+                tile.look = main_look;
                 tile.frames_taken = 0;
                 tile.wait = None;
                 // From now on it opens files as a tile does, without sound.
@@ -2413,6 +2417,7 @@ impl PlayerView {
                     shape: 0.0,
                     pad: 0,
                     backdrop: None,
+                    look: None,
                     frames_taken: 0,
                     painted: false,
                     corrected: Instant::now(),
@@ -2543,6 +2548,7 @@ impl PlayerView {
                 shape: self.frame_shape,
                 pad: self.frame_pad,
                 backdrop: self.frame_backdrop,
+                look: super::picture_luts::gpu_look(self.frame_look.as_ref()),
                 glass: None,
             });
         }
@@ -2558,6 +2564,7 @@ impl PlayerView {
                     shape: tile.shape,
                     pad: tile.pad,
                     backdrop: tile.backdrop,
+                    look: super::picture_luts::gpu_look(tile.look.as_ref()),
                     glass: None,
                 });
             }
@@ -3358,6 +3365,7 @@ impl PlayerView {
                 tile.shape = f.shape;
                 tile.pad = f.pad;
                 tile.backdrop = f.backdrop;
+                tile.look = f.look.clone();
                 tile.frames_taken += 1;
                 drawn = true;
             }

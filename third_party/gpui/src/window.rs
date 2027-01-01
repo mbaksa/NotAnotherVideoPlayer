@@ -3078,7 +3078,7 @@ impl Window {
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
                 order: 0,
-                pad: 0,
+                lut: 0,
                 grayscale: false,
                 bounds,
                 corner_radii: Default::default(),
@@ -3165,7 +3165,29 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_image_with_lut(bounds, corner_radii, data, frame_index, grayscale, None)
+    }
+
+    /// [`Window::paint_image`] through a picture LUT (NAVP): `lut` is the
+    /// id given to [`crate::set_picture_lut`] and how much of it (0..1),
+    /// applied by the GPU as the image is drawn. Only where
+    /// [`crate::picture_luts_supported`]; elsewhere it is drawn without.
+    pub fn paint_image_with_lut(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+        lut: Option<(u32, f32)>,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
+        let lut = match lut {
+            Some((id, mix)) if crate::picture_luts_supported() && id > 0 && id < 1 << 24 => {
+                (id << 8) | (mix.clamp(0.0, 1.0) * 255.0).round() as u32
+            }
+            _ => 0,
+        };
 
         let scale_factor = self.scale_factor();
         let bounds = bounds.scale(scale_factor);
@@ -3192,7 +3214,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            lut,
             grayscale,
             bounds: bounds
                 .map_origin(|origin| origin.floor())

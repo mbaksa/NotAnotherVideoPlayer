@@ -1195,7 +1195,7 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
 
 struct PolychromeSprite {
     order: u32,
-    pad: u32,
+    lut: u32,
     grayscale: u32,
     opacity: f32,
     bounds: Bounds,
@@ -1204,6 +1204,9 @@ struct PolychromeSprite {
     tile: AtlasTile,
 }
 var<storage, read> b_poly_sprites: array<PolychromeSprite>;
+// A picture LUT (NAVP), when the sprite has one (`lut` not 0).
+var t_lut: texture_3d<f32>;
+var s_lut: sampler;
 
 struct PolySpriteVarying {
     @builtin(position) position: vec4<f32>,
@@ -1237,6 +1240,12 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     let distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
 
     var color = sample;
+    if (sprite.lut != 0u) {
+        let n = f32(textureDimensions(t_lut).x);
+        let at = clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * ((n - 1.0) / n) + vec3<f32>(0.5 / n);
+        let looked = textureSampleLevel(t_lut, s_lut, at, 0.0).rgb;
+        color = vec4<f32>(mix(color.rgb, looked, f32(sprite.lut & 0xFFu) / 255.0), color.a);
+    }
     if ((sprite.grayscale & 0xFFu) != 0u) {
         let grayscale = dot(color.rgb, GRAYSCALE_FACTORS);
         color = vec4<f32>(vec3<f32>(grayscale), sample.a);
