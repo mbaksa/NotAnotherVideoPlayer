@@ -281,9 +281,10 @@ fn open_pack_for_write(
     unreachable!("final attempt always returns")
 }
 
-/// RGBA to BGRA, with `path`'s color transform applied.
-fn to_bgra(mut thumb: Thumbnail, path: &std::path::Path) -> Thumbnail {
-    crate::engine::color::thumbnail_to_bgra(path, thumb.image.as_mut());
+/// RGBA to BGRA, untouched (playlists show the pictures as recorded,
+/// whatever transform or look is set: `color::thumbnail_plain_bgra`).
+fn to_bgra(mut thumb: Thumbnail, _path: &std::path::Path) -> Thumbnail {
+    crate::engine::color::thumbnail_plain_bgra(thumb.image.as_mut());
     thumb
 }
 

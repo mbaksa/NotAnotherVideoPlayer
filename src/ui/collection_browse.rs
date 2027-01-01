@@ -118,7 +118,7 @@ pub(super) fn packed_thumbnail(
     let selection = pack.compatible_selection(row.id, &selection)?;
     let (time, jpeg) = pack.read(row.id, &selection).ok()??;
     let mut image = decode_representative(jpeg, selection.spec(), time).ok()?;
-    crate::engine::color::thumbnail_to_bgra(path, image.image.as_mut());
+    crate::engine::color::thumbnail_plain_bgra(image.image.as_mut());
     Some(image)
 }
 
@@ -170,7 +170,7 @@ fn load_media_cached_thumbnail(
             compatible_representative_jpeg(path, spec, &directory, target, &AtomicBool::new(false)).ok()?;
         let selection = Selection { count: actual.count, width: actual.width, height: actual.height, ..selection };
         let payload = version.map(|version| BrowsePackPayload::Video { selection, time: image.time, jpeg, version });
-        crate::engine::color::thumbnail_to_bgra(path, image.image.as_mut());
+        crate::engine::color::thumbnail_plain_bgra(image.image.as_mut());
         return Some((image, payload));
     }
     let stream = item.audio_stream.filter(|_| item.video_stream.is_none())?;

@@ -481,7 +481,8 @@ impl PlayerView {
             } else if i == source {
                 format!("{label} · its look is the one seen")
             } else {
-                format!("{label} · takes the look from the right")
+                // Every level before the source takes its look from it.
+                format!("{label} · takes the look from {source_label}")
             };
             let mut chip = icon_chip(SharedString::from(format!("looks-level-{i}")), t, on, reaches, icon, tip);
             if reaches {
@@ -600,7 +601,9 @@ impl PlayerView {
             cx,
         );
 
-        let mut grid = div().flex().flex_wrap().gap_2().p_2();
+        // As wide as the panel (inside the scroll area it would take its
+        // content's width, and a long folder name widened it past the panel).
+        let mut grid = div().w_full().flex().flex_wrap().gap_2().p_2();
         // Sections, one open at a time (only its previews are made): NAVP's
         // own looks, each folder of LUTs, a LUT in use from elsewhere.
         let open = self.looks_open();

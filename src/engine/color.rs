@@ -1457,8 +1457,45 @@ pub fn thumbnail_lut(path: &Path) -> Option<std::sync::Arc<CpuLut>> {
             })))
         }
     };
-    TABLES.lock().get_or_insert_with(HashMap::new).insert(key, table.clone());
+    let mut kept = TABLES.lock();
+    let kept = kept.get_or_insert_with(HashMap::new);
+    // One per file and look: those no longer in use go once there are many.
+    if kept.len() >= 64 {
+        kept.retain(|_, t| t.as_ref().is_some_and(|t| Arc::strong_count(t) > 1));
+    }
+    kept.insert(key, table.clone());
     table
+}
+
+/// What `path`'s thumbnails are colored with now (transform, look,
+/// exposure) as a number: pictures made with another are made again.
+pub fn thumbnail_look_key(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let Some((mut choice, mut style, mut exposure, _)) = DEFAULTS.lock().clone() else { return 0 };
+    let own = super::media_settings::resolve(path);
+    if let Some(c) = own.color {
+        choice = c;
+    }
+    if let Some(s) = own.style {
+        style = s;
+    }
+    if let Some(ev) = own.exposure {
+        exposure = ev;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&choice).unwrap_or_default().hash(&mut h);
+    serde_json::to_string(&style).unwrap_or_default().hash(&mut h);
+    stops(exposure).to_bits().hash(&mut h);
+    h.finish()
+}
+
+/// RGBA thumbnail pixels to BGRA (as pictures are drawn), untouched: the
+/// playlist and collection show the pictures as recorded, as a transform or
+/// look set on a collection or globally would otherwise redo every row.
+pub fn thumbnail_plain_bgra(pixels: &mut [u8]) {
+    for p in pixels.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+    }
 }
 
 /// RGBA thumbnail pixels of `path` to BGRA (as pictures are drawn), with

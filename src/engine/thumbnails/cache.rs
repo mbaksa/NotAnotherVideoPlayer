@@ -858,6 +858,20 @@ impl HoverCache {
         Ok(Self { spec, index, jpegs })
     }
 
+    /// Every picture decoded, the cache kept (to decode them again).
+    pub(crate) fn decoded(&self, stop: &AtomicBool, budget: u64) -> anyhow::Result<Vec<Thumbnail>> {
+        super::validate_decoded_set_with_budget(self.spec.width, self.spec.height, self.index.len(), budget)?;
+        self.index
+            .iter()
+            .zip(&self.jpegs)
+            .map(|(entry, jpeg)| {
+                super::cancelled(stop)?;
+                decode_jpeg_dimensions(jpeg.clone(), self.spec.width, self.spec.height, entry.time)
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn into_decoded(self, stop: &AtomicBool, budget: u64) -> anyhow::Result<Vec<Thumbnail>> {
         super::validate_decoded_set_with_budget(self.spec.width, self.spec.height, self.index.len(), budget)?;
         self.index

@@ -142,7 +142,9 @@ impl Drop for Worker {
 }
 
 enum WorkerSamples {
-    Decoded(Vec<Thumbnail>),
+    /// The pictures decoded and colored; the cache they came from, kept to
+    /// color them again (`color::thumbnail_look_key`: what they are colored with).
+    Decoded(Vec<Thumbnail>, Arc<HoverCache>, u64),
     Compressed(HoverCache),
 }
 
@@ -935,6 +937,10 @@ struct FilmstripLayout {
     indices: Vec<usize>,
     width: u32,
     height: u32,
+    /// The colors (transform, look) the pictures are made with
+    /// (`color::thumbnail_look_key`): another, and they are made again from
+    /// the cache's untouched pictures, the old ones shown meanwhile.
+    look: u64,
 }
 
 fn filmstrip_layout(times: &[f64], duration: f64, count: usize, width: u32, height: u32) -> FilmstripLayout {
@@ -949,6 +955,7 @@ fn filmstrip_layout(times: &[f64], duration: f64, count: usize, width: u32, heig
         indices,
         width: ((width as f64 * scale).floor() as u32).max(1),
         height: ((height as f64 * scale).floor() as u32).max(1),
+        look: 0,
     }
 }
 
@@ -1194,6 +1201,19 @@ impl SourceBarcodeDisplay {
     }
 }
 
+/// `previews` being colored again for another look.
+struct Recolor {
+    look: u64,
+    stop: Arc<AtomicBool>,
+    result: Receiver<Vec<Thumbnail>>,
+}
+
+impl Drop for Recolor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TimelineThumbnails {
     pub(super) waveform: super::waveform::Waveform,
@@ -1203,10 +1223,20 @@ pub(super) struct TimelineThumbnails {
     attempted: bool,
     deferred_generation: bool,
     previews: Arc<Vec<Preview>>,
+    /// The cache `previews` were decoded from (untouched pictures), and
+    /// what they are colored with: another transform or look, and they are
+    /// made again from it off the UI's thread, the old ones shown meanwhile.
+    previews_from: Option<Arc<HoverCache>>,
+    previews_look: u64,
+    recolor: Option<Recolor>,
     compressed: Option<Arc<HoverCache>>,
     adaptive_hover: AdaptiveHover,
     adaptive_filmstrip: AdaptiveFilmstrip,
     adaptive_chapters: AdaptiveFilmstrip,
+    /// The colors the file's pictures are drawn with now
+    /// (`color::thumbnail_look_key`). The cache keeps the untouched
+    /// pictures; those drawn are made from them again when this changes.
+    look_key: u64,
     filmstrip_selection: FilmstripSelection,
     /// The filmstrip's number of places (see `StripCount`).
     strip_count: SharedStripCount,
@@ -1329,10 +1359,68 @@ impl TimelineThumbnails {
         retired
     }
 
+    /// Colors the decoded pictures again when the file's transform or look
+    /// changed; the old ones stay until the new ones are made.
+    fn recolor_previews(&mut self, retired: &mut Vec<ImageId>) -> bool {
+        let (Some(source), Some(request)) = (&self.previews_from, &self.request) else { return false };
+        let look = crate::engine::color::thumbnail_look_key(&request.path);
+        if let Some(r) = &self.recolor {
+            if r.look != look {
+                self.recolor = None;
+            } else {
+                return match r.result.try_recv() {
+                    Ok(pictures) => {
+                        retired.extend(self.previews.iter().map(|p| p.image.id));
+                        self.previews = Arc::new(pictures.into_iter().map(Preview::from_bgra).collect());
+                        self.previews_look = look;
+                        self.recolor = None;
+                        true
+                    }
+                    Err(TryRecvError::Empty) => false,
+                    Err(TryRecvError::Disconnected) => {
+                        // Could not: keep what is shown, don't try again for this look.
+                        self.previews_look = look;
+                        self.recolor = None;
+                        false
+                    }
+                };
+            }
+        }
+        if look == self.previews_look {
+            return false;
+        }
+        let (source, path) = (source.clone(), request.path.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let (tx, result) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("timeline-recolor".into()).spawn(move || {
+            super::background_priority::lower();
+            let Ok(mut pictures) = source.decoded(&worker_stop, u64::MAX) else { return };
+            pictures.sort_by(|a, b| a.time.total_cmp(&b.time));
+            for p in &mut pictures {
+                if worker_stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                crate::engine::color::thumbnail_to_bgra(&path, p.image.as_mut());
+            }
+            let _ = tx.send(pictures);
+        });
+        match spawned {
+            Ok(_) => self.recolor = Some(Recolor { look, stop, result }),
+            Err(e) => {
+                log::debug!("could not start timeline recolor worker: {e}");
+                self.previews_look = look;
+            }
+        }
+        false
+    }
+
     /// The samples' pictures, not the barcodes made of them.
     fn take_sample_images(&mut self) -> Vec<ImageId> {
         let mut retired: Vec<_> = self.previews.iter().map(|p| p.image.id).collect();
         self.previews = Arc::default();
+        self.previews_from = None;
+        self.recolor = None;
         self.compressed = None;
         retired.extend(self.adaptive_hover.decoded.get_mut().drain(..).map(|(_, p)| p.image.id));
         self.adaptive_hover = AdaptiveHover::default();
@@ -1596,9 +1684,11 @@ impl TimelineThumbnails {
                             self.generation_finished.set(Some(std::time::Instant::now()));
                         }
                         match images.samples {
-                            WorkerSamples::Decoded(mut thumbnails) => {
+                            WorkerSamples::Decoded(mut thumbnails, source, look) => {
                                 thumbnails.sort_by(|a, b| a.time.total_cmp(&b.time));
                                 self.previews = Arc::new(thumbnails.into_iter().map(Preview::from_bgra).collect());
+                                self.previews_from = Some(source);
+                                self.previews_look = look;
                             }
                             WorkerSamples::Compressed(cache) => {
                                 // Retain every JPEG for the adaptive preview consumer.
@@ -1669,7 +1759,8 @@ impl TimelineThumbnails {
                         wake();
                     }
                     if decoded {
-                        cache.into_decoded(&stop, request.decoded_budget).map(WorkerSamples::Decoded)
+                        let pictures = cache.decoded(&stop, request.decoded_budget)?;
+                        Ok(WorkerSamples::Decoded(pictures, Arc::new(cache), 0))
                     } else {
                         Ok(WorkerSamples::Compressed(cache))
                     }
@@ -1690,7 +1781,8 @@ impl TimelineThumbnails {
                     generate_compressed(&request.path, &config, spec, &request.directory, control).and_then(prepare)
                 })
                 .and_then(|mut samples| {
-                    if let WorkerSamples::Decoded(thumbnails) = &mut samples {
+                    if let WorkerSamples::Decoded(thumbnails, _, look) = &mut samples {
+                        *look = crate::engine::color::thumbnail_look_key(&request.path);
                         // Extracted and cached images are RGBA; GPUI's RenderImage
                         // expects BGRA. The file's color transform goes on here.
                         for thumbnail in thumbnails {
@@ -1722,10 +1814,22 @@ impl TimelineThumbnails {
             }
         }
         let duration = player.with_state(|st| st.media.as_ref().map_or(0.0, |m| m.duration));
+        changed |= self.recolor_previews(&mut retired);
         if let Some(cache) = &self.compressed
             && let Some(request) = &self.request
         {
             let path = request.path.clone();
+            // Another transform or look: the hover pictures go (made again
+            // when asked); the strips are redone under the old ones (their
+            // layouts carry the key).
+            let look = crate::engine::color::thumbnail_look_key(&path);
+            if look != self.look_key {
+                self.look_key = look;
+                retired.extend(self.adaptive_hover.decoded.get_mut().drain(..).map(|(_, p)| p.image.id));
+                self.adaptive_hover.worker = None;
+                self.adaptive_hover.failed.clear();
+                changed = true;
+            }
             changed |= self.adaptive_hover.update(cache, &path, &mut retired);
             changed |= self.adaptive_filmstrip.update(cache, &path, &mut retired);
             changed |= self.adaptive_chapters.update(cache, &path, &mut retired);
@@ -2309,6 +2413,7 @@ impl TimelineThumbnails {
 
     fn filmstrip(&self, duration: f64, filmstrip_height: f32) -> AnyElement {
         let strip = self.strip_count.clone();
+        let look = self.look_key;
         let layer = || div().absolute().top_0().left_0().size_full();
         if let Some(cache) = &self.compressed {
             let cache = cache.clone();
@@ -2332,7 +2437,8 @@ impl TimelineThumbnails {
                     let target_width = (cell * physical_scale).ceil().clamp(1.0, source_width as f32) as u32;
                     let target_height = (height * physical_scale).ceil().clamp(1.0, source_height as f32) as u32;
                     let times: Vec<_> = cache.sample_times().collect();
-                    let layout = filmstrip_layout(&times, duration, count, target_width, target_height);
+                    let mut layout = filmstrip_layout(&times, duration, count, target_width, target_height);
+                    layout.look = look;
                     let mut display = display.borrow_mut();
                     display.requested = Some(layout);
                     // Keep the previous layout visible while the replacement is decoded.
@@ -2519,6 +2625,7 @@ impl TimelineThumbnails {
             indices,
             width: (f64::from(width) * scale).floor().max(1.0) as u32,
             height: (f64::from(height) * scale).floor().max(1.0) as u32,
+            look: self.look_key,
         };
         self.adaptive_chapters.display.borrow_mut().requested = Some(layout);
     }
