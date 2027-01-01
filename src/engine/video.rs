@@ -713,22 +713,42 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
         );
         if color.as_ref().is_none_or(|(key, _)| *key != wanted) {
             let camera = ctx.camera.lock().clone();
+            // The transform here, in the filters; the creative look in
+            // memory, laid over each picture by the presenter.
             let resolved = super::color::resolve(
                 &wanted.0,
-                &wanted.1,
+                &super::color::Style::Off,
                 camera.as_ref(),
                 full_range,
                 cfg.log_exposure,
                 &cfg.lut_dir,
             );
+            let look = wanted.1.in_memory().map(Arc::new);
             if let Some(r) = &resolved {
                 log::info!("color transform: {}", r.label);
+            }
+            if look.is_some() {
+                log::info!("creative look: {}", wanted.1.label());
             }
             let can = upscale::available() || av::filter_available("lut3d");
             if resolved.is_some() && !broken_gpu_lut {
                 upscale::prewarm_device();
             }
-            *ctx.color.lock() = resolved.clone().filter(|_| can);
+            // What the "LUT" badge tells.
+            let shown = match (resolved.clone().filter(|_| can), &look) {
+                (Some(r), Some(_)) => {
+                    Some(super::color::Resolved { label: format!("{} + look {}", r.label, wanted.1.label()), ..r })
+                }
+                (None, Some(_)) => Some(super::color::Resolved {
+                    lut: Default::default(),
+                    label: format!("look {}", wanted.1.label()),
+                    log: None,
+                }),
+                (r, None) => r,
+            };
+            *ctx.color.lock() = shown;
+            *ctx.look.lock() = look;
+            ctx.look_gen.fetch_add(1, Ordering::AcqRel);
             color = Some((wanted, resolved));
         }
         let lut = color.as_ref().and_then(|(_, r)| r.as_ref()).map(|r| r.lut.as_path());
@@ -743,7 +763,7 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             });
             match native {
                 Some(native) if kind == ScreenshotKind::Unprocessed => {
-                    super::present::save_screenshot(ctx.clone(), native, sar, path, overlay);
+                    super::present::save_screenshot(ctx.clone(), native, sar, path, overlay, None);
                 }
                 Some(native) => {
                     let job = SourceShot {
@@ -1042,8 +1062,9 @@ impl SourceShot {
             self.lut.as_deref(),
             false,
         );
+        let look = ctx.look.lock().clone();
         if chain.desc.is_empty() {
-            return super::present::save_screenshot(ctx, native, sar, path, overlay);
+            return super::present::save_screenshot(ctx, native, sar, path, overlay, look);
         }
         let filtered = make_graph(&native, &self.info, &chain).and_then(|mut g| {
             g.push(&mut native)?;
@@ -1054,7 +1075,7 @@ impl SourceShot {
         match filtered {
             Ok(out) => {
                 let sar = frame_sar(&out, &self.info);
-                super::present::save_screenshot(ctx, out, sar, path, overlay);
+                super::present::save_screenshot(ctx, out, sar, path, overlay, look);
             }
             Err(e) => {
                 log::warn!("screenshot: filtering failed: {e:#}");

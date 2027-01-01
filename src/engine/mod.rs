@@ -303,6 +303,10 @@ pub struct SessionCtx {
     pub camera: Mutex<Option<CameraMetadata>>,
     /// The color transform the video decoder applies now (`color`).
     pub color: Mutex<Option<color::Resolved>>,
+    /// The creative look the presenter lays over each picture, and a count
+    /// of its changes (a picture made with another is made again).
+    pub look: Mutex<Option<Arc<color::LookTable>>>,
+    pub look_gen: AtomicU64,
     /// The file played (for its own settings, `media_settings`).
     pub file: Option<std::path::PathBuf>,
     pub(super) backstep_target: Mutex<Option<BackstepTarget>>,
@@ -744,6 +748,8 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         shape: AtomicF64::new(f64::NAN),
         camera: Mutex::new(None),
         color: Mutex::new(None),
+        look: Mutex::new(None),
+        look_gen: AtomicU64::new(0),
         file: match source {
             MediaSource::File(p) => Some(p.clone()),
             _ => None,

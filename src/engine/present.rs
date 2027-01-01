@@ -729,6 +729,8 @@ struct Stats {
     dropped: u32,
     converted: u32,
     convert_time: Duration,
+    /// Laying the creative look over them.
+    look_time: Duration,
     /// The last picture converted: from what size, to what size.
     from: (i32, i32),
     size: (u32, u32),
@@ -742,6 +744,7 @@ impl Stats {
             dropped: 0,
             converted: 0,
             convert_time: Duration::ZERO,
+            look_time: Duration::ZERO,
             from: (0, 0),
             size: (0, 0),
         }
@@ -753,7 +756,7 @@ impl Stats {
         }
         if self.shown + self.dropped + self.converted > 0 || !ctx.paused() {
             log::debug!(
-                "video: {} shown, {} dropped, {} converted from {}x{} to {}x{} (avg {:.1} ms); {} queued{}{}",
+                "video: {} shown, {} dropped, {} converted from {}x{} to {}x{} (avg {:.1} ms{}); {} queued{}{}",
                 self.shown,
                 self.dropped,
                 self.converted,
@@ -762,6 +765,11 @@ impl Stats {
                 self.size.0,
                 self.size.1,
                 self.convert_time.as_secs_f64() * 1000.0 / self.converted.max(1) as f64,
+                if self.look_time.is_zero() {
+                    String::new()
+                } else {
+                    format!(", look {:.1} ms", self.look_time.as_secs_f64() * 1000.0 / self.converted.max(1) as f64)
+                },
                 ctx.frames.len(),
                 if ctx.paused() { ", paused" } else { "" },
                 if ctx.audio_pending() { ", waiting for audio" } else { "" },
@@ -782,12 +790,17 @@ struct Prepared {
 /// Output size request, scaling filters (downscaling, and the one enlarging
 /// is done with here, if any) a picture was converted with, and whether the
 /// window was out of sight (nothing converted at all).
-type Look = ((u32, u32), (ScaleQuality, Option<ScaleQuality>), bool);
+type Look = ((u32, u32), (ScaleQuality, Option<ScaleQuality>), bool, u64);
 
 fn current_look(ctx: &SessionCtx) -> Look {
     let hidden = ctx.controls.video_hidden.load(Ordering::Relaxed);
     let cfg = ctx.controls.config.lock();
-    (ctx.controls.target_size(), (cfg.scale_quality, cfg.upscaler.presenter_filter()), hidden)
+    (
+        ctx.controls.target_size(),
+        (cfg.scale_quality, cfg.upscaler.presenter_filter()),
+        hidden,
+        ctx.look_gen.load(Ordering::Acquire),
+    )
 }
 
 /// How often a paused picture is redrawn while the window is being resized.
@@ -1306,10 +1319,17 @@ fn prepare(ctx: &SessionCtx, conv: &mut Converter, vf: &VideoFrame, stats: &mut 
     stats.convert_time += t0.elapsed();
     stats.from = (w, h);
     stats.size = (dw, dh);
-    let Some(bgra) = bgra else {
+    let Some(mut bgra) = bgra else {
         log::debug!("video: converting a {w}x{h} frame to {dw}x{dh} failed");
         return None;
     };
+    // The creative look, laid over in memory.
+    let look = ctx.look.lock().clone();
+    if let Some(look) = look {
+        let t = std::time::Instant::now();
+        look.apply_bgra(&mut bgra);
+        stats.look_time += t.elapsed();
+    }
     // Bitmap subtitles are positioned on the picture as decoded.
     let (cw, ch) = vf.source.map_or((w, h), |(sw, sh, _)| (sw, sh));
     ctx.sub_canvas.store(((cw as u64) << 32) | ch as u64, Ordering::Relaxed);
@@ -1388,12 +1408,20 @@ pub fn screenshot_async(ctx: Arc<SessionCtx>, path: PathBuf, overlay: Option<Arc
         }
         frame = sw;
     }
-    save_screenshot(ctx, frame, sar, path, overlay);
+    let look = ctx.look.lock().clone();
+    save_screenshot(ctx, frame, sar, path, overlay, look);
 }
 
 /// Saves `frame` (in system memory) at its own resolution as PNG, on a
 /// thread of its own.
-pub fn save_screenshot(ctx: Arc<SessionCtx>, frame: Frame, sar: f64, path: PathBuf, overlay: Option<Arc<ShotOverlay>>) {
+pub fn save_screenshot(
+    ctx: Arc<SessionCtx>,
+    frame: Frame,
+    sar: f64,
+    path: PathBuf,
+    overlay: Option<Arc<ShotOverlay>>,
+    look: Option<Arc<super::color::LookTable>>,
+) {
     std::thread::spawn(move || {
         let mut conv = Converter::new();
         let (w, h) = output_size(frame.width(), frame.height(), sar, (u32::MAX / 2, u32::MAX / 2), false);
@@ -1401,6 +1429,9 @@ pub fn save_screenshot(ctx: Arc<SessionCtx>, frame: Frame, sar: f64, path: PathB
             ctx.emit(PlayerEvent::Warning("Screenshot failed".into()));
             return;
         };
+        if let Some(look) = look {
+            look.apply_bgra(&mut bgra);
+        }
         for px in bgra.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }

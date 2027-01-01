@@ -148,6 +148,86 @@ impl Style {
     }
 }
 
+/// A creative look in memory: its table and how much of it (0..1). The
+/// player lays it over each picture as it is drawn (`present.rs`), and
+/// thumbnails through theirs; no file is written for it.
+pub struct LookTable {
+    pub table: std::sync::Arc<CpuLut>,
+    pub mix: f32,
+}
+
+impl LookTable {
+    pub fn sample(&self, c: [f32; 3]) -> [f32; 3] {
+        let o = self.table.sample(c);
+        [0, 1, 2].map(|i| c[i] + (o[i] - c[i]) * self.mix)
+    }
+
+    /// Over 8-bit BGRA (or BGRX) pixels, on several threads when many.
+    pub fn apply_bgra(&self, pixels: &mut [u8]) {
+        let px = pixels.len() / 4;
+        let threads = if px < 200_000 { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get().min(8)) };
+        let per = px.div_ceil(threads) * 4;
+        std::thread::scope(|s| {
+            for part in pixels.chunks_mut(per.max(4)) {
+                s.spawn(move || self.table.apply_bgra_part(part, self.mix));
+            }
+        });
+    }
+}
+
+impl Style {
+    /// The look as a table in memory (NAVP's computed, a file read once
+    /// while it is unchanged), none when off or unreadable.
+    pub fn in_memory(&self) -> Option<LookTable> {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        type Files = HashMap<PathBuf, (u64, u128, Arc<CpuLut>)>;
+        type Navp = HashMap<(super::looks::Look, u8), Arc<CpuLut>>;
+        static FILES: parking_lot::Mutex<Option<Files>> = parking_lot::Mutex::new(None);
+        static NAVP: parking_lot::Mutex<Option<Navp>> = parking_lot::Mutex::new(None);
+        match self {
+            Style::Off => None,
+            Style::Builtin { look, amount } => {
+                let key = (*look, *amount);
+                let table = NAVP.lock().get_or_insert_with(HashMap::new).get(&key).cloned();
+                let table = table.unwrap_or_else(|| {
+                    let k = super::looks::Look::strength(*amount);
+                    let look = *look;
+                    let t = Arc::new(CpuLut::from_fn(33, |d| look.apply_at(d.map(f64::from), k).map(|c| c as f32)));
+                    NAVP.lock().get_or_insert_with(HashMap::new).insert(key, t.clone());
+                    t
+                });
+                Some(LookTable { table, mix: 1.0 })
+            }
+            Style::Lut { path, amount } => {
+                let m = std::fs::metadata(path).ok()?;
+                let time = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |t| t.as_nanos());
+                let known = FILES.lock().get_or_insert_with(HashMap::new).get(path).cloned();
+                let table = match known {
+                    Some((len, t, table)) if len == m.len() && t == time => table,
+                    _ => {
+                        let text = std::fs::read_to_string(path).ok()?;
+                        let Some(table) = CpuLut::parse(&text).map(Arc::new) else {
+                            log::warn!("look {}: not a 3D .cube LUT", path.display());
+                            return None;
+                        };
+                        FILES
+                            .lock()
+                            .get_or_insert_with(HashMap::new)
+                            .insert(path.clone(), (m.len(), time, table.clone()));
+                        table
+                    }
+                };
+                Some(LookTable { table, mix: f32::from(*amount) / 100.0 })
+            }
+        }
+    }
+}
+
 /// `path`'s LUT `amount`% of the way from the picture as it comes, written
 /// once into `dir`'s looks (named by the file, its size and time).
 fn mixed(path: &Path, amount: u8, dir: &Path) -> anyhow::Result<PathBuf> {
@@ -1039,6 +1119,42 @@ impl CpuLut {
         out
     }
 
+    /// `mix` of the table over 8-bit BGRA pixels (trilinear).
+    fn apply_bgra_part(&self, pixels: &mut [u8], mix: f32) {
+        let n = self.size;
+        let last = (n - 1) as f32;
+        let steps: Vec<(usize, f32)> = (0..256)
+            .map(|v| {
+                let x = v as f32 / 255.0 * last;
+                let i = (x.floor() as usize).min(n - 2);
+                (i, x - i as f32)
+            })
+            .collect();
+        let at = |r: usize, g: usize, b: usize| self.data[(b * n + g) * n + r];
+        for p in pixels.as_chunks_mut::<4>().0 {
+            let (b, fb) = steps[p[0] as usize];
+            let (g, fg) = steps[p[1] as usize];
+            let (r, fr) = steps[p[2] as usize];
+            let mut out = [0f32; 3];
+            for (db, wb) in [(0, 1.0 - fb), (1, fb)] {
+                for (dg, wg) in [(0, 1.0 - fg), (1, fg)] {
+                    let w0 = wb * wg;
+                    let c0 = at(r, g + dg, b + db);
+                    let c1 = at(r + 1, g + dg, b + db);
+                    for k in 0..3 {
+                        out[k] += w0 * (c0[k] * (1.0 - fr) + c1[k] * fr);
+                    }
+                }
+            }
+            // RGB out into BGR.
+            for (k, i) in [(0, 2), (1, 1), (2, 0)] {
+                let v = f32::from(p[i]) / 255.0;
+                let v = v + (out[k] - v) * mix;
+                p[i] = (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            }
+        }
+    }
+
     /// Applies the table to 8-bit RGBA pixels (trilinear).
     pub fn apply_rgba(&self, pixels: &mut [u8]) {
         let n = self.size;
@@ -1113,7 +1229,8 @@ pub fn thumbnail_lut_file(path: &Path) -> Option<PathBuf> {
         Some(lut) => lut,
         None => {
             let base = if choice == ColorTransform::Off { None } else { for_file(path, &choice, exposure, &dir) };
-            let lut = with_style(base, &style, &dir).map(|r| r.lut);
+            // A file (Export Video's graphs read one): made in the cache.
+            let lut = with_style(base, &style, &looks_cache()).map(|r| r.lut);
             FILES.lock().get_or_insert_with(HashMap::new).insert(key, lut.clone());
             lut
         }
@@ -1138,19 +1255,81 @@ pub fn transform_table(path: &Path) -> Option<CpuLut> {
     CpuLut::parse(&std::fs::read_to_string(lut).ok()?)
 }
 
+/// Where LUTs made only for a while go (an export's transform and look in
+/// one): NAVP's cache, files unused for a week removed.
+fn looks_cache() -> PathBuf {
+    static CLEANED: std::sync::Once = std::sync::Once::new();
+    let dir = crate::settings::cache_root().join("luts");
+    CLEANED.call_once(|| {
+        let looks = dir.join("looks");
+        let _ = std::thread::Builder::new().name("lut-cache".into()).spawn(move || {
+            let week = std::time::Duration::from_secs(7 * 24 * 3600);
+            for e in std::fs::read_dir(&looks).into_iter().flatten().flatten() {
+                let old =
+                    e.metadata().ok().and_then(|m| m.accessed().or(m.modified()).ok()).and_then(|t| t.elapsed().ok());
+                if old.is_some_and(|d| d > week) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        });
+    });
+    dir
+}
+
+/// The transform and look a file's thumbnails go through, as one table in
+/// memory (no file written).
 pub fn thumbnail_lut(path: &Path) -> Option<std::sync::Arc<CpuLut>> {
     use std::collections::HashMap;
     use std::sync::Arc;
-    static TABLES: parking_lot::Mutex<Option<HashMap<PathBuf, Option<Arc<CpuLut>>>>> = parking_lot::Mutex::new(None);
-    let lut = thumbnail_lut_file(path)?;
-    if let Some(t) = TABLES.lock().get_or_insert_with(HashMap::new).get(&lut) {
+    type Key = (PathBuf, String);
+    static TABLES: parking_lot::Mutex<Option<HashMap<Key, Option<Arc<CpuLut>>>>> = parking_lot::Mutex::new(None);
+    let (mut choice, mut style, mut exposure, dir) = DEFAULTS.lock().clone()?;
+    let own = super::media_settings::resolve(path);
+    if let Some(c) = own.color {
+        choice = c;
+    }
+    if let Some(s) = own.style {
+        style = s;
+    }
+    if let Some(ev) = own.exposure {
+        exposure = ev;
+    }
+    if choice == ColorTransform::Off && style == Style::Off {
+        return None;
+    }
+    let key = (
+        path.to_path_buf(),
+        format!(
+            "{} {} {}",
+            serde_json::to_string(&choice).unwrap_or_default(),
+            serde_json::to_string(&style).unwrap_or_default(),
+            stops(exposure)
+        ),
+    );
+    if let Some(t) = TABLES.lock().get_or_insert_with(HashMap::new).get(&key) {
         return t.clone();
     }
-    let table = std::fs::read_to_string(&lut).ok().and_then(|text| CpuLut::parse(&text)).map(Arc::new);
-    if table.is_none() {
-        log::warn!("could not read LUT {}", lut.display());
-    }
-    TABLES.lock().get_or_insert_with(HashMap::new).insert(lut, table.clone());
+    let transform = if choice == ColorTransform::Off { None } else { for_file(path, &choice, exposure, &dir) };
+    let transform = transform.and_then(|r| {
+        let t = std::fs::read_to_string(&r.lut).ok().and_then(|text| CpuLut::parse(&text));
+        if t.is_none() {
+            log::warn!("could not read LUT {}", r.lut.display());
+        }
+        t
+    });
+    let look = style.in_memory();
+    let table = match (transform, look) {
+        (None, None) => None,
+        (Some(t), None) => Some(Arc::new(t)),
+        (t, Some(l)) => {
+            let n = t.as_ref().map_or(33, |t| t.size.max(33));
+            Some(Arc::new(CpuLut::from_fn(n, |c| {
+                let c = t.as_ref().map_or(c, |t| t.sample(c).map(|v| v.clamp(0.0, 1.0)));
+                l.sample(c)
+            })))
+        }
+    };
+    TABLES.lock().get_or_insert_with(HashMap::new).insert(key, table.clone());
     table
 }
 
