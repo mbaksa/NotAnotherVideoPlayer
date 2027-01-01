@@ -21,7 +21,13 @@ pub enum Look {
 }
 
 /// Bumped when a look's maths changes, so old files aren't used.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// How strong a look is at 100%: its parameters this many times as far
+/// from no change as in the look first made (version 1).
+const FULL: f64 = 2.5;
+/// The intensity (percent) at which a look is as it was first made
+/// (version 1's looks, subtle), and the one new looks start at.
+pub const DEFAULT_AMOUNT: u8 = 40;
 /// Points per side.
 const SIZE: usize = 33;
 
@@ -56,60 +62,83 @@ impl Look {
         super::color::id(&self)
     }
 
-    /// A display color (gamma 2.4, 0..1) through the look.
+    /// A display color (gamma 2.4, 0..1) through the look as first made.
+    #[cfg(test)]
     pub fn apply(self, d: [f64; 3]) -> [f64; 3] {
+        self.apply_at(d, 1.0)
+    }
+
+    /// The look at intensity `amount` (percent; [`DEFAULT_AMOUNT`] is
+    /// [`Look::apply`]).
+    pub fn strength(amount: u8) -> f64 {
+        f64::from(amount.min(100)) / 100.0 * FULL
+    }
+
+    /// A display color (gamma 2.4, 0..1) through the look at strength `k`
+    /// (0: unchanged, 1: as first made): every parameter `k` times as far
+    /// from leaving the picture alone.
+    pub fn apply_at(self, d: [f64; 3], k: f64) -> [f64; 3] {
+        // A parameter whose "no change" is 1 (gains, saturation).
+        let x = |v: f64| (1.0 + (v - 1.0) * k).max(0.0);
+        // One whose "no change" is 0 (tints, curves), curves at most a full S.
+        let c = |v: f64| (v * k).min(1.0);
+        let gains = |g: [f64; 3]| g.map(x);
         let out = match self {
-            Look::Warm => balance(d, [1.07, 1.0, 0.88]),
-            Look::Cool => balance(d, [0.92, 1.0, 1.10]),
+            Look::Warm => balance(d, gains([1.07, 1.0, 0.88])),
+            Look::Cool => balance(d, gains([0.92, 1.0, 1.10])),
             Look::TealOrange => {
                 // Shadows to teal, light (skin) to orange, a little more
                 // color and contrast.
                 let y = luma(d);
-                let (ws, wh) = ((1.0 - y).powi(2), y * y);
+                let (ws, wh) = ((1.0 - y).powi(2) * k, y * y * k);
                 let tinted = add(add(d, scale([-0.05, 0.01, 0.045], ws)), scale([0.045, 0.008, -0.05], wh));
-                s_curve(saturate(tinted, 1.12), 0.3)
+                s_curve(saturate(tinted, x(1.12)), c(0.3))
             }
             Look::Film => {
                 // A soft S, blacks a little lifted, highlights rolled off and
                 // a touch warm, colors a little quieter.
-                let c = s_curve(d, 0.35);
-                let c = saturate(c, 0.9);
-                let y = luma(c);
-                lift_gain(add(c, scale([0.012, 0.004, -0.014], y * y)), 0.025, 0.97)
+                let s = s_curve(d, c(0.35));
+                let s = saturate(s, x(0.9));
+                let y = luma(s);
+                lift_gain(add(s, scale([0.012, 0.004, -0.014], y * y * k)), 0.025 * k, x(0.97))
             }
-            Look::Faded => lift_gain(s_curve(saturate(d, 0.8), 0.1), 0.07, 0.93),
+            Look::Faded => lift_gain(s_curve(saturate(d, x(0.8)), c(0.1)), 0.07 * k, x(0.93)),
             Look::Vintage => {
-                let c = balance(d, [1.05, 1.0, 0.86]);
-                let c = saturate(c, 0.72);
-                let y = luma(c);
-                let c = add(c, scale([-0.01, 0.015, 0.02], (1.0 - y).powi(2)));
-                lift_gain(s_curve(c, 0.15), 0.05, 0.95)
+                let s = balance(d, gains([1.05, 1.0, 0.86]));
+                let s = saturate(s, x(0.72));
+                let y = luma(s);
+                let s = add(s, scale([-0.01, 0.015, 0.02], (1.0 - y).powi(2) * k));
+                lift_gain(s_curve(s, c(0.15)), 0.05 * k, x(0.95))
             }
-            Look::BleachBypass => s_curve(saturate(d, 0.45), 0.6),
-            Look::Vivid => s_curve(saturate(d, 1.3), 0.25),
+            Look::BleachBypass => s_curve(saturate(d, x(0.45)), c(0.6)),
+            Look::Vivid => s_curve(saturate(d, x(1.3)), c(0.25)),
             Look::BlackAndWhite => {
                 // A panchromatic film's response (red a little stronger
-                // than the eye's), then contrast.
+                // than the eye's), then contrast; below strength 1 some
+                // color is left.
                 let l = d.map(to_linear);
                 let y = from_linear(0.30 * l[0] + 0.59 * l[1] + 0.11 * l[2]);
-                s_curve([y, y, y], 0.3)
+                let m = k.min(1.0);
+                let grey = [0, 1, 2].map(|i| y * m + d[i] * (1.0 - m));
+                s_curve(grey, c(0.3))
             }
         };
         out.map(|c| c.clamp(0.0, 1.0))
     }
 
-    /// The .cube text.
-    fn cube(self) -> String {
+    /// The .cube text at intensity `amount`.
+    fn cube(self, amount: u8) -> String {
+        let k = Self::strength(amount);
         let mut out = String::with_capacity(SIZE * SIZE * SIZE * 26 + 200);
         out.push_str(&format!(
-            "TITLE \"NAVP look: {}\"\n# Generated by NAVP; for Rec.709 pictures (gamma 2.4).\nLUT_3D_SIZE {SIZE}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n",
+            "TITLE \"NAVP look: {} {amount}%\"\n# Generated by NAVP; for Rec.709 pictures (gamma 2.4).\nLUT_3D_SIZE {SIZE}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n",
             self.name()
         ));
         let last = (SIZE - 1) as f64;
         for b in 0..SIZE {
             for g in 0..SIZE {
                 for r in 0..SIZE {
-                    let o = self.apply([r as f64 / last, g as f64 / last, b as f64 / last]);
+                    let o = self.apply_at([r as f64 / last, g as f64 / last, b as f64 / last], k);
                     out.push_str(&format!("{:.6} {:.6} {:.6}\n", o[0], o[1], o[2]));
                 }
             }
@@ -117,13 +146,15 @@ impl Look {
         out
     }
 
-    /// The look's .cube in `dir` (NAVP's LUT folder), written if it isn't there.
-    pub fn file(self, dir: &Path) -> anyhow::Result<PathBuf> {
-        let path = dir.join("looks").join(format!("NAVP look {} v{VERSION}.cube", self.id()));
+    /// The look's .cube at intensity `amount` in `dir` (NAVP's LUT folder),
+    /// written if it isn't there.
+    pub fn file(self, dir: &Path, amount: u8) -> anyhow::Result<PathBuf> {
+        let amount = amount.min(100);
+        let path = dir.join("looks").join(format!("NAVP look {} v{VERSION} {amount}.cube", self.id()));
         if !path.is_file() {
             std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
             let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-            std::fs::write(&tmp, self.cube())?;
+            std::fs::write(&tmp, self.cube(amount))?;
             std::fs::rename(&tmp, &path)?;
         }
         Ok(path)
@@ -210,8 +241,33 @@ mod tests {
         assert!(warm[0] > warm[2]);
         let cool = Look::Cool.apply([0.5, 0.5, 0.5]);
         assert!(cool[2] > cool[0]);
-        let text = Look::Film.cube();
+        let text = Look::Film.cube(DEFAULT_AMOUNT);
         assert!(super::super::color::CpuLut::parse(&text).is_some());
+    }
+
+    #[test]
+    fn intensity_goes_from_nothing_to_strong() {
+        let d = [0.7, 0.45, 0.3];
+        for look in Look::ALL {
+            let none = look.apply_at(d, Look::strength(0));
+            assert!(none.iter().zip(d).all(|(a, b)| (a - b).abs() < 1e-9), "{look:?}: {none:?}");
+            // The default is the look as first made.
+            let first = look.apply(d);
+            let default = look.apply_at(d, Look::strength(DEFAULT_AMOUNT));
+            assert!(first.iter().zip(default).all(|(a, b)| (a - b).abs() < 1e-9), "{look:?}");
+            // Full is further from the picture than the default, and stays
+            // monotone in brightness.
+            let full = look.apply_at(d, Look::strength(100));
+            let dist = |o: [f64; 3]| o.iter().zip(d).map(|(a, b)| (a - b).abs()).sum::<f64>();
+            assert!(dist(full) > dist(default), "{look:?}");
+            let mut last = -1.0;
+            for i in 0..=20 {
+                let v = f64::from(i) / 20.0;
+                let y = luma(look.apply_at([v, v, v], Look::strength(100)));
+                assert!(y >= last - 1e-9, "{look:?} at {v}");
+                last = y;
+            }
+        }
     }
 
     /// Writes every look into NAVP_LOOKS_DIR, to compare them on pictures.
@@ -220,7 +276,9 @@ mod tests {
     fn write_every_look() {
         let dir = PathBuf::from(std::env::var("NAVP_LOOKS_DIR").unwrap());
         for look in Look::ALL {
-            println!("{}", look.file(&dir).unwrap().display());
+            for amount in [DEFAULT_AMOUNT, 100] {
+                println!("{}", look.file(&dir, amount).unwrap().display());
+            }
         }
     }
 }

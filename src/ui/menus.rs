@@ -796,6 +796,7 @@ impl PlayerView {
             M::submenu("Deinterlacing", self.deinterlace_items()),
             M::submenu("Color Transform", self.color_transform_items()),
             M::submenu("Creative Look (LUT)", self.creative_look_items()),
+            act("Creative Looks…", ShowLooks).checked(self.looks.is_some()),
             M::submenu("Upscaling", self.upscaling_items()),
             M::action("Extended Info", |this, _, cx| {
                 this.settings.video_track_info = !this.settings.video_track_info;
@@ -872,7 +873,7 @@ impl PlayerView {
     /// The levels a setting for `file` can be made at, nearest first: the
     /// file, its folder, its camera and sequence (when one is open), the
     /// playlist playing.
-    fn override_levels(&self, file: &std::path::Path) -> Vec<(String, crate::media_overrides::Level)> {
+    pub(super) fn override_levels(&self, file: &std::path::Path) -> Vec<(String, crate::media_overrides::Level)> {
         use crate::media_overrides::Level;
         let store = self.media_overrides.read();
         let mut levels = vec![("This file".to_owned(), Level::File(file.to_path_buf()))];
@@ -1082,20 +1083,20 @@ impl PlayerView {
             sub.push(M::Separator);
             sub.push(M::Header("NAVP's looks".into()));
             for look in crate::engine::looks::Look::ALL {
-                let style = Style::Builtin { look };
-                let on = own.as_ref() == Some(&style);
+                let style = Style::Builtin { look, amount: crate::engine::looks::DEFAULT_AMOUNT };
+                let on = own.as_ref().is_some_and(|o| o.same_look(&style));
                 sub.push(M::action(look.name(), set(at.clone(), Some(style))).selected(on));
             }
             // The folder of the look this level has (its own, else the one it inherits).
             let shown = own.clone().or(inherited.clone());
-            if let Some(Style::Lut { path }) = &shown {
+            if let Some(Style::Lut { path, .. }) = &shown {
                 let folder = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
                 sub.push(M::Separator);
                 sub.push(M::Header(folder.unwrap_or_default().into()));
                 for p in siblings(path) {
                     let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    let look = Style::Lut { path: p };
-                    let on = own.as_ref() == Some(&look);
+                    let look = Style::Lut { path: p, amount: 100 };
+                    let on = own.as_ref().is_some_and(|o| o.same_look(&look));
                     sub.push(M::action(name, set(at.clone(), Some(look))).selected(on));
                 }
             }
@@ -1113,7 +1114,8 @@ impl PlayerView {
                     if let Ok(Ok(Some(p))) = rx.await
                         && let Some(path) = p.into_iter().next()
                     {
-                        let _ = this.update_in(cx, |v, w, cx| set(at, Some(Style::Lut { path }))(v, w, cx));
+                        let _ =
+                            this.update_in(cx, |v, w, cx| set(at, Some(Style::Lut { path, amount: 100 }))(v, w, cx));
                     }
                 })
                 .detach();

@@ -135,6 +135,7 @@ actions!(
         ExportPlaylist,
         ShowPreferences,
         ShowEffects,
+        ShowLooks,
         TogglePlaylist,
         PlaylistFocus,
         PlaylistFocusPlayer,
@@ -311,6 +312,7 @@ pub fn set_native_menus(cx: &mut App) {
                 MenuItem::action("Decrease Audio Delay", AudioDelayDecrease),
                 MenuItem::separator(),
                 MenuItem::action("Equalizer & Effects…", ShowEffects),
+                MenuItem::action("Creative Looks…", ShowLooks),
             ],
         },
         Menu {

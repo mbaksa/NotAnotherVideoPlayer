@@ -161,6 +161,7 @@ commands! {
         ZoomOut, "Zoom out", ["alt--"];
         ZoomReset, "Reset zoom", ["alt-backspace"];
         FitWindow, "Resize window to video", ["secondary-0"];
+        ShowLooks, "Creative looks window", [];
     ]
     "Media" => [
         OpenFile, "Open file…", ["secondary-o"];

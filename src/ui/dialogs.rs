@@ -6366,7 +6366,7 @@ impl PlayerView {
                         {
                             let mut options = vec![("Off".to_owned(), crate::engine::color::Style::Off)];
                             for look in crate::engine::looks::Look::ALL {
-                                options.push((look.name().to_owned(), crate::engine::color::Style::Builtin { look }));
+                                options.push((look.name().to_owned(), crate::engine::color::Style::Builtin { look, amount: crate::engine::looks::DEFAULT_AMOUNT }));
                             }
                             if !options.iter().any(|(_, v)| *v == s.creative_style) {
                                 options.push((s.creative_style.label(), s.creative_style.clone()));

@@ -66,31 +66,123 @@ pub enum Style {
     Off,
     Lut {
         path: PathBuf,
+        /// Intensity, percent: mixed with the picture as it comes.
+        #[serde(default = "full_amount")]
+        amount: u8,
     },
     /// One of NAVP's own looks.
     Builtin {
         look: super::looks::Look,
+        /// Intensity, percent: its parameters scaled (see `Look::strength`).
+        #[serde(default = "look_amount")]
+        amount: u8,
     },
+}
+
+fn full_amount() -> u8 {
+    100
+}
+
+fn look_amount() -> u8 {
+    super::looks::DEFAULT_AMOUNT
 }
 
 impl Style {
     /// For menus: "Off", "Film" (NAVP's), "“name”" (a file's name without .cube).
     pub fn label(&self) -> String {
         match self {
-            Style::Off => "Off".into(),
-            Style::Lut { path } => format!("“{}”", path.file_stem().unwrap_or_default().to_string_lossy()),
-            Style::Builtin { look } => look.name().into(),
+            Style::Builtin { amount, .. } => format!("{} {amount}%", self.name()),
+            Style::Lut { amount, .. } if *amount < 100 => format!("{} {amount}%", self.name()),
+            _ => self.name(),
         }
     }
 
-    /// The look's .cube file (NAVP's written into `dir` if need be).
+    /// The look's name alone: "Off", "Film", "“name”".
+    pub fn name(&self) -> String {
+        match self {
+            Style::Off => "Off".into(),
+            Style::Lut { path, .. } => format!("“{}”", path.file_stem().unwrap_or_default().to_string_lossy()),
+            Style::Builtin { look, .. } => look.name().into(),
+        }
+    }
+
+    pub fn amount(&self) -> Option<u8> {
+        match self {
+            Style::Off => None,
+            Style::Lut { amount, .. } | Style::Builtin { amount, .. } => Some(*amount),
+        }
+    }
+
+    pub fn with_amount(&self, a: u8) -> Style {
+        let mut s = self.clone();
+        if let Style::Lut { amount, .. } | Style::Builtin { amount, .. } = &mut s {
+            *amount = a.min(100);
+        }
+        s
+    }
+
+    /// The same look whatever its intensity.
+    pub fn same_look(&self, other: &Style) -> bool {
+        self.with_amount(100) == other.with_amount(100)
+    }
+
+    /// The look's .cube file (NAVP's written into `dir` if need be; a LUT
+    /// below 100% mixed with the picture into one there).
     pub fn file(&self, dir: &Path) -> Option<PathBuf> {
         match self {
             Style::Off => None,
-            Style::Lut { path } => path.is_file().then(|| path.clone()),
-            Style::Builtin { look } => look.file(dir).map_err(|e| log::warn!("look {}: {e:#}", look.name())).ok(),
+            Style::Lut { path, amount } if *amount >= 100 => path.is_file().then(|| path.clone()),
+            Style::Lut { path, amount } => {
+                mixed(path, *amount, dir).map_err(|e| log::warn!("look {}: {e:#}", path.display())).ok()
+            }
+            Style::Builtin { look, amount } => {
+                look.file(dir, *amount).map_err(|e| log::warn!("look {}: {e:#}", look.name())).ok()
+            }
         }
     }
+
+    /// The look as a table, for previews.
+    pub fn table(&self, dir: &Path) -> Option<CpuLut> {
+        let path = self.file(dir)?;
+        CpuLut::parse(&std::fs::read_to_string(path).ok()?)
+    }
+}
+
+/// `path`'s LUT `amount`% of the way from the picture as it comes, written
+/// once into `dir`'s looks (named by the file, its size and time).
+fn mixed(path: &Path, amount: u8, dir: &Path) -> anyhow::Result<PathBuf> {
+    let m = std::fs::metadata(path)?;
+    let time = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos());
+    let key = format!("{}\u{1f}{}\u{1f}{time}", path.display(), m.len());
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let out_path = dir.join("looks").join(format!("NAVP mix {hash:016x} {amount}.cube"));
+    if out_path.is_file() {
+        return Ok(out_path);
+    }
+    let lut = CpuLut::parse(&std::fs::read_to_string(path)?).ok_or_else(|| anyhow::anyhow!("not a 3D .cube LUT"))?;
+    let n = lut.size.clamp(17, 65);
+    let k = f32::from(amount) / 100.0;
+    let mut out = String::with_capacity(n * n * n * 26 + 200);
+    out.push_str(&format!(
+        "TITLE \"NAVP: {} at {amount}%\"\nLUT_3D_SIZE {n}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let last = (n - 1) as f32;
+    for bi in 0..n {
+        for gi in 0..n {
+            for ri in 0..n {
+                let i = [ri as f32 / last, gi as f32 / last, bi as f32 / last];
+                let o = lut.sample(i);
+                let v = [0, 1, 2].map(|c| i[c] + (o[c] - i[c]) * k);
+                out.push_str(&format!("{:.6} {:.6} {:.6}\n", v[0], v[1], v[2]));
+            }
+        }
+    }
+    std::fs::create_dir_all(out_path.parent().unwrap_or(dir))?;
+    let tmp = out_path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &out_path)?;
+    Ok(out_path)
 }
 
 /// What to do with a file's colors.
@@ -879,6 +971,20 @@ pub struct CpuLut {
 }
 
 impl CpuLut {
+    /// A table of `n` points a side made by `f` (inputs 0..1).
+    pub fn from_fn(n: usize, f: impl Fn([f32; 3]) -> [f32; 3]) -> Self {
+        let last = (n - 1) as f32;
+        let mut data = Vec::with_capacity(n * n * n);
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    data.push(f([r as f32 / last, g as f32 / last, b as f32 / last]));
+                }
+            }
+        }
+        Self { size: n, data }
+    }
+
     /// Reads a .cube file's 3D table (inputs over 0..1).
     pub fn parse(text: &str) -> Option<Self> {
         let mut size = 0;
@@ -1014,6 +1120,24 @@ pub fn thumbnail_lut_file(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The color transform alone the player would apply to `path` (no
+/// creative look), as a table: the looks window lays each look over it.
+pub fn transform_table(path: &Path) -> Option<CpuLut> {
+    let (mut choice, _, mut exposure, dir) = DEFAULTS.lock().clone()?;
+    let own = super::media_settings::resolve(path);
+    if let Some(c) = own.color {
+        choice = c;
+    }
+    if let Some(ev) = own.exposure {
+        exposure = ev;
+    }
+    if choice == ColorTransform::Off {
+        return None;
+    }
+    let lut = for_file(path, &choice, exposure, &dir)?.lut;
+    CpuLut::parse(&std::fs::read_to_string(lut).ok()?)
+}
+
 pub fn thumbnail_lut(path: &Path) -> Option<std::sync::Arc<CpuLut>> {
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -1069,7 +1193,7 @@ mod cpu_tests {
         // A look: warmer (red up, blue down), on its own 17-point grid.
         let look = dir.join("Warm.cube");
         std::fs::write(&look, table(17, |[r, g, b]| [(r * 1.1).min(1.0), g, b * 0.9])).unwrap();
-        let style = Style::Lut { path: look.clone() };
+        let style = Style::Lut { path: look.clone(), amount: 100 };
         // Without a transform: the look's own file.
         let alone = with_style(None, &style, &dir).unwrap();
         assert_eq!(alone.lut, look);
@@ -1094,7 +1218,7 @@ mod cpu_tests {
         }
         // A look that can't be read leaves the transform.
         std::fs::write(dir.join("bad.cube"), "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n").unwrap();
-        let bad = Style::Lut { path: dir.join("bad.cube") };
+        let bad = Style::Lut { path: dir.join("bad.cube"), amount: 100 };
         assert_eq!(with_style(Some(b.clone()), &bad, &dir).unwrap().lut, base);
         assert_eq!(with_style(Some(b), &Style::Off, &dir).unwrap().lut, base);
         let _ = std::fs::remove_dir_all(&dir);

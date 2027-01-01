@@ -737,6 +737,8 @@ pub struct PlayerView {
     /// The Export Video dialog's choices.
     pub(super) export_draft: Option<super::export_video::ExportDraft>,
     pub(super) keyframe_marks: super::lossless_cut::KeyframeMarks,
+    /// The looks window, while open (`looks_window.rs`).
+    pub(super) looks: Option<super::looks_window::LooksWindow>,
     /// Exports waiting and running, one at a time.
     pub(super) export_queue: super::export_video::ExportQueue,
     /// The marker table's "Delete all" was clicked once: the next deletes.
@@ -1459,6 +1461,7 @@ impl PlayerView {
             schedule: None,
             export_draft: None,
             keyframe_marks: Default::default(),
+            looks: None,
             export_queue: Default::default(),
             markers_delete_armed: false,
             playlist_back: Vec::new(),
@@ -2050,6 +2053,7 @@ impl PlayerView {
         self.channel_waves_task();
         self.export_tick(cx);
         self.keyframes_tick(cx);
+        self.looks_tick(cx);
         // The pointer left the window over the fullscreen controls (onto
         // another screen below): the hover-exit may never come, or come
         // while the window still counts as hovered at the last position.
@@ -11352,6 +11356,7 @@ impl PlayerView {
             ExportPlaylist => |this, w, cx| this.export_playlist(w, cx),
             ShowPreferences => |this, w, cx| this.show_dialog(Dialog::Settings(0), w, cx),
             ShowEffects => |this, w, cx| this.show_dialog(Dialog::Effects(0), w, cx),
+            ShowLooks => |this, w, cx| { let _ = w; this.toggle_looks_window(cx) },
             TogglePlaylist => |this, w, cx| this.toggle_playlist(w, cx),
             PlaylistFocus => |this, w, cx| this.playlist_focus_list(w, cx),
             PlaylistFocusPlayer => |this, w, _cx| w.focus(&this.focus),

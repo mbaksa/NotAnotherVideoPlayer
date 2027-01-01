@@ -6143,6 +6143,9 @@ impl PlayerView {
         {
             let _ = self.cache_badges.waveform(&entry, t.accent);
         }
+        if !detached && let Some(looks) = self.render_looks_window(window, cx) {
+            root = root.child(looks);
+        }
         let (menu_here, dialog_here) = self.overlays_in_main();
         if menu_here && let Some(m) = self.render_menu(window, cx) {
             root = root.child(m);

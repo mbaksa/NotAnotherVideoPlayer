@@ -444,6 +444,31 @@ pub(crate) fn generate_source_targets(
     Ok(result.duration)
 }
 
+/// One picture of `path` at `time` (seconds), at its own size and with no
+/// color transform: the looks window's.
+pub(crate) fn picture_at(path: &Path, cfg: &EngineConfig, time: f64, stop: &AtomicBool) -> anyhow::Result<RgbaImage> {
+    let source = MediaSource::File(path.to_path_buf());
+    let (stream, duration) = {
+        let ic = super::demux::open_input(&source, cfg, None)?;
+        let info = super::demux::build_media_info(&ic, &source);
+        let stream = (0..ic.nb_streams()).find(|&i| unsafe {
+            let st = &*ic.stream(i);
+            (*st.codecpar).codec_type == ff::AVMediaType::AVMEDIA_TYPE_VIDEO
+                && st.disposition & ff::AV_DISPOSITION_ATTACHED_PIC as std::ffi::c_int == 0
+        });
+        (stream.ok_or_else(|| anyhow::anyhow!("no video"))?, info.duration)
+    };
+    anyhow::ensure!(duration.is_finite() && duration > 0.0, "no length");
+    let at = (time / duration).clamp(1e-4, 0.9999);
+    let progress = GenerationProgress::new(1);
+    let mut out = None;
+    generate_source_targets(path, cfg, ThumbnailSpec::standard(stream, 1), &[at], None, stop, &progress, |_, t| {
+        out = Some(t.image);
+        Ok(())
+    })?;
+    out.ok_or_else(|| anyhow::anyhow!("no picture"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn generate_each_impl(
     path: &Path,

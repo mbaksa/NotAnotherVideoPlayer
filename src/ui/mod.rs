@@ -29,6 +29,7 @@ mod joining;
 pub mod keymap;
 mod live_info;
 mod live_playlists;
+mod looks_window;
 mod lossless_cut;
 mod marking;
 pub mod media_keys;

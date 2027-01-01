@@ -1216,6 +1216,8 @@ pub struct Settings {
     /// A creative look (a .cube LUT for Rec.709 pictures) after the color
     /// transform, for everything; levels can set their own.
     pub creative_style: crate::engine::color::Style,
+    /// The folder whose LUTs the looks window shows.
+    pub creative_lut_folder: Option<std::path::PathBuf>,
     /// The Resolve script puts the color transform on the first node, or
     /// on the last one (after the grade, where it belongs).
     pub resolve_transform_last_node: bool,
@@ -1540,6 +1542,7 @@ impl Default for Settings {
             color_transform: Default::default(),
             log_exposure: 0.0,
             creative_style: Default::default(),
+            creative_lut_folder: None,
             resolve_transform_last_node: true,
             resolve_color_managed: false,
             applause_min: 3.0,
