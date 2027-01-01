@@ -871,6 +871,8 @@ pub struct PlayerView {
     pub(super) last_subclip: Option<PathBuf>,
     /// What the name dialog (`Dialog::NewName`) is for.
     pub(super) pending_new: Option<super::naming::NewThing>,
+    /// The folder of LUTs the rename dialog is for (`Dialog::RenameLutFolder`).
+    pub(super) lut_folder_renamed: Option<usize>,
     /// Items' playlist groups, remembered (`playlist_groups.rs`).
     pub(super) playlist_group_memo: super::playlist_groups::GroupMemo,
     /// A temporary session's sync groups (a saved playlist keeps its own).
@@ -1541,6 +1543,7 @@ impl PlayerView {
             in_out: (None, None),
             last_subclip: None,
             pending_new: None,
+            lut_folder_renamed: None,
             playlist_group_memo: Default::default(),
             temporary_sync_groups: Default::default(),
             sync_group_edit: None,

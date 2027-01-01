@@ -33,6 +33,16 @@ pub(super) enum At {
     Everything,
 }
 
+/// A section of the window (see `PlayerView::looks_sections`).
+#[derive(Clone, PartialEq)]
+pub(super) enum Section {
+    Internal,
+    /// `Settings::creative_lut_folders[i]`.
+    Folder(usize),
+    /// The LUT in use, in none of the folders.
+    Other(PathBuf),
+}
+
 /// A picture taken: file, time, pixels, the file's transform.
 type Taken = (PathBuf, f64, Arc<RgbaImage>, Option<Arc<CpuLut>>);
 
@@ -83,6 +93,13 @@ impl PlayerView {
 
     pub(super) fn toggle_looks_window(&mut self, cx: &mut Context<Self>) {
         if self.looks.take().is_none() {
+            // The one folder kept before several could be.
+            if let Some(dir) = self.settings.creative_lut_folder.take() {
+                if !self.settings.creative_lut_folders.iter().any(|f| f.path == dir) {
+                    self.settings.creative_lut_folders.push(crate::settings::LutFolder { path: dir, name: None });
+                }
+                self.settings.save();
+            }
             let mut w = LooksWindow::default();
             // The intensity the look shown has.
             if let Some(a) = self.looks_effective(None).amount() {
@@ -192,31 +209,118 @@ impl PlayerView {
             .unwrap_or_else(|| self.settings.creative_style.clone())
     }
 
-    /// The looks offered: off, NAVP's, then the LUT files of the folder
-    /// of the one chosen (else the folder last used), all at the window's
-    /// intensity.
-    fn looks_offered(&self, amount: u8) -> Vec<Style> {
-        let mut out = vec![Style::Off];
-        out.extend(Look::ALL.map(|look| Style::Builtin { look, amount }));
-        // The LUT in use, when it isn't in the folder opened.
+    /// The sections of the window: NAVP's looks, each folder of LUTs, and
+    /// the LUT in use when it is in none of them.
+    fn looks_sections(&self) -> Vec<Section> {
+        let mut out = vec![Section::Internal];
+        out.extend((0..self.settings.creative_lut_folders.len()).map(Section::Folder));
+        if let Style::Lut { path, .. } = self.looks_effective(None)
+            && !self.settings.creative_lut_folders.iter().any(|f| Some(f.path.as_path()) == path.parent())
+        {
+            out.push(Section::Other(path));
+        }
+        out
+    }
+
+    fn section_key(&self, section: &Section) -> String {
+        match section {
+            Section::Internal => "internal".into(),
+            Section::Folder(i) => {
+                format!(
+                    "folder:{}",
+                    self.settings
+                        .creative_lut_folders
+                        .get(*i)
+                        .map(|f| f.path.display().to_string())
+                        .unwrap_or_default()
+                )
+            }
+            Section::Other(_) => "other".into(),
+        }
+    }
+
+    /// The section open (one at a time, so only its previews are made): the
+    /// one chosen, else the one with the look in use.
+    fn looks_open(&self) -> Option<Section> {
+        let sections = self.looks_sections();
+        if let Some(key) = &self.settings.creative_looks_open {
+            return sections.into_iter().find(|s| self.section_key(s) == *key);
+        }
         let in_use = match self.looks_effective(None) {
-            Style::Lut { path, .. } if path.parent() != self.settings.creative_lut_folder.as_deref() => Some(path),
+            Style::Lut { path, .. } => path.parent().map(std::path::Path::to_path_buf),
             _ => None,
         };
-        if let Some(dir) = self.settings.creative_lut_folder.clone() {
-            let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")))
-                .collect();
-            found.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
-            found.truncate(FOLDER_MOST);
-            out.extend(found.into_iter().map(|path| Style::Lut { path, amount }));
+        let found = sections.iter().find(|s| match s {
+            Section::Folder(i) => {
+                in_use.is_some() && self.settings.creative_lut_folders.get(*i).map(|f| &f.path) == in_use.as_ref()
+            }
+            Section::Other(_) => true,
+            Section::Internal => false,
+        });
+        Some(found.cloned().unwrap_or(Section::Internal))
+    }
+
+    /// The looks of the section open, at the window's intensity.
+    fn looks_offered(&self, amount: u8) -> Vec<Style> {
+        match self.looks_open() {
+            None => Vec::new(),
+            Some(Section::Internal) => {
+                let mut out = vec![Style::Off];
+                out.extend(Look::ALL.map(|look| Style::Builtin { look, amount }));
+                out
+            }
+            Some(Section::Folder(i)) => {
+                let Some(folder) = self.settings.creative_lut_folders.get(i) else { return Vec::new() };
+                let mut found: Vec<PathBuf> = std::fs::read_dir(&folder.path)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cube")))
+                    .collect();
+                found.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+                found.truncate(FOLDER_MOST);
+                found.into_iter().map(|path| Style::Lut { path, amount }).collect()
+            }
+            Some(Section::Other(path)) => vec![Style::Lut { path, amount }],
         }
-        out.extend(in_use.map(|path| Style::Lut { path, amount }));
-        out
+    }
+
+    /// Opens `section` (the one open folds), or folds it when open.
+    pub(super) fn looks_toggle_section(&mut self, section: &Section, cx: &mut Context<Self>) {
+        let key = self.section_key(section);
+        let open = self.looks_open().map(|s| self.section_key(&s));
+        self.settings.creative_looks_open = Some(if open.as_ref() == Some(&key) { String::new() } else { key });
+        self.settings.save();
+        if let Some(w) = self.looks.as_mut() {
+            w.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        self.looks_make_tiles(cx);
+        cx.notify();
+    }
+
+    fn looks_remove_folder(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.settings.creative_lut_folders.len() {
+            return;
+        }
+        let key = self.section_key(&Section::Folder(i));
+        self.settings.creative_lut_folders.remove(i);
+        if self.settings.creative_looks_open.as_ref() == Some(&key) {
+            self.settings.creative_looks_open = Some(String::new());
+        }
+        self.settings.save();
+        self.looks_make_tiles(cx);
+        cx.notify();
+    }
+
+    /// The name typed for the folder of LUTs renamed (empty: its own).
+    pub(super) fn looks_rename_folder(&mut self, i: usize, name: &str, cx: &mut Context<Self>) {
+        let Some(folder) = self.settings.creative_lut_folders.get_mut(i) else { return };
+        let name = name.trim();
+        let own = folder.path.file_name().map(|n| n.to_string_lossy().into_owned());
+        folder.name = (!name.is_empty() && Some(name) != own.as_deref()).then(|| name.to_owned());
+        self.settings.save();
+        cx.notify();
     }
 
     /// From `tick`: takes the picture again when it changed and makes the
@@ -345,16 +449,27 @@ impl PlayerView {
         let amount = w.amount;
         let levels = self.looks_levels();
 
-        let mut level_row = div().flex().flex_wrap().gap_1();
+        // Where the look is set: icons (the same as in the menus) in a
+        // group with a line under it; adding a folder of LUTs at the right.
+        let mut chips = Vec::new();
+        let mut at_label = String::new();
         for (i, (label, a)) in levels.into_iter().enumerate() {
             let on = a == at;
             let set_here = match &a {
                 At::Level(l) => self.media_overrides.read().get(l).style.is_some(),
                 At::Everything => true,
             };
-            level_row = level_row.child(
-                chip(t, on, set_here, label).id(SharedString::from(format!("looks-level-{i}"))).on_click(cx.listener(
-                    move |this, _, _, cx| {
+            let icon = Self::level_icon(match &a {
+                At::Level(l) => Some(l),
+                At::Everything => None,
+            });
+            if on {
+                at_label = label.clone();
+            }
+            let tip = if set_here { format!("{label} · a look of its own") } else { format!("{label} · inherits") };
+            chips.push(
+                icon_chip(SharedString::from(format!("looks-level-{i}")), t, on, set_here, icon, tip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         let amount = {
                             let mut e = this.looks_effective(Some(&a)).amount();
                             if e.is_none() {
@@ -370,14 +485,18 @@ impl PlayerView {
                         }
                         this.looks_tick(cx);
                         cx.notify();
-                    },
-                )),
+                    }))
+                    .into_any_element(),
             );
         }
+        let level_row = div().flex().items_center().child(self.scope_group(chips)).child(div().flex_1()).child(
+            icon_chip("looks-add-folder", t, false, true, crate::icons::Icon::Add, "Add LUT folder…".into())
+                .on_click(cx.listener(|this, _, _, cx| this.looks_pick_folder(cx))),
+        );
 
         let status = match &own {
-            None => format!("Inherits {}", effective.label()),
-            Some(s) => format!("Now: {}", s.label()),
+            None => format!("{at_label}: inherits {}", effective.label()),
+            Some(s) => format!("{at_label}: {}", s.label()),
         };
         // Dragged, the picture follows at once (laid over by hand); let go,
         // the intensity is kept and the tiles made again.
@@ -387,7 +506,7 @@ impl PlayerView {
             false,
             t,
             |this, f, _, cx| {
-                let a = ((f * 20.).round() * 5.).clamp(0., 100.) as u8;
+                let a = (f * 100.).round().clamp(0., 100.) as u8;
                 if let Some(w) = this.looks.as_mut()
                     && w.amount != a
                 {
@@ -444,92 +563,116 @@ impl PlayerView {
                     })),
             );
         }
-        // Sections, each folded by a click on its name: NAVP's own looks,
-        // the folder opened, a LUT in use from elsewhere.
-        let opened = self.settings.creative_lut_folder.clone();
-        let mut section: Option<&'static str> = None;
-        for (i, (style, image)) in w.tiles.iter().enumerate() {
-            let (key, title) = match style {
-                Style::Lut { path, .. } => {
-                    let dir = path.parent();
-                    let name = dir.and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
-                    let key = if dir.is_some() && dir == opened.as_deref() { "folder" } else { "other" };
-                    (key, format!("LUTs in {}", name.unwrap_or_default()))
+        // Sections, one open at a time (only its previews are made): NAVP's
+        // own looks, each folder of LUTs, a LUT in use from elsewhere.
+        let open = self.looks_open();
+        let offered = self.looks_offered(amount);
+        let ready = w.made_for.as_ref().is_some_and(|(_, _, styles)| *styles == offered);
+        for (n, section) in self.looks_sections().into_iter().enumerate() {
+            let is_open = open.as_ref() == Some(&section);
+            let (title, path) = match &section {
+                Section::Internal => ("Internal LUTs".to_owned(), None),
+                Section::Folder(i) => {
+                    let f = &self.settings.creative_lut_folders[*i];
+                    (f.label(), Some(f.path.display().to_string()))
                 }
-                _ => ("internal", "Internal LUTs".to_owned()),
+                Section::Other(p) => ("LUT in use".to_owned(), p.parent().map(|d| d.display().to_string())),
             };
-            let folded = self.settings.creative_looks_folded.iter().any(|k| k == key);
-            if section != Some(key) {
-                section = Some(key);
+            let mut header = div()
+                .id(SharedString::from(format!("looks-section-{n}")))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pt_1()
+                .text_size(px(12.))
+                .text_color(if is_open { t.text } else { t.text_dim })
+                .cursor_pointer()
+                .hover(|d| d.text_color(t.text))
+                .child(div().flex_none().w(px(10.)).child(if is_open { "▾" } else { "▸" }))
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .when_some(path, |d, p| d.tooltip(super::widgets::tooltip(p, t)));
+            if let Section::Folder(i) = section {
+                header = header
+                    .child(
+                        small_button(
+                            SharedString::from(format!("looks-rename-{n}")),
+                            t,
+                            crate::icons::Icon::Rename,
+                            "Rename",
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.lut_folder_renamed = Some(i);
+                            this.show_dialog(super::dialogs::Dialog::RenameLutFolder, w, cx);
+                        })),
+                    )
+                    .child(
+                        small_button(
+                            SharedString::from(format!("looks-remove-{n}")),
+                            t,
+                            crate::icons::Icon::WindowClose,
+                            "Remove from the list (the folder stays)",
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.looks_remove_folder(i, cx))),
+                    );
+            }
+            let toggled = section.clone();
+            grid =
+                grid.child(header.on_click(cx.listener(move |this, _, _, cx| this.looks_toggle_section(&toggled, cx))));
+            if !is_open {
+                continue;
+            }
+            if !ready {
+                grid = grid.child(div().w_full().px_2().py_1().text_size(px(12.)).text_color(t.text_dim).child(
+                    if w.picture.is_none() {
+                        if self.looks_file().is_some() { "Reading the picture…" } else { "Nothing playing" }
+                    } else if offered.is_empty() {
+                        "No .cube files here"
+                    } else {
+                        "Making previews…"
+                    },
+                ));
+                continue;
+            }
+            if offered.is_empty() {
+                grid = grid.child(
+                    div().w_full().px_2().py_1().text_size(px(12.)).text_color(t.text_dim).child("No .cube files here"),
+                );
+            }
+            for (i, (style, image)) in w.tiles.iter().enumerate() {
+                let selected = own.as_ref().is_some_and(|o| o.same_look(style));
+                let name = style.name().trim_matches(['“', '”']).to_owned();
+                let style = style.clone();
                 grid = grid.child(
                     div()
-                        .id(SharedString::from(format!("looks-section-{key}")))
-                        .w_full()
+                        .id(SharedString::from(format!("looks-tile-{i}")))
+                        .w(px(TILE_W))
                         .flex()
-                        .items_center()
-                        .gap_1()
-                        .pt_1()
-                        .text_size(px(11.))
-                        .text_color(t.text_dim)
+                        .flex_col()
+                        .gap(px(2.))
+                        .p(px(2.))
+                        .rounded_md()
                         .cursor_pointer()
-                        .hover(|d| d.text_color(t.text))
-                        .child(if folded { "▸" } else { "▾" })
-                        .child(title)
+                        .border_2()
+                        .border_color(if selected { t.accent } else { gpui::transparent_black() })
+                        .hover(|d| d.bg(t.hover))
+                        .child(
+                            img(image.clone())
+                                .w(px(TILE_W - 8.))
+                                .h(px((TILE_W - 8.) * 9. / 16.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .child(div().text_size(px(12.)).truncate().child(name))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let folded = &mut this.settings.creative_looks_folded;
-                            if let Some(i) = folded.iter().position(|k| k == key) {
-                                folded.remove(i);
-                            } else {
-                                folded.push(key.to_owned());
-                            }
-                            this.settings.save();
-                            cx.notify();
+                            let amount = this.looks.as_ref().map_or(DEFAULT_AMOUNT, |w| w.amount);
+                            let at = this.looks_at();
+                            let value = if style == Style::Off { Style::Off } else { style.with_amount(amount) };
+                            this.looks_set(&at, Some(value), cx);
+                            this.looks_make_tiles(cx);
                         })),
                 );
             }
-            if folded {
-                continue;
-            }
-            let selected = own.as_ref().is_some_and(|o| o.same_look(style));
-            let name = style.name().trim_matches(['“', '”']).to_owned();
-            let style = style.clone();
-            grid = grid.child(
-                div()
-                    .id(SharedString::from(format!("looks-tile-{i}")))
-                    .w(px(TILE_W))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded_md()
-                    .cursor_pointer()
-                    .border_2()
-                    .border_color(if selected { t.accent } else { gpui::transparent_black() })
-                    .hover(|d| d.bg(t.hover))
-                    .child(
-                        img(image.clone())
-                            .w(px(TILE_W - 8.))
-                            .h(px((TILE_W - 8.) * 9. / 16.))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                    .child(div().text_size(px(12.)).truncate().child(name))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let amount = this.looks.as_ref().map_or(DEFAULT_AMOUNT, |w| w.amount);
-                        let at = this.looks_at();
-                        let value = if style == Style::Off { Style::Off } else { style.with_amount(amount) };
-                        this.looks_set(&at, Some(value), cx);
-                        this.looks_make_tiles(cx);
-                    })),
-            );
         }
-        if w.tiles.is_empty() {
-            grid = grid.child(div().p_4().text_color(t.text_dim).child(if self.looks_file().is_some() {
-                "Reading the picture…"
-            } else {
-                "Nothing playing"
-            }));
-        }
-
         let scroll = w.scroll.clone();
         let menubar = if self.menubar_visible(window) { 34. } else { 8. };
         // Down to the control bar (when it is in this window), not over it.
@@ -611,36 +754,6 @@ impl PlayerView {
                                     .child(grid),
                             )
                             .child(super::widgets::scrollbar("looks-bar", &scroll, t)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(t.border)
-                            .child(self.text_button(
-                                "looks-folder",
-                                "Open LUT folder…",
-                                false,
-                                |this, _, _, cx| this.looks_pick_folder(cx),
-                                cx,
-                            ))
-                            .when(self.settings.creative_lut_folder.is_some(), |d| {
-                                d.child(self.text_button(
-                                    "looks-folder-close",
-                                    "Close LUT folder",
-                                    false,
-                                    |this, _, _, cx| {
-                                        this.settings.creative_lut_folder = None;
-                                        this.settings.save();
-                                        this.looks_make_tiles(cx);
-                                        cx.notify();
-                                    },
-                                    cx,
-                                ))
-                            }),
                     ),
             )
             .with_priority(1)
@@ -663,14 +776,20 @@ impl PlayerView {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Show the LUTs of this folder".into()),
+            prompt: Some("Add LUT folder".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(p))) = rx.await
                 && let Some(dir) = p.into_iter().next()
             {
                 let _ = this.update(cx, |v, cx| {
-                    v.settings.creative_lut_folder = Some(dir);
+                    let folders = &mut v.settings.creative_lut_folders;
+                    let i = folders.iter().position(|f| f.path == dir).unwrap_or_else(|| {
+                        folders.push(crate::settings::LutFolder { path: dir, name: None });
+                        folders.len() - 1
+                    });
+                    // The folder added is the one open.
+                    v.settings.creative_looks_open = Some(v.section_key(&Section::Folder(i)));
                     v.settings.save();
                     v.looks_make_tiles(cx);
                     cx.notify();
@@ -681,19 +800,47 @@ impl PlayerView {
     }
 }
 
-fn chip(t: Theme, on: bool, set_here: bool, label: String) -> Div {
+/// A level's button: its icon, accented when chosen, dim when the level
+/// only inherits.
+fn icon_chip(
+    id: impl Into<ElementId>,
+    t: Theme,
+    on: bool,
+    set_here: bool,
+    icon: crate::icons::Icon,
+    tip: String,
+) -> Stateful<Div> {
     div()
-        .px_2()
-        .py(px(2.))
-        .rounded_md()
-        .text_size(px(12.))
+        .id(id)
+        .flex_none()
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
         .cursor_pointer()
-        .border_1()
-        .border_color(if on { t.accent } else { t.border })
         .when(on, |d| d.bg(t.accent_soft))
-        .when(!set_here, |d| d.text_color(t.text_dim))
-        .hover(|d| d.bg(t.hover))
-        .child(label)
+        .when(!on, |d| d.hover(|s| s.bg(t.hover)))
+        .child(super::widgets::icon(icon, px(15.), if on || set_here { t.text } else { t.text_dim }))
+        .tooltip(super::widgets::tooltip(tip, t))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// A small icon button in a section's header (it doesn't fold the section).
+fn small_button(id: impl Into<ElementId>, t: Theme, icon: crate::icons::Icon, tip: &str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(t.hover))
+        .child(super::widgets::icon(icon, px(13.), t.text_dim))
+        .tooltip(super::widgets::tooltip(tip.to_owned(), t))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// `image` (RGBA, untransformed) through the transform and `style`, as a

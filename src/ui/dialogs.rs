@@ -70,6 +70,8 @@ pub enum Dialog {
     SubclipTitle,
     /// The name of a new sequence or multicam (`naming.rs`).
     NewName,
+    /// A folder of LUTs' name in the looks window (`lut_folder_renamed`).
+    RenameLutFolder,
     /// A new name for playlist item's file, one of NAVP's own (`renaming.rs`).
     RenameFile(u64),
     /// A new sync group's name, or a group renamed (`PlayerView::sync_group_edit`).
@@ -263,6 +265,16 @@ impl PlayerView {
                 let input = self.input("sync_group_name", "Name", window, cx);
                 input.update(cx, |i, cx| i.set_placeholder(if clock { "YYYY-MM-DD hh:mm:ss" } else { "Name" }, cx));
                 let name = self.sync_group_edit_name(cx);
+                input.update(cx, |i, cx| i.set_text(name, cx));
+                window.focus(&input.focus_handle(cx));
+            }
+            Dialog::RenameLutFolder => {
+                let input = self.input("lut_folder_name", "Name", window, cx);
+                let name = self
+                    .lut_folder_renamed
+                    .and_then(|i| self.settings.creative_lut_folders.get(i))
+                    .map(crate::settings::LutFolder::label)
+                    .unwrap_or_default();
                 input.update(cx, |i, cx| i.set_text(name, cx));
                 window.focus(&input.focus_handle(cx));
             }
@@ -463,6 +475,12 @@ impl PlayerView {
             "new_name" => {
                 self.close_dialog(window, cx);
                 self.named_new(text, window, cx);
+            }
+            "lut_folder_name" => {
+                self.close_dialog(window, cx);
+                if let Some(i) = self.lut_folder_renamed.take() {
+                    self.looks_rename_folder(i, &text, cx);
+                }
             }
             "marker_name" | "marker_note" => {
                 if let Some(Dialog::MarkerEdit(_)) = self.dialog {
@@ -4210,6 +4228,19 @@ impl PlayerView {
                     "Rename sync group"
                 };
                 self.modal(title, 420., body, Some(footer), cx)
+            }
+            Dialog::RenameLutFolder => {
+                let body = div().p_4().child(self.input_box_width("lut_folder_name", 340.)).into_any_element();
+                let footer = self
+                    .text_button(
+                        "lut-folder-ok",
+                        "Rename",
+                        true,
+                        |this, _, w, cx| this.on_input_submit("lut_folder_name", w, cx),
+                        cx,
+                    )
+                    .into_any_element();
+                self.modal("Rename LUT folder", 380., body, Some(footer), cx)
             }
             Dialog::NewName => {
                 let title = self.pending_new.as_ref().map_or("Name", |t| t.title());

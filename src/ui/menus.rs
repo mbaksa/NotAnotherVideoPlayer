@@ -873,6 +873,19 @@ impl PlayerView {
     /// The levels a setting for `file` can be made at, nearest first: the
     /// file, its folder, its camera and sequence (when one is open), the
     /// playlist playing.
+    /// The icon of a level a setting is made at, the same everywhere.
+    pub(super) fn level_icon(level: Option<&crate::media_overrides::Level>) -> Icon {
+        use crate::media_overrides::Level;
+        match level {
+            Some(Level::File(_)) => Icon::Video,
+            Some(Level::Folder(_)) => Icon::Folder,
+            Some(Level::Camera(_)) => Icon::Camera,
+            Some(Level::Sequence(_)) => Icon::CameraGrid,
+            Some(Level::Playlist(_)) => Icon::ScopePlaylist,
+            None => Icon::Everything,
+        }
+    }
+
     pub(super) fn override_levels(&self, file: &std::path::Path) -> Vec<(String, crate::media_overrides::Level)> {
         use crate::media_overrides::Level;
         let store = self.media_overrides.read();
@@ -1045,7 +1058,8 @@ impl PlayerView {
                 (None, Some(ev)) => format!("{label}: {}", fmt(ev)),
                 (Some(t), Some(ev)) => format!("{label}: {}, {}", describe(t), fmt(ev)),
             };
-            items.push(M::submenu(text, sub));
+            let icon = Self::level_icon(Some(&level));
+            items.push(M::submenu(text, sub).icon(icon));
         }
         items.push(M::Separator);
         items.push(M::action("Color Settings…", |this, w, cx| this.show_dialog(Dialog::Settings(4), w, cx)));
@@ -1165,13 +1179,17 @@ impl PlayerView {
                     None => format!("{label}: inherit"),
                     Some(s) => format!("{label}: {}", s.label()),
                 };
-                items.push(M::submenu(text, level_menu(At::Level(level), own, Some(inherited))));
+                let icon = Self::level_icon(Some(&level));
+                items.push(M::submenu(text, level_menu(At::Level(level), own, Some(inherited))).icon(icon));
             }
         }
-        items.push(M::submenu(
-            format!("Everything: {}", general.label()),
-            level_menu(At::Everything, Some(general.clone()), None),
-        ));
+        items.push(
+            M::submenu(
+                format!("Everything: {}", general.label()),
+                level_menu(At::Everything, Some(general.clone()), None),
+            )
+            .icon(Icon::Everything),
+        );
         items.push(M::Separator);
         items.push(M::Header("A look for Rec.709 pictures, after the color transform".into()));
         items

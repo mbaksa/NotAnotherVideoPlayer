@@ -118,6 +118,14 @@ pub enum Icon {
     ControlsAutohide,
     /// Compact rows (a list of titles alone).
     CompactRows,
+    /// Where a setting is made (media overrides' levels): a folder, a
+    /// camera, everything (a file is `Video`, a playlist `ScopePlaylist`, a
+    /// sequence `CameraGrid`).
+    Folder,
+    Camera,
+    Everything,
+    /// Renaming (a pencil).
+    Rename,
 }
 
 impl Icon {
@@ -206,6 +214,10 @@ impl Icon {
             ControlsBeside => "view-bottom-pane",
             ControlsAutohide => "navp-autohide-controls",
             CompactRows => "view-list-compact",
+            Folder => "folder",
+            Camera => "camera-video",
+            Everything => "globe",
+            Rename => "document-edit",
             Copy => "edit-copy",
         }
     }
@@ -353,6 +365,10 @@ const ALL: &[Icon] = &[
     Icon::ControlsBeside,
     Icon::ControlsAutohide,
     Icon::CompactRows,
+    Icon::Folder,
+    Icon::Camera,
+    Icon::Everything,
+    Icon::Rename,
     Icon::Detach,
 ];
 

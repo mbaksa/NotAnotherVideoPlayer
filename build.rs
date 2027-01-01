@@ -84,6 +84,9 @@ const ICONS: &[&str] = &[
     "document-open-recent",
     "speedometer",
     "multimedia-player",
+    "folder",
+    "camera-video",
+    "document-edit",
 ];
 
 const CATEGORIES: &[&str] = &["actions", "status", "devices", "places", "mimetypes", "categories", "emblems", "apps"];

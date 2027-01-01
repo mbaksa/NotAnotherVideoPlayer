@@ -1216,10 +1216,15 @@ pub struct Settings {
     /// A creative look (a .cube LUT for Rec.709 pictures) after the color
     /// transform, for everything; levels can set their own.
     pub creative_style: crate::engine::color::Style,
-    /// The folder whose LUTs the looks window shows.
+    /// The folder whose LUTs the looks window showed (before it kept
+    /// several): moved into `creative_lut_folders` when the window opens.
     pub creative_lut_folder: Option<std::path::PathBuf>,
-    /// The Creative Looks window's sections folded: "internal", "folder", "other".
-    pub creative_looks_folded: Vec<String>,
+    /// The folders of LUTs the looks window shows, each with a name of its
+    /// own if given.
+    pub creative_lut_folders: Vec<LutFolder>,
+    /// The looks window's section open ("internal", "folder:<path>",
+    /// "other"; "" none); unset: the one with the look in use.
+    pub creative_looks_open: Option<String>,
     /// The Resolve script puts the color transform on the first node, or
     /// on the last one (after the grade, where it belongs).
     pub resolve_transform_last_node: bool,
@@ -1548,7 +1553,8 @@ impl Default for Settings {
             log_exposure: 0.0,
             creative_style: Default::default(),
             creative_lut_folder: None,
-            creative_looks_folded: Vec::new(),
+            creative_lut_folders: Vec::new(),
+            creative_looks_open: None,
             resolve_transform_last_node: true,
             resolve_color_managed: false,
             applause_min: 3.0,
@@ -2951,4 +2957,22 @@ fn global_state_lock_is_exclusive_and_released_on_drop() {
     let lock = global_write_lock(&root).unwrap();
     drop(lock);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A folder of LUTs in the looks window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LutFolder {
+    pub path: std::path::PathBuf,
+    /// Its name there (else the folder's own).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl LutFolder {
+    pub fn label(&self) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
+        })
+    }
 }

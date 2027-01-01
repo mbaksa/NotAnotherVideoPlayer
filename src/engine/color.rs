@@ -151,6 +151,9 @@ impl Style {
 /// A creative look in memory: its table and how much of it (0..1). The
 /// player lays it over each picture as it is drawn (`present.rs`), and
 /// thumbnails through theirs; no file is written for it.
+/// Looks' tables kept in memory for reuse beyond those in use.
+const TABLES_KEPT: usize = 8;
+
 pub struct LookTable {
     pub table: std::sync::Arc<CpuLut>,
     pub mix: f32,
@@ -194,7 +197,14 @@ impl Style {
                     let k = super::looks::Look::strength(*amount);
                     let look = *look;
                     let t = Arc::new(CpuLut::from_fn(33, |d| look.apply_at(d.map(f64::from), k).map(|c| c as f32)));
-                    NAVP.lock().get_or_insert_with(HashMap::new).insert(key, t.clone());
+                    let mut kept = NAVP.lock();
+                    let kept = kept.get_or_insert_with(HashMap::new);
+                    // A table per intensity (dragged a percent at a time):
+                    // those no longer in use go once there are a few.
+                    if kept.len() >= TABLES_KEPT {
+                        kept.retain(|_, t| Arc::strong_count(t) > 1);
+                    }
+                    kept.insert(key, t.clone());
                     t
                 });
                 Some(LookTable { table, mix: 1.0 })
@@ -215,10 +225,13 @@ impl Style {
                             log::warn!("look {}: not a 3D .cube LUT", path.display());
                             return None;
                         };
-                        FILES
-                            .lock()
-                            .get_or_insert_with(HashMap::new)
-                            .insert(path.clone(), (m.len(), time, table.clone()));
+                        let mut kept = FILES.lock();
+                        let kept = kept.get_or_insert_with(HashMap::new);
+                        // (A folder of LUTs gone through: up to 3 MB each.)
+                        if kept.len() >= TABLES_KEPT {
+                            kept.retain(|_, (_, _, t)| Arc::strong_count(t) > 1);
+                        }
+                        kept.insert(path.clone(), (m.len(), time, table.clone()));
                         table
                     }
                 };
