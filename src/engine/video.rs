@@ -264,6 +264,11 @@ fn build_chain(
     if adj.sharpen > 0.01 {
         f.push(format!("unsharp=5:5:{:.2}:5:5:0", adj.sharpen.min(3.0)));
     }
+    // After the filters working on YUV: it works on RGB (FFmpeg converts
+    // by the frame's tagged matrix), and what follows takes RGB as well.
+    if let Some([r, g, b]) = white_balance(adj.temperature, adj.tint) {
+        f.push(format!("colorchannelmixer=rr={r:.4}:gg={g:.4}:bb={b:.4}"));
+    }
     if adj.negate {
         f.push("negate".into());
     }
@@ -282,6 +287,22 @@ fn build_chain(
         chain.desc = f.join(",");
     }
     chain
+}
+
+/// The red, green and blue gains of a white balance (`temperature`: warmer
+/// +, cooler −; `tint`: magenta +, green −; each −100..100), brightness
+/// kept (Rec.709 luma weights); none when neutral.
+pub(crate) fn white_balance(temperature: f32, tint: f32) -> Option<[f32; 3]> {
+    if temperature.abs() < 0.05 && tint.abs() < 0.05 {
+        return None;
+    }
+    let (t, m) = (temperature.clamp(-100.0, 100.0) / 100.0, tint.clamp(-100.0, 100.0) / 100.0);
+    let (mut r, mut g, mut b) = (1.0 + 0.25 * t, 1.0, 1.0 - 0.25 * t);
+    g *= 1.0 - 0.2 * m;
+    r *= 1.0 + 0.1 * m;
+    b *= 1.0 + 0.1 * m;
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    Some([r / luma, g / luma, b / luma])
 }
 
 /// The chain made to keep the picture's alpha, so the screen draws the
@@ -1181,6 +1202,18 @@ fn color_desc(f: &Frame) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn white_balance_keeps_the_brightness() {
+        assert_eq!(white_balance(0.0, 0.0), None);
+        let [r, g, b] = white_balance(60.0, 0.0).unwrap();
+        assert!(r > 1.0 && b < 1.0);
+        let [_, g2, _] = white_balance(0.0, 50.0).unwrap();
+        assert!(g2 < 1.0 && g > 0.0);
+        for [r, g, b] in [white_balance(100.0, -100.0).unwrap(), white_balance(-70.0, 30.0).unwrap()] {
+            assert!((0.2126 * r + 0.7152 * g + 0.0722 * b - 1.0).abs() < 1e-5);
+        }
+    }
 
     fn chain(desc: &str) -> Chain {
         Chain { desc: desc.into(), front: None, upscale: None, gpu_lut: false, fits: false }

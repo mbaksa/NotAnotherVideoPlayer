@@ -36,6 +36,8 @@ fn describe(_: &PlayerView, p: &PictureAdjust) -> String {
     num("Contrast", p.contrast, n.contrast);
     num("Saturation", p.saturation, n.saturation);
     num("Gamma", p.gamma, n.gamma);
+    num("Temperature", p.temperature, n.temperature);
+    num("Tint", p.tint, n.tint);
     num("Hue", p.hue, n.hue);
     num("Sharpen", p.sharpen, n.sharpen);
     for (on, name) in [(p.denoise, "Reduce noise"), (p.grayscale, "Grayscale"), (p.negate, "Inverted")] {
@@ -44,6 +46,16 @@ fn describe(_: &PlayerView, p: &PictureAdjust) -> String {
         }
     }
     if parts.is_empty() { "unchanged".to_owned() } else { parts.join(", ") }
+}
+
+/// How a setting is read and set.
+type Field = (fn(&PictureAdjust) -> f32, fn(&mut PictureAdjust, f32));
+
+/// A setting's value being typed: which, how it is set, and its range.
+pub(super) struct PictureEdit {
+    id: &'static str,
+    set: fn(&mut PictureAdjust, f32),
+    range: (f32, f32),
 }
 
 const PICTURE: Inherited<PictureAdjust> =
@@ -80,7 +92,52 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn picture_change(&mut self, change: impl FnOnce(&mut PictureAdjust), save: bool, cx: &mut Context<Self>) {
+    /// Double-click on a value: a field to type it in (Enter or a click
+    /// elsewhere sets it, Esc leaves it).
+    pub(super) fn start_picture_edit(
+        &mut self,
+        edit: PictureEdit,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.input("picture_value", "", window, cx);
+        let t = self.theme;
+        input.update(cx, |i, cx| {
+            i.colors = (t.text, t.text_disabled, t.accent_soft, t.accent);
+            i.set_text(format!("{value:.2}"), cx);
+        });
+        let focus = input.focus_handle(cx);
+        window.focus(&focus);
+        self.picture_edit = Some(edit);
+        self.picture_edit_blur =
+            Some(cx.on_blur(&focus, window, |this, window, cx| this.finish_picture_edit(true, window, cx)));
+        cx.notify();
+    }
+
+    pub(super) fn finish_picture_edit(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.picture_edit.take() else { return };
+        self.picture_edit_blur = None;
+        if apply {
+            let text = self.inputs.get("picture_value").map(|i| i.read(cx).text()).unwrap_or_default();
+            match text.trim().replace(',', ".").parse::<f32>() {
+                Ok(v) if v.is_finite() => {
+                    let v = v.clamp(edit.range.0, edit.range.1);
+                    self.picture_change(|p| (edit.set)(p, v), true, cx);
+                }
+                _ => self.osd("Type a number", cx),
+            }
+        }
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    pub(super) fn picture_change(
+        &mut self,
+        change: impl FnOnce(&mut PictureAdjust),
+        save: bool,
+        cx: &mut Context<Self>,
+    ) {
         let (_, mut value) = self.picture_values();
         change(&mut value);
         self.picture_set(Some(value), save, cx);
@@ -118,18 +175,67 @@ impl PlayerView {
                 .text_color(t.accent)
                 .child(title.to_uppercase())
         };
+        let editing = self.picture_edit.as_ref().map(|e| e.id);
+        let input = self.inputs.get("picture_value").cloned();
+        // A line: the name (double-click: back to neutral), the slider, the
+        // value (double-click: type it).
         let slider = |this: &Self,
                       id: &'static str,
                       label: &str,
                       value: f32,
                       (lo, hi): (f32, f32),
-                      set: fn(&mut PictureAdjust, f32),
+                      (get, set): Field,
                       cx: &mut Context<Self>| {
             let at = move |v: f32| ((lo + v * (hi - lo)) * 100.0).round() / 100.0;
             let release: super::player::SliderFn =
                 Rc::new(move |this, v, _, cx| this.picture_change(|p| set(p, at(v)), true, cx));
+            let neutral = get(&PictureAdjust::default());
+            let value_cell = match input.clone().filter(|_| editing == Some(id)) {
+                Some(input) => div()
+                    .w(px(48.))
+                    .h(px(22.))
+                    .flex_none()
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.))
+                    .bg(t.surface_alt)
+                    .border_1()
+                    .border_color(t.accent)
+                    .text_size(px(11.))
+                    .child(input)
+                    .into_any_element(),
+                None => div()
+                    .id(SharedString::from(format!("{id}-value")))
+                    .w(px(48.))
+                    .flex_none()
+                    .text_right()
+                    .text_color(t.text_dim)
+                    .cursor_pointer()
+                    .child(format!("{value:.2}"))
+                    .tooltip(super::widgets::tooltip("Double-click to type a value", t))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        if ev.click_count() == 2 {
+                            this.start_picture_edit(PictureEdit { id, set, range: (lo, hi) }, value, window, cx);
+                        }
+                    }))
+                    .into_any_element(),
+            };
             line()
-                .child(div().w(px(LABEL_W)).flex_none().child(label.to_owned()))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("{id}-name")))
+                        .w(px(LABEL_W))
+                        .flex_none()
+                        .cursor_pointer()
+                        .child(label.to_owned())
+                        .tooltip(super::widgets::tooltip("Double-click to reset", t))
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            if ev.click_count() == 2 {
+                                this.picture_change(|p| set(p, neutral), true, cx);
+                            }
+                        })),
+                )
                 .child(div().flex_1().child(this.slider_with_release(
                     id,
                     (value - lo) / (hi - lo),
@@ -139,7 +245,7 @@ impl PlayerView {
                     Some(release),
                     cx,
                 )))
-                .child(div().w(px(40.)).flex_none().text_right().text_color(t.text_dim).child(format!("{value:.2}")))
+                .child(value_cell)
         };
         let toggle = |this: &Self,
                       id: &'static str,
@@ -165,6 +271,17 @@ impl PlayerView {
             .flex_col()
             .child(div().pt_2().child(chain))
             .child(div().pt_1().text_size(px(11.)).text_color(t.text_dim).child(status))
+            .child(heading("White balance"))
+            .child(slider(
+                self,
+                "picture-temperature",
+                "Temperature",
+                a.temperature,
+                (-100.0, 100.0),
+                (|a| a.temperature, |a, v| a.temperature = v),
+                cx,
+            ))
+            .child(slider(self, "picture-tint", "Tint", a.tint, (-100.0, 100.0), (|a| a.tint, |a, v| a.tint = v), cx))
             .child(heading("Color"))
             .child(slider(
                 self,
@@ -172,23 +289,39 @@ impl PlayerView {
                 "Brightness",
                 a.brightness,
                 (-1.0, 1.0),
-                |a, v| a.brightness = v,
+                (|a| a.brightness, |a, v| a.brightness = v),
                 cx,
             ))
-            .child(slider(self, "picture-contrast", "Contrast", a.contrast, (0.0, 2.0), |a, v| a.contrast = v, cx))
+            .child(slider(
+                self,
+                "picture-contrast",
+                "Contrast",
+                a.contrast,
+                (0.0, 2.0),
+                (|a| a.contrast, |a, v| a.contrast = v),
+                cx,
+            ))
             .child(slider(
                 self,
                 "picture-saturation",
                 "Saturation",
                 a.saturation,
                 (0.0, 3.0),
-                |a, v| a.saturation = v,
+                (|a| a.saturation, |a, v| a.saturation = v),
                 cx,
             ))
-            .child(slider(self, "picture-gamma", "Gamma", a.gamma, (0.1, 3.0), |a, v| a.gamma = v, cx))
-            .child(slider(self, "picture-hue", "Hue (°)", a.hue, (-180.0, 180.0), |a, v| a.hue = v, cx))
+            .child(slider(self, "picture-gamma", "Gamma", a.gamma, (0.1, 3.0), (|a| a.gamma, |a, v| a.gamma = v), cx))
+            .child(slider(self, "picture-hue", "Hue (°)", a.hue, (-180.0, 180.0), (|a| a.hue, |a, v| a.hue = v), cx))
             .child(heading("Enhancement"))
-            .child(slider(self, "picture-sharpen", "Sharpen", a.sharpen, (0.0, 2.0), |a, v| a.sharpen = v, cx))
+            .child(slider(
+                self,
+                "picture-sharpen",
+                "Sharpen",
+                a.sharpen,
+                (0.0, 2.0),
+                (|a| a.sharpen, |a, v| a.sharpen = v),
+                cx,
+            ))
             .child(toggle(self, "denoise", "Reduce noise", a.denoise, |a| a.denoise = !a.denoise, cx))
             .child(toggle(self, "gray", "Grayscale", a.grayscale, |a| a.grayscale = !a.grayscale, cx))
             .child(toggle(self, "negate", "Invert colors", a.negate, |a| a.negate = !a.negate, cx))
@@ -207,8 +340,8 @@ impl PlayerView {
                 },
                 cx,
             )));
-        // Tabs, levels, status, two headings, nine lines, the button.
-        let wanted = 40. + 32. + 20. + 2. * 30. + 9. * LINE + 50.;
+        // Tabs, levels, status, three headings, eleven lines, the button.
+        let wanted = 40. + 32. + 20. + 3. * 30. + 11. * LINE + 50.;
         (body.into_any_element(), wanted)
     }
 }

@@ -511,6 +511,7 @@ impl PlayerView {
                 }
             }
             "volume" => self.finish_volume_edit(true, window, cx),
+            "picture_value" => self.finish_picture_edit(true, window, cx),
             // Enter in a subtitle font field commits it without closing Preferences.
             "sub_font_family" => {
                 // Valid values were already applied by on_input_changed.

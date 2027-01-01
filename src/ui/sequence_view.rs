@@ -626,6 +626,8 @@ pub(super) struct SequencePlayback {
     pub overview: Option<std::rc::Rc<super::surveillance_frame::Overview>>,
     /// The calendar open over the timeline.
     pub calendar: Option<super::surveillance_frame::Calendar>,
+    /// The clips' badges, worked out once per settings generation and model.
+    clip_badges: Option<(u64, usize, ClipBadges)>,
     recording: Vec<usize>,
     tiles: Vec<Tile>,
     /// The grid's cameras while it is off: paused, with their pictures, so
@@ -801,6 +803,7 @@ impl SequencePlayback {
             frame_moved: false,
             overview: None,
             calendar: None,
+            clip_badges: None,
             row_channels: Vec::new(),
             opened: Vec::new(),
             channels: Default::default(),
@@ -1508,7 +1511,17 @@ struct LaneLook {
     /// chosen, while its synchronization goes on.
     hovered: Option<PathBuf>,
     target: Option<PathBuf>,
+    /// Clips with a change of their own to their picture: [`BADGE_FX`]
+    /// (Picture settings), [`BADGE_LUT`] (a creative look, a color
+    /// transform or exposure).
+    badges: ClipBadges,
 }
+
+/// Each clip's badges by its file ([`BADGE_FX`], [`BADGE_LUT`]).
+type ClipBadges = Rc<std::collections::HashMap<PathBuf, u8>>;
+
+const BADGE_FX: u8 = 1;
+const BADGE_LUT: u8 = 2;
 
 /// How long a clip takes to slide to where a synchronization placed it.
 const SLIDE: Duration = Duration::from_millis(450);
@@ -3281,6 +3294,62 @@ impl PlayerView {
         (seq.shown.or(Some(seq.active)), &self.player)
     }
 
+    /// Which clips have a change of their own to their picture (file,
+    /// folder or camera level): "fx" for Picture settings, "LUT" for a
+    /// creative look, a color transform set by hand, or exposure.
+    fn sequence_clip_badges(&mut self) -> ClipBadges {
+        let generation = crate::engine::media_settings::generation();
+        let store = self.media_overrides.clone();
+        let Some(seq) = self.sequence.as_mut() else { return Rc::default() };
+        let model_key = Arc::as_ptr(&seq.model) as usize;
+        if let Some((g, m, made)) = &seq.clip_badges
+            && *g == generation
+            && *m == model_key
+        {
+            return made.clone();
+        }
+        let store = store.read();
+        let mut out = std::collections::HashMap::new();
+        for clip in seq.model.tracks.iter().flat_map(|t| &t.clips) {
+            if out.contains_key(&clip.path) {
+                continue;
+            }
+            let own = store.clip_own(&clip.path);
+            let mut kinds = 0;
+            if own.picture.as_ref().is_some_and(|p| !p.is_neutral()) {
+                kinds |= BADGE_FX;
+            }
+            let transform = own.color.as_ref().is_some_and(|c| {
+                !matches!(c, crate::engine::color::ColorTransform::Off | crate::engine::color::ColorTransform::Auto)
+            });
+            let look = own.style.as_ref().is_some_and(|s| !matches!(s, crate::engine::color::Style::Off));
+            if transform || look || own.exposure.is_some_and(|e| e.abs() > 1e-3) {
+                kinds |= BADGE_LUT;
+            }
+            if kinds != 0 {
+                out.insert(clip.path.clone(), kinds);
+            }
+        }
+        let made = Rc::new(out);
+        seq.clip_badges = Some((generation, model_key, made.clone()));
+        made
+    }
+
+    /// A creative look set at once on the chosen camera when its picture is
+    /// a grid tile's (drawn by the GPU); false when the main picture is it.
+    pub(super) fn sequence_set_chosen_tile_look(&mut self, look: Option<Arc<crate::engine::color::LookTable>>) -> bool {
+        let Some(camera) = self.sequence_chosen().0 else { return false };
+        let main = self.sequence.as_ref().is_some_and(|s| s.shown == Some(camera));
+        let Some(seq) = self.sequence.as_mut().filter(|_| !main) else { return false };
+        match seq.tiles.iter_mut().find(|tile| tile.camera == camera) {
+            Some(tile) => {
+                tile.look = look;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The name of the camera `sequence_chosen_player` plays.
     pub(super) fn sequence_chosen_name(&self) -> Option<String> {
         let seq = self.sequence.as_ref()?;
@@ -4786,6 +4855,7 @@ impl PlayerView {
         let position = self.sequence_position().unwrap_or(0.0);
         let paused = self.sequence_paused();
         let gliding = self.sequence_glide_step();
+        let badges = self.sequence_clip_badges();
         let Some(seq) = self.sequence.as_ref() else { return div().into_any_element() };
         let model = seq.model.clone();
         let playhead = seq.scrub.unwrap_or(position);
@@ -5862,6 +5932,7 @@ impl PlayerView {
         let in_out = self.in_out;
         let program = seq.source.is_some().then(|| seq.program.preview(position));
         let look = LaneLook {
+            badges: badges.clone(),
             channels: seq.row_channels.iter().map(|c| c.as_ref().map(|c| c.channel)).collect(),
             channel_waves,
             microphones: (0..seq.rows.len())
@@ -5910,12 +5981,13 @@ impl PlayerView {
                     });
                 }
             },
-            move |bounds, _, window, _| {
+            move |bounds, _, window, cx| {
                 if panning {
                     Self::sequence_pan_pointer(window, pan_view);
                 }
                 paint_lanes(
                     window,
+                    cx,
                     bounds,
                     &painted,
                     &cameras,
@@ -6797,6 +6869,7 @@ impl PlayerView {
 #[allow(clippy::too_many_arguments)]
 fn paint_lanes(
     window: &mut Window,
+    cx: &mut gpui::App,
     bounds: Bounds<Pixels>,
     model: &Sequence,
     cameras: &[Camera],
@@ -6912,6 +6985,7 @@ fn paint_lanes(
     // "Set sync target": the clip a click would choose, and the one chosen
     // (its rows', x, w, y; chosen), outlined over everything.
     let mut outlines: Vec<(f32, f32, f32, bool)> = Vec::new();
+    let mut badges: Vec<(f32, f32, f32, u8)> = Vec::new();
     for (row, camera) in cameras.iter().enumerate() {
         let Some(track) = SequencePlayback::camera_track(camera) else { continue };
         // A channel of the camera's sound: its clips plain, with that
@@ -7022,6 +7096,9 @@ fn paint_lanes(
                 // A thin dark edge between consecutive clips.
                 row_rect(x, y + 3., 1., lane - 6., rgb(0x101010).into());
             }
+            if let Some(&kinds) = look.badges.get(&clip.path) {
+                badges.push((x, w, y, kinds));
+            }
         }
     }
     // In–Out: shaded between, a line at each with a flag at the top
@@ -7069,6 +7146,9 @@ fn paint_lanes(
             }
         });
     }
+    // Clips changed on their own: "fx", "LUT" in their top right corner,
+    // over their pictures.
+    paint_clip_badges(window, cx, bounds, &badges, (width, rows_top, rows_bottom, lane), t);
     // Only within the lanes: scrolled away, not over the tracks' names.
     if !look.tiles.is_empty() && (0. ..=width).contains(&x) {
         let at = Bounds::new(bounds.origin + gpui::point(px(x - 1.), px(0.)), gpui::size(px(2.), bounds.size.height));
@@ -7104,6 +7184,59 @@ fn paint_lanes(
         bar(VBAR_W, rows_top, VBAR_W, shown, t.text_dim.opacity(0.12));
         bar(VBAR_W - 1., y, VBAR_W - 2., h, t.text_dim.opacity(0.7));
     }
+}
+
+/// The "fx" and "LUT" badges of clips with changes of their own, at each
+/// clip's top right (clips too narrow for them go without).
+fn paint_clip_badges(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    bounds: Bounds<Pixels>,
+    badges: &[(f32, f32, f32, u8)],
+    (width, top, bottom, lane): (f32, f32, f32, f32),
+    t: Theme,
+) {
+    // Within the clip's height (it is drawn 3 px in from the lane's edges).
+    let bh = (lane - 8.).min(12.);
+    if bh < 8. {
+        return;
+    }
+    let font = gpui::Font { weight: gpui::FontWeight::SEMIBOLD, ..gpui::font(".SystemUIFont") };
+    let size = px((bh - 2.).min(9.));
+    for &(x, w, y, kinds) in badges {
+        let by = y + (lane - bh) / 2.;
+        if by < top || by + bh > bottom {
+            continue;
+        }
+        let mut right = (x + w - 4.).min(width - 2.);
+        for (bit, label) in [(BADGE_LUT, "LUT"), (BADGE_FX, "fx")] {
+            if kinds & bit == 0 {
+                continue;
+            }
+            let run = gpui::TextRun {
+                len: label.len(),
+                font: font.clone(),
+                color: t.text,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = window.text_system().shape_line(label.into(), size, &[run], None);
+            let bw = f32::from(line.width) + 6.;
+            let left = right - bw;
+            if left < x + 4. || left < 0. {
+                break;
+            }
+            let at = Bounds::new(bounds.origin + point(px(left), px(by)), size_of(bw, bh));
+            window.paint_quad(fill(at, gpui::black().opacity(0.65)).corner_radii(px(3.)));
+            let _ = line.paint(bounds.origin + point(px(left + 3.), px(by - 0.5)), px(bh), window, cx);
+            right = left - 2.;
+        }
+    }
+}
+
+fn size_of(w: f32, h: f32) -> gpui::Size<Pixels> {
+    size(px(w), px(h))
 }
 
 /// A grid cell for the chrome: camera, name, whether it records now,

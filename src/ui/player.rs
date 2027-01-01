@@ -1022,6 +1022,10 @@ pub struct PlayerView {
     /// The volume percentage is being edited as text.
     pub editing_volume: bool,
     volume_blur: Option<Subscription>,
+    /// A Picture setting's value being typed (double-click on it), and the
+    /// subscription that applies it when the field loses focus.
+    pub(super) picture_edit: Option<super::picture_adjust::PictureEdit>,
+    pub(super) picture_edit_blur: Option<Subscription>,
     /// Frames received from the engine and renders since `ui_stats.2`, for
     /// the once-a-second `-v` report.
     pub ui_stats: (u32, u32, Instant),
@@ -1655,6 +1659,8 @@ impl PlayerView {
             pl_scroll: gpui::UniformListScrollHandle::new(),
             editing_volume: false,
             volume_blur: None,
+            picture_edit: None,
+            picture_edit_blur: None,
             ui_stats: (0, 0, Instant::now()),
             frames_taken: 0,
             fps_meter: Default::default(),
@@ -10291,6 +10297,7 @@ impl PlayerView {
         let sub = cx.subscribe_in(&e, window, move |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Submit => this.on_input_submit(key, window, cx),
             InputEvent::Cancel if key == "volume" => this.finish_volume_edit(false, window, cx),
+            InputEvent::Cancel if key == "picture_value" => this.finish_picture_edit(false, window, cx),
             InputEvent::Cancel if key == "playlist_switch" => {
                 // A list under an item panel's button closes alone.
                 if this.close_panel_dropdown(cx) {

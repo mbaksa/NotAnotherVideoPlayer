@@ -268,6 +268,20 @@ impl Store {
         self.set(&Level::File(to.to_path_buf()), own);
     }
 
+    /// What is set on `file` itself as a sequence's clip: its own, its
+    /// folders' and its camera's settings (not the sequence's or anything
+    /// wider, which every clip shares).
+    pub fn clip_own(&self, file: &Path) -> Overrides {
+        let mut out = self.get(&Level::File(file.to_path_buf()));
+        for folder in file.ancestors().skip(1).filter_map(|f| self.folders.get(f)) {
+            out.inherit(folder);
+        }
+        if let Some(camera) = self.in_sequence.get(file).and_then(|k| self.cameras.get(k)) {
+            out.inherit(camera);
+        }
+        out
+    }
+
     /// What applies to `file`, down the whole chain.
     pub fn effective(&self, file: &Path) -> Overrides {
         let mut out = self.get(&Level::File(file.to_path_buf()));
@@ -307,6 +321,17 @@ mod tests {
         s.set(&Level::File(file.clone()), Overrides { picture: Some(own.clone()), ..Default::default() });
         assert_eq!(s.effective(&file).picture, Some(own));
         assert_eq!(s.inherited(&file, &Level::File(file.clone())).picture, Some(warm));
+    }
+
+    #[test]
+    fn a_clip_own_settings_leave_out_the_wider_levels() {
+        let mut s = Store::default();
+        let file = PathBuf::from("/cams/2026-07-06/RecM1.mp4");
+        let warm = crate::engine::PictureAdjust { temperature: 40.0, ..Default::default() };
+        s.set(&Level::Playlist("p".into()), Overrides { picture: Some(warm.clone()), ..Default::default() });
+        assert_eq!(s.clip_own(&file).picture, None);
+        s.set(&Level::Folder("/cams".into()), Overrides { picture: Some(warm.clone()), ..Default::default() });
+        assert_eq!(s.clip_own(&file).picture, Some(warm));
     }
 
     #[test]

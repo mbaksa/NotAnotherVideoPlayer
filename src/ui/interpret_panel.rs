@@ -167,7 +167,7 @@ enum Which {
 impl PlayerView {
     /// The file the tab sets things for: the one playing, sound files too.
     fn interpret_file(&self) -> Option<std::path::PathBuf> {
-        self.player.with_state(|s| match &s.source {
+        self.sequence_chosen_player().with_state(|s| match &s.source {
             Some(crate::engine::MediaSource::File(p)) => Some(p.clone()),
             _ => None,
         })
@@ -176,7 +176,7 @@ impl PlayerView {
     /// The playing file's measured loudness and the gain normalizing gives
     /// it, once measured.
     fn playing_loudness(&self) -> Option<(crate::engine::loudness::Loudness, f32)> {
-        let (file, stream) = self.player.with_state(|s| {
+        let (file, stream) = self.sequence_chosen_player().with_state(|s| {
             let Some(crate::engine::MediaSource::File(p)) = &s.source else { return None };
             let Some(crate::engine::TrackId::Stream(i)) = s.selected.audio else { return None };
             Some((p.clone(), i))
@@ -412,7 +412,7 @@ impl PlayerView {
             div().pt_1().text_size(px(11.)).text_color(self.theme.text_dim).child(text)
         });
         // A sound file: its sound alone (nothing to do with pictures).
-        let pictures = self.player.with_state(|s| s.source.is_none() || s.video.is_some());
+        let pictures = self.sequence_chosen_player().with_state(|s| s.source.is_none() || s.video.is_some());
         let sections = if pictures { 4. } else { 1. };
         let body = div()
             .id("interpret-panel")

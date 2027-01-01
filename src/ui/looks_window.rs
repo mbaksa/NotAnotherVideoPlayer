@@ -121,7 +121,8 @@ impl Default for LooksWindow {
 
 impl PlayerView {
     pub(super) fn looks_file(&self) -> Option<PathBuf> {
-        self.player.with_state(|s| match &s.source {
+        // In a sequence, the chosen camera's file (its tile's in the grid).
+        self.sequence_chosen_player().with_state(|s| match &s.source {
             Some(MediaSource::File(p)) if s.video.is_some() => Some(p.clone()),
             _ => None,
         })
@@ -223,9 +224,12 @@ impl PlayerView {
     /// `Player::set_look`); on the GPU the picture on screen is drawn
     /// through it at the next paint, not when the presenter sends it again.
     fn set_look_now(&mut self, style: &Style, held: bool, cx: &mut Context<Self>) {
-        let look = self.player.set_look(style, held);
-        if crate::engine::gpu_looks() && self.frame.is_some() {
+        let look = self.sequence_chosen_player().set_look(style, held);
+        // A grid camera's own picture, or the main one.
+        if crate::engine::gpu_looks() && !self.sequence_set_chosen_tile_look(look.clone()) && self.frame.is_some() {
             self.frame_look = look;
+        }
+        if crate::engine::gpu_looks() {
             self.picture.update(cx, |_, cx| cx.notify());
         }
         // The seek bar's pictures with it, in the same frame.
@@ -380,9 +384,10 @@ impl PlayerView {
 
     fn looks_fetch(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.looks_file() else { return };
-        let pos = self.player.position();
-        let playing = !self.player.paused();
-        let frame = 1.0 / self.player.with_state(|s| s.video.as_ref().map_or(25.0, |v| v.fps.max(1.0)));
+        let player = self.sequence_chosen_player();
+        let pos = player.position();
+        let playing = !player.paused();
+        let frame = 1.0 / player.with_state(|s| s.video.as_ref().map_or(25.0, |v| v.fps.max(1.0)));
         let Some(w) = self.looks.as_mut() else { return };
         if w.fetching {
             return;

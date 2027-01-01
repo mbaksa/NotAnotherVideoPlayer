@@ -796,7 +796,11 @@ pub struct VideoAdjust {
     pub saturation: f32, // 0..3, 1 = neutral
     pub gamma: f32,      // 0.1..4, 1 = neutral
     pub hue: f32,        // degrees
-    pub sharpen: f32,    // 0..2
+    /// White balance: warmer (+) or cooler (−), −100..100.
+    pub temperature: f32,
+    /// White balance: magenta (+) or green (−), −100..100.
+    pub tint: f32,
+    pub sharpen: f32, // 0..2
     pub denoise: bool,
     pub hflip: bool,
     pub vflip: bool,
@@ -815,6 +819,8 @@ impl Default for VideoAdjust {
             saturation: 1.0,
             gamma: 1.0,
             hue: 0.0,
+            temperature: 0.0,
+            tint: 0.0,
             sharpen: 0.0,
             denoise: false,
             hflip: false,
@@ -839,6 +845,9 @@ pub struct PictureAdjust {
     pub saturation: f32,
     pub gamma: f32,
     pub hue: f32,
+    /// White balance (see `VideoAdjust::temperature`, `tint`).
+    pub temperature: f32,
+    pub tint: f32,
     pub sharpen: f32,
     pub denoise: bool,
     pub grayscale: bool,
@@ -854,6 +863,8 @@ impl Default for PictureAdjust {
             saturation: a.saturation,
             gamma: a.gamma,
             hue: a.hue,
+            temperature: a.temperature,
+            tint: a.tint,
             sharpen: a.sharpen,
             denoise: a.denoise,
             grayscale: a.grayscale,
@@ -878,6 +889,8 @@ impl VideoAdjust {
             saturation: p.saturation,
             gamma: p.gamma,
             hue: p.hue,
+            temperature: p.temperature,
+            tint: p.tint,
             sharpen: p.sharpen,
             denoise: p.denoise,
             grayscale: p.grayscale,
