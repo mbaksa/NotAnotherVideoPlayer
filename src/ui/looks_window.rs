@@ -23,8 +23,6 @@ const TILE_W: f32 = 166.;
 const PANEL_W: f32 = 376.;
 /// While playing, the picture is taken again this often.
 const PLAYING_EVERY: Duration = Duration::from_secs(3);
-/// The intensity is set this long after the slider last moved.
-const SETTLE: Duration = Duration::from_millis(250);
 /// At most this many LUT files of a folder are shown.
 const FOLDER_MOST: usize = 60;
 
@@ -52,7 +50,6 @@ pub(super) struct LooksWindow {
     making: bool,
     /// Pictures no longer drawn, dropped from the atlas a couple of frames later.
     retired: Vec<(Arc<RenderImage>, u8)>,
-    settle: Option<Instant>,
     /// LUT files read, by path.
     tables: std::collections::HashMap<PathBuf, Option<Arc<CpuLut>>>,
     scroll: ScrollHandle,
@@ -70,7 +67,6 @@ impl Default for LooksWindow {
             made_for: None,
             making: false,
             retired: Vec::new(),
-            settle: None,
             tables: Default::default(),
             scroll: ScrollHandle::new(),
         }
@@ -150,7 +146,7 @@ impl PlayerView {
         }
     }
 
-    fn looks_set(&mut self, at: &At, value: Option<Style>, cx: &mut Context<Self>) {
+    pub(super) fn looks_set(&mut self, at: &At, value: Option<Style>, cx: &mut Context<Self>) {
         match at {
             At::Level(level) => {
                 let mut store = self.media_overrides.write();
@@ -164,9 +160,36 @@ impl PlayerView {
                 self.apply_settings(cx);
             }
         }
-        self.media_settings_changed(cx);
+        // A file: laid over the picture at once (no seek, also paused); a
+        // sequence's cameras take it from their settings.
+        if self.sequence.is_none() {
+            let style = self.playing_style();
+            self.set_look_now(&style, false, cx);
+        } else {
+            self.media_settings_changed(cx);
+        }
         self.sequence_colors_changed(cx);
         cx.notify();
+    }
+
+    /// Lays `style` over the file's pictures at once (see
+    /// `Player::set_look`); on the GPU the picture on screen is drawn
+    /// through it at the next paint, not when the presenter sends it again.
+    fn set_look_now(&mut self, style: &Style, held: bool, cx: &mut Context<Self>) {
+        let look = self.player.set_look(style, held);
+        if crate::engine::gpu_looks() && self.frame.is_some() {
+            self.frame_look = look;
+            self.picture.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        }
+    }
+
+    /// The creative look the file playing has now (its own settings, else
+    /// Preferences').
+    pub(super) fn playing_style(&self) -> Style {
+        self.looks_file()
+            .and_then(|file| crate::engine::media_settings::resolve(&file).style)
+            .unwrap_or_else(|| self.settings.creative_style.clone())
     }
 
     /// The looks offered: off, NAVP's, then the LUT files of the folder
@@ -196,23 +219,11 @@ impl PlayerView {
         out
     }
 
-    /// From `tick`: takes the picture again when it changed, makes the
-    /// tiles, and sets a settled intensity.
+    /// From `tick`: takes the picture again when it changed and makes the
+    /// tiles.
     pub(super) fn looks_tick(&mut self, cx: &mut Context<Self>) {
-        let Some(w) = self.looks.as_ref() else { return };
-        if let Some(at) = w.settle
-            && at.elapsed() >= SETTLE
-        {
-            let amount = w.amount;
-            if let Some(w) = self.looks.as_mut() {
-                w.settle = None;
-            }
-            let at = self.looks_at();
-            if let Some(own) = self.looks_own(&at)
-                && own.amount().is_some_and(|a| a != amount)
-            {
-                self.looks_set(&at, Some(own.with_amount(amount)), cx);
-            }
+        if self.looks.is_none() {
+            return;
         }
         self.looks_fetch(cx);
         self.looks_make_tiles(cx);
@@ -368,7 +379,9 @@ impl PlayerView {
             None => format!("Inherits {}", effective.label()),
             Some(s) => format!("Now: {}", s.label()),
         };
-        let slider = self.slider(
+        // Dragged, the picture follows at once (laid over by hand); let go,
+        // the intensity is kept and the tiles made again.
+        let slider = self.slider_with_release(
             "looks-amount",
             f32::from(amount) / 100.,
             false,
@@ -379,17 +392,34 @@ impl PlayerView {
                     && w.amount != a
                 {
                     w.amount = a;
-                    w.settle = Some(Instant::now());
-                    let wait = SETTLE;
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(wait).await;
-                        let _ = this.update(cx, |v, cx| v.looks_tick(cx));
-                    })
-                    .detach();
-                    this.looks_make_tiles(cx);
+                    let at = this.looks_at();
+                    if let Some(own) = this.looks_own(&at)
+                        && own.amount().is_some()
+                        && this.sequence.is_none()
+                        && this.playing_style().same_look(&own)
+                    {
+                        this.set_look_now(&own.with_amount(a), true, cx);
+                    }
                     cx.notify();
                 }
             },
+            Some(std::rc::Rc::new(|this, _, _, cx| {
+                let Some(amount) = this.looks.as_ref().map(|w| w.amount) else { return };
+                let at = this.looks_at();
+                match this.looks_own(&at) {
+                    Some(own) if own.amount().is_some_and(|a| a != amount) => {
+                        this.looks_set(&at, Some(own.with_amount(amount)), cx)
+                    }
+                    // Nothing of its own changed: let go of the look held.
+                    _ if this.sequence.is_none() => {
+                        let style = this.playing_style();
+                        this.set_look_now(&style, false, cx)
+                    }
+                    _ => {}
+                }
+                this.looks_make_tiles(cx);
+                cx.notify();
+            })),
             cx,
         );
 
@@ -529,6 +559,11 @@ impl PlayerView {
                     .text_color(t.text)
                     .text_size(px(13.))
                     .occlude()
+                    // (It hides the window beneath from the pointer: a held
+                    // slider follows it here.)
+                    .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                        this.handle_drag_move(ev, window, cx);
+                    }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                     .child(

@@ -465,6 +465,21 @@ impl PlayerView {
         on_change: impl Fn(&mut Self, f32, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.slider_with_release(id, value, vertical, theme, on_change, None, cx)
+    }
+
+    /// [`Self::slider`], with `on_release` called when the button is let go.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider_with_release(
+        &self,
+        id: impl Into<ElementId>,
+        value: f32,
+        vertical: bool,
+        theme: Theme,
+        on_change: impl Fn(&mut Self, f32, &mut Window, &mut Context<Self>) + 'static,
+        on_release: Option<SliderFn>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let b2 = bounds.clone();
         let on_change: SliderFn = Rc::new(on_change);
@@ -509,7 +524,7 @@ impl PlayerView {
                         bounds: bounds.clone(),
                         vertical,
                         on_change: on_change.clone(),
-                        on_release: None,
+                        on_release: on_release.clone(),
                         last: f,
                     });
                     cx.stop_propagation();

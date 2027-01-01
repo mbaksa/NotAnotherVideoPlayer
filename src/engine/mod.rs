@@ -319,6 +319,12 @@ pub struct SessionCtx {
     /// of its changes (a picture made with another is made again).
     pub look: Mutex<Option<Arc<color::LookTable>>>,
     pub look_gen: AtomicU64,
+    /// The transform alone, as the "LUT" badge tells it (`color` adds the look).
+    pub transform_shown: Mutex<Option<color::Resolved>>,
+    /// The UI lays a look over the pictures by hand (`Player::set_look`
+    /// with `held`, e.g. while its intensity is dragged): the decoder
+    /// leaves `look` alone.
+    pub look_held: AtomicBool,
     /// The file played (for its own settings, `media_settings`).
     pub file: Option<std::path::PathBuf>,
     pub(super) backstep_target: Mutex<Option<BackstepTarget>>,
@@ -762,6 +768,8 @@ fn new_session(controls: &Arc<Controls>, shared: &Arc<Shared>, source: &MediaSou
         color: Mutex::new(None),
         look: Mutex::new(None),
         look_gen: AtomicU64::new(0),
+        transform_shown: Mutex::new(None),
+        look_held: AtomicBool::new(false),
         file: match source {
             MediaSource::File(p) => Some(p.clone()),
             _ => None,
@@ -1350,6 +1358,25 @@ impl Player {
     /// a new session counts from 0 again.
     pub fn video_bytes(&self) -> Option<(u64, u64)> {
         self.session.as_ref().map(|s| (s.ctx.id, s.ctx.video_bytes.load(Ordering::Relaxed)))
+    }
+
+    /// Lays `style` over the pictures at once, the one on screen too (also
+    /// paused: the presenter makes it again from the decoded picture, no
+    /// seek). `held`: the decoder keeps it until this is called again
+    /// without (the media's settings may not say so yet).
+    /// Returns the look, for a screen laying it over on the GPU to draw the
+    /// picture it has through it at once.
+    pub fn set_look(&self, style: &color::Style, held: bool) -> Option<Arc<color::LookTable>> {
+        let s = self.session.as_ref()?;
+        let ctx = &s.ctx;
+        let look = style.in_memory().map(Arc::new);
+        let transform = ctx.transform_shown.lock().clone();
+        *ctx.color.lock() = color::shown(transform, look.as_ref().map(|_| style));
+        *ctx.look.lock() = look.clone();
+        ctx.look_held.store(held, Ordering::Release);
+        ctx.look_gen.fetch_add(1, Ordering::AcqRel);
+        ctx.wake();
+        look
     }
 
     pub fn color_transform(&self) -> Option<color::Resolved> {

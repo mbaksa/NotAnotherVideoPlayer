@@ -735,20 +735,14 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
                 upscale::prewarm_device();
             }
             // What the "LUT" badge tells.
-            let shown = match (resolved.clone().filter(|_| can), &look) {
-                (Some(r), Some(_)) => {
-                    Some(super::color::Resolved { label: format!("{} + look {}", r.label, wanted.1.label()), ..r })
-                }
-                (None, Some(_)) => Some(super::color::Resolved {
-                    lut: Default::default(),
-                    label: format!("look {}", wanted.1.label()),
-                    log: None,
-                }),
-                (r, None) => r,
-            };
-            *ctx.color.lock() = shown;
-            *ctx.look.lock() = look;
-            ctx.look_gen.fetch_add(1, Ordering::AcqRel);
+            let transform = resolved.clone().filter(|_| can);
+            *ctx.transform_shown.lock() = transform.clone();
+            // (A look the UI holds by hand stays.)
+            if !ctx.look_held.load(Ordering::Acquire) {
+                *ctx.color.lock() = super::color::shown(transform, look.as_ref().map(|_| &wanted.1));
+                *ctx.look.lock() = look;
+                ctx.look_gen.fetch_add(1, Ordering::AcqRel);
+            }
             color = Some((wanted, resolved));
         }
         let lut = color.as_ref().and_then(|(_, r)| r.as_ref()).map(|r| r.lut.as_path());

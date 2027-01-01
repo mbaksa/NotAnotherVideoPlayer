@@ -558,6 +558,15 @@ pub struct Resolved {
     pub log: Option<(LogCurve, Gamut)>,
 }
 
+/// What the "LUT" badge tells: the transform, with the look after it.
+pub fn shown(transform: Option<Resolved>, look: Option<&Style>) -> Option<Resolved> {
+    match (transform, look) {
+        (Some(r), Some(l)) => Some(Resolved { label: format!("{} + look {}", r.label, l.label()), ..r }),
+        (None, Some(l)) => Some(Resolved { lut: Default::default(), label: format!("look {}", l.label()), log: None }),
+        (r, None) => r,
+    }
+}
+
 /// The transform for a file: `choice` (automatic from `camera`'s metadata),
 /// with NAVP's LUTs kept in `dir` (written once). `full_range`: the file's
 /// video is flagged full range (the LUT then reads code values as they are).

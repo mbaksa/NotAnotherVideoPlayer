@@ -911,7 +911,7 @@ impl PlayerView {
                 .shortcut_of(&ShowLooks),
         );
         let transform = self.player.color_transform().map(|r| r.lut).filter(|p| p.is_file());
-        let look = match self.looks_effective(None) {
+        let look = match self.playing_style() {
             crate::engine::color::Style::Lut { path, .. } => Some(path).filter(|p| p.is_file()),
             _ => None,
         };
