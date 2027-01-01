@@ -392,8 +392,11 @@ impl PlayerView {
                     if p.leveled.curve.is_some() { ", ridden to narrow its range" } else { "" }
                 )
             };
-            Some(div().pt_1().text_size(px(11.)).text_color(self.theme.text_dim).child(text))
+            let h = super::normalization::text_height(&text);
+            Some((div().pt_1().text_size(px(11.)).text_color(self.theme.text_dim).child(text), h))
         });
+        let (measured, measured_h) = measured.unzip();
+        let (summary, summary_h) = self.normalization_summary().unzip();
         // A sound file: its sound alone (nothing to do with pictures).
         let pictures = self.sequence_chosen_player().with_state(|s| s.source.is_none() || s.video.is_some());
         let sections = if pictures { 4. } else { 1. };
@@ -411,8 +414,10 @@ impl PlayerView {
             .children(pictures.then_some(deinterlace))
             .child(leveling)
             .children(measured)
-            .children(self.normalization_summary());
-        // Tabs, then the sections (heading, levels, status, list), the measurement.
-        (body.into_any_element(), 40. + sections * 122. + 36. + 150.)
+            .children(summary);
+        // Tabs, then the sections (heading, levels, status, list), the
+        // measurement and what it shows, the bottom padding.
+        let below = measured_h.unwrap_or(0.) + summary_h.unwrap_or(0.) + 12.;
+        (body.into_any_element(), 40. + sections * 122. + 36. + below)
     }
 }

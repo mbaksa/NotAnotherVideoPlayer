@@ -154,7 +154,8 @@ impl PlayerView {
     }
 
     /// The Interpret tab's picture of the whole file and its numbers.
-    pub(super) fn normalization_summary(&self) -> Option<Div> {
+    /// The Interpret tab's graph and lines, and the height they take.
+    pub(super) fn normalization_summary(&self) -> Option<(Div, f32)> {
         let playing = self.playing_normalization()?;
         let t = self.theme;
         let (limiting, range) = playing.summary().unzip();
@@ -228,7 +229,10 @@ impl PlayerView {
                 canvas(|_, _, _| {}, move |b, _, window, _| paint_strip(window, b, Some(&playing), &t)).size_full(),
             );
         let waiting = limiting.is_none();
-        Some(
+        let height = 48.0
+            + if waiting { text_height("Measuring the sound stretch by stretch…") } else { 0.0 }
+            + lines.iter().map(|l| text_height(l)).sum::<f32>();
+        Some((
             div()
                 .flex()
                 .flex_col()
@@ -241,8 +245,17 @@ impl PlayerView {
                         .child("Measuring the sound stretch by stretch…")
                 }))
                 .children(lines.into_iter().map(|l| div().pt_1().text_size(px(11.)).text_color(t.text_dim).child(l))),
-        )
+            height,
+        ))
     }
+}
+
+/// The height a line of the Interpret tab's small text takes (its top
+/// padding and each line it wraps to; the tab's width holds ~58 of its
+/// characters, a little fewer than fit, so it never falls short).
+pub(super) fn text_height(text: &str) -> f32 {
+    let lines = text.chars().count().div_ceil(58).max(1);
+    4.0 + 15.0 * lines as f32
 }
 
 /// A number of decibels with its sign, a minus sign proper.
