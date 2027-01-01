@@ -1936,6 +1936,7 @@ impl PlayerView {
             .flex()
             .items_center()
             .when(seekable, |d| d.cursor_pointer())
+            .when_some(self.bar_zoom.cursor.filter(|_| zoomed), |d, c| d.cursor(c))
             .child(
                 canvas(
                     move |b, _, _| {
@@ -2099,22 +2100,12 @@ impl PlayerView {
                                     this.bar_zoom_reset(cx);
                                     return;
                                 }
-                                let f = f64::from(frac_in(b6.get(), ev.position, false));
-                                let (from, span) = this.bar_view();
-                                // Held where pressed; beside it, it comes under the pointer.
-                                this.bar_zoom.grab = if f >= from && f <= from + span { f - from } else { span / 2.0 };
-                                this.bar_zoom_scroll(f - this.bar_zoom.grab, cx);
-                                let on_change: SliderFn = Rc::new(|this, f, _, cx| {
-                                    this.bar_zoom_scroll(f64::from(f) - this.bar_zoom.grab, cx)
-                                });
-                                this.drag = Some(Drag {
-                                    shield: None,
-                                    bounds: b6.clone(),
-                                    vertical: false,
-                                    on_change,
-                                    on_release: None,
-                                    last: f as f32,
-                                });
+                                // The thumb moves; its ends set the zoom;
+                                // beside it, it comes under the pointer.
+                                let b = b6.get();
+                                let x = frac_in(b, ev.position, false);
+                                let hit = this.bar_zoom_hit(x, f32::from(b.size.width));
+                                this.bar_zoom_drag(hit, x, b6.clone(), cx);
                             }),
                         ),
                 )
@@ -2214,6 +2205,13 @@ impl PlayerView {
                 let b = b2.get();
                 // The zoomed rows give a time of their stretch, the strips above the whole file's.
                 let in_rows = ev.position.y >= b.bottom() - px(rows_h + 2.);
+                // Holding the stretch shown: anywhere with Ctrl, else by its
+                // edges on the strips and the scroll bar.
+                let on_bar = ev.position.y >= b.bottom() - px(6.);
+                let x = frac_in(b, ev.position, false);
+                if this.bar_zoom_cursor(x, f32::from(b.size.width), ev.modifiers.secondary(), !in_rows || on_bar) {
+                    cx.notify();
+                }
                 let f = frac_in(if in_rows { inner2.get() } else { b }, ev.position, false);
                 if this.seek_hover != Some(f) || this.bar_zoom.hover_zoomed != in_rows {
                     this.seek_hover = Some(f);
@@ -2241,6 +2239,24 @@ impl PlayerView {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         window.focus(&this.focus);
+                        // Zoomed: Ctrl holds the stretch shown (moves it; its
+                        // edges set the zoom) instead of seeking, and so do
+                        // its edges on the strips without Ctrl.
+                        {
+                            let b = b3.get();
+                            let x = frac_in(b, ev.position, false);
+                            let hit = this.bar_zoom_hit(x, f32::from(b.size.width));
+                            let on_strips = ev.position.y < b.bottom() - px(rows_h + 2.);
+                            let ctrl = window.modifiers().secondary() && this.bar_view().1 < 1.0;
+                            if ctrl
+                                || (on_strips
+                                    && matches!(hit, Some(super::bar_zoom::Hold::Start | super::bar_zoom::Hold::End)))
+                            {
+                                this.bar_zoom_drag(hit, x, b3.clone(), cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
                         let in_rows = ev.position.y >= b3.get().bottom() - px(rows_h + 2.);
                         let held = if in_rows { inner3.clone() } else { b3.clone() };
                         this.bar_zoom.hover_zoomed = in_rows;
@@ -2549,12 +2565,17 @@ impl PlayerView {
                     popup_btn(self, "btn-audio", Icon::Audio, "Audio track", |s| s.audio_popup(), cx).into_any_element()
                 }
                 BarControl::ColorTransform => {
+                    // Names only; the files are a click away (the menu).
                     let tip = match &lut {
-                        Some(r) => format!("Color transform: {}\n{}\nClick to change", r.label, r.lut.display()),
+                        Some(r) => format!("Color: {}\nClick for options", r.label),
                         None => String::new(),
                     };
+                    let place = Rc::new(Cell::new(Bounds::default()));
+                    let measured = place.clone();
                     div()
                         .id("btn-lut")
+                        .relative()
+                        .child(canvas(move |b, _, _| measured.set(b), |_, _, _, _| {}).absolute().size_full())
                         .flex()
                         .flex_none()
                         .items_center()
@@ -2569,10 +2590,14 @@ impl PlayerView {
                         .active(|s| s.bg(t.pressed))
                         .child("LUT")
                         .tooltip(tooltip(tip, t))
-                        .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                            let pos = ev.position();
-                            let list = this.color_transform_items();
-                            this.open_menu(list, point(pos.x - px(120.), pos.y - px(10.)), None, cx);
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let list = this.lut_button_items();
+                            // Above the button where there is room, so it stays in view.
+                            let b = place.get();
+                            this.open_menu(list, point(b.left(), b.top() - px(4.)), None, cx);
+                            if let Some(menu) = this.menu.as_mut() {
+                                menu.above = true;
+                            }
                         }))
                         .into_any_element()
                 }

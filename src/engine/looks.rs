@@ -21,7 +21,7 @@ pub enum Look {
 }
 
 /// Bumped when a look's maths changes, so old files aren't used.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// How strong a look is at 100%: its parameters this many times as far
 /// from no change as in the look first made (version 1).
 const FULL: f64 = 2.5;
@@ -110,7 +110,12 @@ impl Look {
                 let s = add(s, scale([-0.01, 0.015, 0.02], (1.0 - y).powi(2) * k));
                 lift_gain(s_curve(s, c(0.15)), 0.05 * k, x(0.95))
             }
-            Look::BleachBypass => s_curve(saturate(d, x(0.45)), c(0.6)),
+            Look::BleachBypass => {
+                // Color washed out towards a floor, never quite gone: 55% of
+                // it left at strength 1 (40%), 38% at 70%, 28% at 100%.
+                let left = 0.15 + 0.85 * (-0.755 * k).exp();
+                s_curve(saturate(d, left), c(0.6))
+            }
             Look::Vivid => s_curve(saturate(d, x(1.3)), c(0.25)),
             Look::BlackAndWhite => {
                 // A panchromatic film's response (red a little stronger

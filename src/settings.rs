@@ -1218,6 +1218,8 @@ pub struct Settings {
     pub creative_style: crate::engine::color::Style,
     /// The folder whose LUTs the looks window shows.
     pub creative_lut_folder: Option<std::path::PathBuf>,
+    /// The Creative Looks window's sections folded: "internal", "folder", "other".
+    pub creative_looks_folded: Vec<String>,
     /// The Resolve script puts the color transform on the first node, or
     /// on the last one (after the grade, where it belongs).
     pub resolve_transform_last_node: bool,
@@ -1546,6 +1548,7 @@ impl Default for Settings {
             log_exposure: 0.0,
             creative_style: Default::default(),
             creative_lut_folder: None,
+            creative_looks_folded: Vec::new(),
             resolve_transform_last_node: true,
             resolve_color_managed: false,
             applause_min: 3.0,

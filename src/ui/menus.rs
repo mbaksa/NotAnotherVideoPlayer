@@ -900,6 +900,39 @@ impl PlayerView {
     /// The color transform of log footage (`engine::color`) for the file
     /// playing and each level above it: inherited or set, a log curve and
     /// gamut, or a LUT file.
+    /// The control bar's LUT button: the transform's choices, the creative
+    /// looks window, and the LUT files in use in the file manager.
+    pub(crate) fn lut_button_items(&self) -> Vec<M> {
+        let mut items = self.color_transform_items();
+        items.push(M::Separator);
+        items.push(
+            M::action("Creative Looks…", |this, _, cx| this.toggle_looks_window(cx))
+                .checked(self.looks.is_some())
+                .shortcut_of(&ShowLooks),
+        );
+        let transform = self.player.color_transform().map(|r| r.lut).filter(|p| p.is_file());
+        let look = match self.looks_effective(None) {
+            crate::engine::color::Style::Lut { path, .. } => Some(path).filter(|p| p.is_file()),
+            _ => None,
+        };
+        if transform.is_some() || look.is_some() {
+            items.push(M::Separator);
+        }
+        if let Some(p) = transform {
+            items.push(
+                M::action("Show Color Transform LUT in File Manager", move |_, _, cx| cx.reveal_path(&p))
+                    .icon(Icon::OpenFolder),
+            );
+        }
+        if let Some(p) = look {
+            items.push(
+                M::action("Show Creative Look LUT in File Manager", move |_, _, cx| cx.reveal_path(&p))
+                    .icon(Icon::OpenFolder),
+            );
+        }
+        items
+    }
+
     pub(crate) fn color_transform_items(&self) -> Vec<M> {
         use crate::engine::color::ColorTransform;
         let Some(file) = self.player.with_state(|s| match &s.source {
@@ -1290,6 +1323,7 @@ impl PlayerView {
             M::action("Control Bar in Its Own Window", |this, _, cx| this.toggle_controls_window(cx))
                 .checked(self.controls_detached()),
             act("Precise Time", TogglePreciseTime).checked(self.settings.precise_time),
+            act("Zoom Timeline", ZoomTimeline).checked(self.bar_view().1 < 1.0),
             M::action("Collection panel", |this, w, cx| {
                 this.track_fullscreen(w);
                 let was_enabled = this.playlist_enabled();

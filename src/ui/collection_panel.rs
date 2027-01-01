@@ -1236,7 +1236,12 @@ impl PlayerView {
     pub(super) fn collection_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_playlist_pan();
         if key == "escape" {
-            self.toggle_collection_panel(window, cx);
+            // The search first (wherever the focus is), then the panel.
+            if self.collection_panel.filter_open {
+                self.toggle_collection_filter(window, cx);
+            } else {
+                self.toggle_collection_panel(window, cx);
+            }
             return;
         }
         if key == "tab" {

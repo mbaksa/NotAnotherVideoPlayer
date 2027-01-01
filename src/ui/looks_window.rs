@@ -12,7 +12,7 @@ use crate::media_overrides::Level;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use image::RgbaImage;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -138,7 +138,7 @@ impl PlayerView {
     }
 
     /// The look that applies at `at` (the level edited when None).
-    fn looks_effective(&self, at: Option<&At>) -> Style {
+    pub(super) fn looks_effective(&self, at: Option<&At>) -> Style {
         let at = at.cloned().unwrap_or_else(|| self.looks_at());
         let general = self.settings.creative_style.clone();
         match (&at, self.looks_file()) {
@@ -175,11 +175,12 @@ impl PlayerView {
     fn looks_offered(&self, amount: u8) -> Vec<Style> {
         let mut out = vec![Style::Off];
         out.extend(Look::ALL.map(|look| Style::Builtin { look, amount }));
-        let folder = self.settings.creative_lut_folder.clone().or_else(|| match self.looks_effective(None) {
-            Style::Lut { path, .. } => path.parent().map(Path::to_path_buf),
+        // The LUT in use, when it isn't in the folder opened.
+        let in_use = match self.looks_effective(None) {
+            Style::Lut { path, .. } if path.parent() != self.settings.creative_lut_folder.as_deref() => Some(path),
             _ => None,
-        });
-        if let Some(dir) = folder {
+        };
+        if let Some(dir) = self.settings.creative_lut_folder.clone() {
             let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
                 .into_iter()
                 .flatten()
@@ -191,6 +192,7 @@ impl PlayerView {
             found.truncate(FOLDER_MOST);
             out.extend(found.into_iter().map(|path| Style::Lut { path, amount }));
         }
+        out.extend(in_use.map(|path| Style::Lut { path, amount }));
         out
     }
 
@@ -412,16 +414,51 @@ impl PlayerView {
                     })),
             );
         }
-        let mut folder_header = false;
+        // Sections, each folded by a click on its name: NAVP's own looks,
+        // the folder opened, a LUT in use from elsewhere.
+        let opened = self.settings.creative_lut_folder.clone();
+        let mut section: Option<&'static str> = None;
         for (i, (style, image)) in w.tiles.iter().enumerate() {
-            if matches!(style, Style::Lut { .. }) && !folder_header {
-                folder_header = true;
-                if let Style::Lut { path, .. } = style {
-                    let name = path.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
-                    grid = grid.child(
-                        div().w_full().pt_1().text_size(px(11.)).text_color(t.text_dim).child(name.unwrap_or_default()),
-                    );
+            let (key, title) = match style {
+                Style::Lut { path, .. } => {
+                    let dir = path.parent();
+                    let name = dir.and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned());
+                    let key = if dir.is_some() && dir == opened.as_deref() { "folder" } else { "other" };
+                    (key, format!("LUTs in {}", name.unwrap_or_default()))
                 }
+                _ => ("internal", "Internal LUTs".to_owned()),
+            };
+            let folded = self.settings.creative_looks_folded.iter().any(|k| k == key);
+            if section != Some(key) {
+                section = Some(key);
+                grid = grid.child(
+                    div()
+                        .id(SharedString::from(format!("looks-section-{key}")))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pt_1()
+                        .text_size(px(11.))
+                        .text_color(t.text_dim)
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(t.text))
+                        .child(if folded { "▸" } else { "▾" })
+                        .child(title)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let folded = &mut this.settings.creative_looks_folded;
+                            if let Some(i) = folded.iter().position(|k| k == key) {
+                                folded.remove(i);
+                            } else {
+                                folded.push(key.to_owned());
+                            }
+                            this.settings.save();
+                            cx.notify();
+                        })),
+                );
+            }
+            if folded {
+                continue;
             }
             let selected = own.as_ref().is_some_and(|o| o.same_look(style));
             let name = style.name().trim_matches(['“', '”']).to_owned();
@@ -465,7 +502,14 @@ impl PlayerView {
 
         let scroll = w.scroll.clone();
         let menubar = if self.menubar_visible(window) { 34. } else { 8. };
-        let height = (f32::from(window.viewport_size().height) - menubar - 110.).max(240.);
+        // Down to the control bar (when it is in this window), not over it.
+        let bar = self.control_bounds.get();
+        let bottom = if !self.controls_detached() && bar.size.height > px(0.) {
+            f32::from(bar.top()) - 8.
+        } else {
+            f32::from(window.viewport_size().height) - 8.
+        };
+        let height = (bottom - menubar).max(200.);
         Some(
             deferred(
                 div()
@@ -533,15 +577,36 @@ impl PlayerView {
                             )
                             .child(super::widgets::scrollbar("looks-bar", &scroll, t)),
                     )
-                    .child(div().flex().gap_2().px_3().py_2().border_t_1().border_color(t.border).child(
-                        self.text_button(
-                            "looks-folder",
-                            "Folder of LUTs…",
-                            false,
-                            |this, _, _, cx| this.looks_pick_folder(cx),
-                            cx,
-                        ),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .border_t_1()
+                            .border_color(t.border)
+                            .child(self.text_button(
+                                "looks-folder",
+                                "Open LUT folder…",
+                                false,
+                                |this, _, _, cx| this.looks_pick_folder(cx),
+                                cx,
+                            ))
+                            .when(self.settings.creative_lut_folder.is_some(), |d| {
+                                d.child(self.text_button(
+                                    "looks-folder-close",
+                                    "Close LUT folder",
+                                    false,
+                                    |this, _, _, cx| {
+                                        this.settings.creative_lut_folder = None;
+                                        this.settings.save();
+                                        this.looks_make_tiles(cx);
+                                        cx.notify();
+                                    },
+                                    cx,
+                                ))
+                            }),
+                    ),
             )
             .with_priority(1)
             .into_any_element(),
