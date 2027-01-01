@@ -4,6 +4,7 @@ use super::background_tasks::{
     ControlStatus, GenerationQueue, PersistedGeneration, TaskControl, TaskId, TaskInfo, TaskKind, TaskRegistry,
     TaskState,
 };
+use super::picture_luts::GpuLook;
 use crate::engine::thumbnails::FrameSampling;
 use crate::engine::thumbnails::{
     GenerationProgress, PartialSamples, Thumbnail, ThumbnailPolicy, ThumbnailSpec,
@@ -153,6 +154,24 @@ struct WorkerImages {
     generated: bool,
 }
 
+/// Timeline pictures to BGRA. With looks on the GPU they stay untouched:
+/// the file's transform and look are applied as they are drawn
+/// (`TimelineThumbnails::gpu_look`), so a change shows at once. Otherwise
+/// they are colored here, and made again when that changes.
+fn timeline_bgra(path: &std::path::Path, pixels: &mut [u8]) {
+    if crate::engine::gpu_looks() {
+        crate::engine::color::thumbnail_plain_bgra(pixels);
+    } else {
+        crate::engine::color::thumbnail_to_bgra(path, pixels);
+    }
+}
+
+/// What timeline pictures are colored with (0: nothing, they are drawn
+/// through the GPU's LUT): another, and they are made again.
+fn timeline_look_key(path: &std::path::Path) -> u64 {
+    if crate::engine::gpu_looks() { 0 } else { crate::engine::color::thumbnail_look_key(path) }
+}
+
 #[derive(Clone)]
 pub(super) struct Preview {
     pub(super) time: f64,
@@ -179,6 +198,11 @@ impl Preview {
     }
 
     pub(super) fn element(&self, width: f32, height: f32) -> AnyElement {
+        self.element_with_look(width, height, None)
+    }
+
+    /// Drawn through `look` (a timeline picture: `TimelineThumbnails::gpu_look`).
+    pub(super) fn element_with_look(&self, width: f32, height: f32, look: GpuLook) -> AnyElement {
         let image = self.image.clone();
         let aspect = self.width as f32 / self.height as f32;
         canvas(
@@ -192,7 +216,7 @@ impl Preview {
                     point(bounds.origin.x + px((w - tw) * 0.5), bounds.origin.y + px((h - th) * 0.5)),
                     size(px(tw), px(th)),
                 );
-                let _ = window.paint_image(target, Corners::default(), image.clone(), 0, false);
+                let _ = window.paint_image_with_lut(target, Corners::default(), image.clone(), 0, false, look);
             },
         )
         .w(px(width))
@@ -332,7 +356,7 @@ impl PartialFilmstrip {
             let Some((time, jpeg)) = list.get(key.1) else { continue };
             budget -= 1;
             if let Ok(mut t) = crate::engine::thumbnails::cache::decode_partial(jpeg, spec, *time) {
-                crate::engine::color::thumbnail_to_bgra(path, t.image.as_mut());
+                timeline_bgra(path, t.image.as_mut());
                 self.decoded.insert(*key, Preview::from_bgra(t));
             }
         }
@@ -369,6 +393,7 @@ impl PartialFilmstrip {
         opacity: f32,
         strip: &SharedStripCount,
         window: &gpui::Window,
+        look: GpuLook,
     ) -> AnyElement {
         let mut display = self.display.borrow_mut();
         // The places as the finished strip will count them.
@@ -393,7 +418,9 @@ impl PartialFilmstrip {
                     .left(relative(i as f32 / n))
                     .w(relative(1.0 / n))
                     .opacity(opacity * GENERATING_OPACITY * t.clamp(0.0, 1.0))
-                    .child(canvas(|_, _, _| (), move |b, _, window, _| paint_place(window, b, &preview)).size_full())
+                    .child(
+                        canvas(|_, _, _| (), move |b, _, window, _| paint_place(window, b, &preview, look)).size_full(),
+                    )
             })
             .collect();
         if fading {
@@ -746,7 +773,7 @@ fn strip_indices(previews: &[Preview], count: usize, duration: f64) -> Vec<usize
 /// One place of the strip filled with `preview`, cut to it (a place a little
 /// wider or narrower than the picture loses some of its edges, never shows
 /// bars), with a pixel between places.
-fn paint_place(window: &mut gpui::Window, place: Bounds<gpui::Pixels>, preview: &Preview) {
+fn paint_place(window: &mut gpui::Window, place: Bounds<gpui::Pixels>, preview: &Preview, look: GpuLook) {
     let w = (f32::from(place.size.width) - 1.0).max(0.0);
     let h = f32::from(place.size.height);
     if w <= 0.0 || h <= 0.0 || preview.width == 0 || preview.height == 0 {
@@ -760,11 +787,17 @@ fn paint_place(window: &mut gpui::Window, place: Bounds<gpui::Pixels>, preview: 
     );
     let mask = Bounds::new(place.origin, size(px(w), px(h)));
     window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
-        let _ = window.paint_image(target, Corners::default(), preview.image.clone(), 0, false);
+        let _ = window.paint_image_with_lut(target, Corners::default(), preview.image.clone(), 0, false, look);
     });
 }
 
-fn paint_previews(window: &mut gpui::Window, clip: Bounds<gpui::Pixels>, indices: &[usize], previews: &[Preview]) {
+fn paint_previews(
+    window: &mut gpui::Window,
+    clip: Bounds<gpui::Pixels>,
+    indices: &[usize],
+    previews: &[Preview],
+    look: GpuLook,
+) {
     let cell = f32::from(clip.size.width) / indices.len().max(1) as f32;
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
         for (i, &index) in indices.iter().enumerate() {
@@ -773,7 +806,7 @@ fn paint_previews(window: &mut gpui::Window, clip: Bounds<gpui::Pixels>, indices
                 size(px(cell), clip.size.height),
             );
             if let Some(preview) = previews.get(index) {
-                paint_place(window, place, preview);
+                paint_place(window, place, preview, look);
             }
         }
     });
@@ -785,6 +818,7 @@ fn paint_layout(
     clip: Bounds<gpui::Pixels>,
     indices: &[usize],
     decoded: &[(usize, Preview)],
+    look: GpuLook,
 ) {
     let cell = f32::from(clip.size.width) / indices.len().max(1) as f32;
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
@@ -796,7 +830,7 @@ fn paint_layout(
                 point(clip.origin.x + px(i as f32 * cell), clip.origin.y),
                 size(px(cell), clip.size.height),
             );
-            paint_place(window, place, &decoded[position].1);
+            paint_place(window, place, &decoded[position].1, look);
         }
     });
 }
@@ -909,7 +943,7 @@ impl AdaptiveHover {
                             return;
                         }
                         let image = cache.decode_at(index, &worker_stop).ok().map(|mut image| {
-                            crate::engine::color::thumbnail_to_bgra(&path, image.image.as_mut());
+                            timeline_bgra(&path, image.image.as_mut());
                             image
                         });
                         results.push((index, image));
@@ -1070,7 +1104,7 @@ impl AdaptiveFilmstrip {
                             image::imageops::FilterType::Triangle,
                         );
                     }
-                    crate::engine::color::thumbnail_to_bgra(&path, thumbnail.image.as_mut());
+                    timeline_bgra(&path, thumbnail.image.as_mut());
                     images.push((index, thumbnail));
                 }
             }
@@ -1201,11 +1235,15 @@ impl SourceBarcodeDisplay {
     }
 }
 
+/// A table for the GPU being made (`thumbnail_lut`).
+type GpuTableResult = Receiver<Option<Arc<crate::engine::color::CpuLut>>>;
+
 /// `previews` being colored again for another look.
 struct Recolor {
     look: u64,
     stop: Arc<AtomicBool>,
-    result: Receiver<Vec<Thumbnail>>,
+    /// Pictures by place in `previews`; true with the last of them.
+    result: Receiver<(bool, Vec<(usize, Thumbnail)>)>,
 }
 
 impl Drop for Recolor {
@@ -1237,6 +1275,13 @@ pub(super) struct TimelineThumbnails {
     /// (`color::thumbnail_look_key`). The cache keeps the untouched
     /// pictures; those drawn are made from them again when this changes.
     look_key: u64,
+    /// The file's transform and look as one table on the GPU, pictures
+    /// drawn through it (`engine::gpu_looks`), for the file and settings
+    /// `gpu_for`; a new one is made off the UI's thread (`gpu_making`), the
+    /// old one used meanwhile.
+    gpu_table: Option<Arc<crate::engine::color::LookTable>>,
+    gpu_for: Option<(PathBuf, u64)>,
+    gpu_making: Option<((PathBuf, u64), GpuTableResult)>,
     filmstrip_selection: FilmstripSelection,
     /// The filmstrip's number of places (see `StripCount`).
     strip_count: SharedStripCount,
@@ -1359,21 +1404,81 @@ impl TimelineThumbnails {
         retired
     }
 
+    /// The look timeline pictures are drawn through (none: they are colored
+    /// already, or nothing applies).
+    pub(super) fn gpu_look(&self) -> GpuLook {
+        super::picture_luts::gpu_look(self.gpu_table.as_ref())
+    }
+
+    /// Keeps `gpu_table` to the file's transform and look. True when it changed.
+    fn update_gpu_table(&mut self) -> bool {
+        if !crate::engine::gpu_looks() {
+            return false;
+        }
+        let Some(request) = &self.request else { return false };
+        let want = (request.path.clone(), crate::engine::color::thumbnail_look_key(&request.path));
+        if let Some((key, result)) = &self.gpu_making {
+            if *key != want {
+                self.gpu_making = None;
+            } else {
+                return match result.try_recv() {
+                    Ok(table) => {
+                        self.gpu_table =
+                            table.map(|table| Arc::new(crate::engine::color::LookTable { table, mix: 1.0 }));
+                        self.gpu_for = Some(want);
+                        self.gpu_making = None;
+                        true
+                    }
+                    Err(TryRecvError::Empty) => false,
+                    Err(TryRecvError::Disconnected) => {
+                        self.gpu_for = Some(want);
+                        self.gpu_making = None;
+                        false
+                    }
+                };
+            }
+        }
+        if self.gpu_for.as_ref() == Some(&want) {
+            return false;
+        }
+        let (tx, result) = std::sync::mpsc::channel();
+        let path = want.0.clone();
+        let spawned = std::thread::Builder::new().name("timeline-look".into()).spawn(move || {
+            let _ = tx.send(crate::engine::color::thumbnail_lut(&path));
+        });
+        match spawned {
+            Ok(_) => self.gpu_making = Some((want, result)),
+            Err(e) => {
+                log::debug!("could not start timeline look worker: {e}");
+                self.gpu_for = Some(want);
+            }
+        }
+        false
+    }
+
     /// Colors the decoded pictures again when the file's transform or look
     /// changed; the old ones stay until the new ones are made.
     fn recolor_previews(&mut self, retired: &mut Vec<ImageId>) -> bool {
         let (Some(source), Some(request)) = (&self.previews_from, &self.request) else { return false };
-        let look = crate::engine::color::thumbnail_look_key(&request.path);
+        let look = timeline_look_key(&request.path);
         if let Some(r) = &self.recolor {
             if r.look != look {
                 self.recolor = None;
             } else {
                 return match r.result.try_recv() {
-                    Ok(pictures) => {
-                        retired.extend(self.previews.iter().map(|p| p.image.id));
-                        self.previews = Arc::new(pictures.into_iter().map(Preview::from_bgra).collect());
-                        self.previews_look = look;
-                        self.recolor = None;
+                    Ok((last, pictures)) => {
+                        let mut previews = (*self.previews).clone();
+                        for (i, picture) in pictures {
+                            if let Some(old) = previews.get_mut(i) {
+                                retired.push(old.image.id);
+                                *old = Preview::from_bgra(picture);
+                            }
+                        }
+                        self.previews = Arc::new(previews);
+                        if last {
+                            self.previews_look = look;
+                            self.recolor = None;
+                        }
                         true
                     }
                     Err(TryRecvError::Empty) => false,
@@ -1390,20 +1495,38 @@ impl TimelineThumbnails {
             return false;
         }
         let (source, path) = (source.clone(), request.path.clone());
+        // The pictures the strip shows first, at once; the rest a moment
+        // later, when the look has likely settled (a slider dragged).
+        let shown: Vec<usize> =
+            self.filmstrip_selection.borrow().as_ref().map(|(_, _, indices)| indices.clone()).unwrap_or_default();
+        let count = self.previews.len();
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let (tx, result) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("timeline-recolor".into()).spawn(move || {
-            super::background_priority::lower();
-            let Ok(mut pictures) = source.decoded(&worker_stop, u64::MAX) else { return };
-            pictures.sort_by(|a, b| a.time.total_cmp(&b.time));
-            for p in &mut pictures {
-                if worker_stop.load(Ordering::Relaxed) {
-                    return;
+            let make = |indices: &mut dyn Iterator<Item = usize>| -> Option<Vec<(usize, Thumbnail)>> {
+                let mut out = Vec::new();
+                for i in indices {
+                    if worker_stop.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let mut picture = source.decode_at(i, &worker_stop).ok()?;
+                    timeline_bgra(&path, picture.image.as_mut());
+                    out.push((i, picture));
                 }
-                crate::engine::color::thumbnail_to_bgra(&path, p.image.as_mut());
+                Some(out)
+            };
+            let mut first = shown.clone();
+            first.sort_unstable();
+            first.dedup();
+            let Some(pictures) = make(&mut first.iter().copied()) else { return };
+            if tx.send((false, pictures)).is_err() {
+                return;
             }
-            let _ = tx.send(pictures);
+            super::background_priority::lower();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let Some(pictures) = make(&mut (0..count).filter(|i| first.binary_search(i).is_err())) else { return };
+            let _ = tx.send((true, pictures));
         });
         match spawned {
             Ok(_) => self.recolor = Some(Recolor { look, stop, result }),
@@ -1782,12 +1905,12 @@ impl TimelineThumbnails {
                 })
                 .and_then(|mut samples| {
                     if let WorkerSamples::Decoded(thumbnails, _, look) = &mut samples {
-                        *look = crate::engine::color::thumbnail_look_key(&request.path);
+                        *look = timeline_look_key(&request.path);
                         // Extracted and cached images are RGBA; GPUI's RenderImage
                         // expects BGRA. The file's color transform goes on here.
                         for thumbnail in thumbnails {
                             anyhow::ensure!(!stop.load(Ordering::Relaxed), "thumbnail loading cancelled");
-                            crate::engine::color::thumbnail_to_bgra(&request.path, thumbnail.image.as_mut());
+                            timeline_bgra(&request.path, thumbnail.image.as_mut());
                         }
                     }
                     anyhow::ensure!(!stop.load(Ordering::Relaxed), "thumbnail loading cancelled");
@@ -1815,6 +1938,7 @@ impl TimelineThumbnails {
         }
         let duration = player.with_state(|st| st.media.as_ref().map_or(0.0, |m| m.duration));
         changed |= self.recolor_previews(&mut retired);
+        changed |= self.update_gpu_table();
         if let Some(cache) = &self.compressed
             && let Some(request) = &self.request
         {
@@ -1822,7 +1946,7 @@ impl TimelineThumbnails {
             // Another transform or look: the hover pictures go (made again
             // when asked); the strips are redone under the old ones (their
             // layouts carry the key).
-            let look = crate::engine::color::thumbnail_look_key(&path);
+            let look = timeline_look_key(&path);
             if look != self.look_key {
                 self.look_key = look;
                 retired.extend(self.adaptive_hover.decoded.get_mut().drain(..).map(|(_, p)| p.image.id));
@@ -2414,6 +2538,7 @@ impl TimelineThumbnails {
     fn filmstrip(&self, duration: f64, filmstrip_height: f32) -> AnyElement {
         let strip = self.strip_count.clone();
         let look = self.look_key;
+        let gpu = self.gpu_look();
         let layer = || div().absolute().top_0().left_0().size_full();
         if let Some(cache) = &self.compressed {
             let cache = cache.clone();
@@ -2445,7 +2570,7 @@ impl TimelineThumbnails {
                     let Some(ready) = &display.ready else {
                         return;
                     };
-                    paint_layout(window, clip, &ready.indices, &display.decoded);
+                    paint_layout(window, clip, &ready.indices, &display.decoded, gpu);
                 },
             );
             let old_display = self.adaptive_filmstrip.display.clone();
@@ -2464,7 +2589,7 @@ impl TimelineThumbnails {
                                 move |clip, _, window, _| {
                                     let display = old_display.borrow();
                                     if let Some((layout, decoded, _)) = &display.fading {
-                                        paint_layout(window, clip, &layout.indices, decoded);
+                                        paint_layout(window, clip, &layout.indices, decoded, gpu);
                                     }
                                     window.request_animation_frame();
                                 },
@@ -2502,7 +2627,7 @@ impl TimelineThumbnails {
                 let Some((_, _, indices)) = selection.as_ref() else {
                     return;
                 };
-                paint_previews(window, clip, indices, &previews);
+                paint_previews(window, clip, indices, &previews, gpu);
             },
         );
         div()
@@ -2519,7 +2644,7 @@ impl TimelineThumbnails {
                             |_, _, _| (),
                             move |clip, _, window, _| {
                                 let indices = strip_indices(&old_previews, old, duration);
-                                paint_previews(window, clip, &indices, &old_previews);
+                                paint_previews(window, clip, &indices, &old_previews, gpu);
                                 window.request_animation_frame();
                             },
                         )
@@ -2552,7 +2677,7 @@ impl TimelineThumbnails {
             TimelineVisualization::FilmstripWaveform => height * 0.6,
             _ => return None,
         };
-        Some(self.partial.element(duration, height, opacity, &self.strip_count, window))
+        Some(self.partial.element(duration, height, opacity, &self.strip_count, window, self.gpu_look()))
     }
 
     /// Whether a barcode made so far of `mode` is shown while the finished
@@ -2791,6 +2916,7 @@ pub(super) fn hover_preview_dimensions(
     settings.fitted_dimensions(image, (available.0 - 4.0, available.1 - caption_height))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hover_preview(
     fraction: f32,
     preview: &Preview,
@@ -2799,6 +2925,7 @@ pub(super) fn hover_preview(
     extra: f32,
     label: String,
     detail: Option<&str>,
+    look: GpuLook,
 ) -> AnyElement {
     let image = preview.image.clone();
     let (w, h) = dimensions;
@@ -2818,7 +2945,7 @@ pub(super) fn hover_preview(
             canvas(
                 |bounds, _, _| bounds,
                 move |bounds, _, window, _| {
-                    let _ = window.paint_image(bounds, Corners::default(), image.clone(), 0, false);
+                    let _ = window.paint_image_with_lut(bounds, Corners::default(), image.clone(), 0, false, look);
                 },
             )
             .w(px(w))

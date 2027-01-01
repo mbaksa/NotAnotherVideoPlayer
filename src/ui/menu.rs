@@ -1297,7 +1297,7 @@ impl PlayerView {
                         .when(has_thumbnail, |d| {
                             d.child(thumbnail.map_or_else(
                                 || div().w(px(88.)).h(px(50.)).flex_none().into_any_element(),
-                                |preview| preview.element(88., 50.),
+                                |preview| preview.element_with_look(88., 50., self.thumbnails.gpu_look()),
                             ))
                         })
                         .when_some(*swatch, |d, (top, bottom)| {
