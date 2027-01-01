@@ -28,6 +28,7 @@ mod generate_table;
 pub(crate) mod glass;
 mod hover_waves;
 mod image_sequences;
+mod interpret_panel;
 mod joining;
 pub mod keymap;
 mod levels;

@@ -73,6 +73,8 @@ pub(super) enum Tab {
     Looks,
     /// The picture's color and enhancement (`picture_adjust`).
     Picture,
+    /// The color transform, exposure and deinterlacing (`interpret_panel`).
+    Interpret,
 }
 
 pub(super) struct LooksWindow {
@@ -489,9 +491,16 @@ impl PlayerView {
         if !w.retired.is_empty() {
             window.request_animation_frame();
         }
-        if w.tab == Tab::Picture {
-            let (content, wanted) = self.picture_panel(cx);
-            return Some(self.looks_frame(window, wanted, vec![content], cx));
+        match w.tab {
+            Tab::Looks => {}
+            Tab::Picture => {
+                let (content, wanted) = self.picture_panel(cx);
+                return Some(self.looks_frame(window, wanted, vec![content], cx));
+            }
+            Tab::Interpret => {
+                let (content, wanted) = self.interpret_panel(cx);
+                return Some(self.looks_frame(window, wanted, vec![content], cx));
+            }
         }
         let t = self.theme;
         let at = self.looks_at();
@@ -834,6 +843,7 @@ impl PlayerView {
                         .pt_2()
                         .child(tab("looks-tab-looks", "Creative Looks", Tab::Looks))
                         .child(tab("looks-tab-picture", "Picture", Tab::Picture))
+                        .child(tab("looks-tab-interpret", "Interpret", Tab::Interpret))
                         .child(div().flex_1())
                         .child(
                             div()

@@ -741,6 +741,8 @@ pub struct PlayerView {
     pub(super) looks: Option<super::looks_window::LooksWindow>,
     /// The level Effects & Filters › Picture sets (`levels`).
     pub(super) picture_level: super::levels::Chosen,
+    /// The levels the looks window's Interpret Footage tab sets.
+    pub(super) interpret_levels: super::interpret_panel::InterpretLevels,
     /// Exports waiting and running, one at a time.
     pub(super) export_queue: super::export_video::ExportQueue,
     /// The marker table's "Delete all" was clicked once: the next deletes.
@@ -1486,6 +1488,7 @@ impl PlayerView {
             keyframe_marks: Default::default(),
             looks: None,
             picture_level: Default::default(),
+            interpret_levels: Default::default(),
             export_queue: Default::default(),
             markers_delete_armed: false,
             playlist_back: Vec::new(),

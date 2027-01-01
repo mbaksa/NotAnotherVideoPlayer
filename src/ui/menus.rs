@@ -810,6 +810,10 @@ impl PlayerView {
                 this.show_looks_tab(super::looks_window::Tab::Picture, cx)
             })
             .checked(self.looks.as_ref().is_some_and(|w| w.tab == super::looks_window::Tab::Picture)),
+            M::action("Interpret Footage…", |this, _, cx| {
+                this.show_looks_tab(super::looks_window::Tab::Interpret, cx)
+            })
+            .checked(self.looks.as_ref().is_some_and(|w| w.tab == super::looks_window::Tab::Interpret)),
         ]
     }
 
