@@ -54,6 +54,8 @@ type Taken = (PathBuf, f64, Arc<RgbaImage>, Option<Arc<CpuLut>>);
 
 pub(super) struct LooksWindow {
     at: Option<At>,
+    /// The file `at` was chosen for: another file starts at its own level.
+    at_file: Option<PathBuf>,
     amount: u8,
     /// The picture the tiles are made from: its file, time, pixels (RGBA,
     /// untransformed, TILE_PX wide), and the file's color transform.
@@ -75,6 +77,7 @@ impl Default for LooksWindow {
     fn default() -> Self {
         Self {
             at: None,
+            at_file: None,
             amount: DEFAULT_AMOUNT,
             picture: None,
             asked: None,
@@ -127,19 +130,27 @@ impl PlayerView {
         out
     }
 
-    /// The level edited: the one chosen, else the nearest with a look of
-    /// its own, else the file.
+    /// The level edited: the one chosen (while it is in the chain), else
+    /// the file.
     fn looks_at(&self) -> At {
         let levels = self.looks_levels();
         let source = self.looks_source(&levels);
         // The one chosen, while it is in the chain that reaches the picture.
-        if let Some(i) =
-            self.looks.as_ref().and_then(|w| w.at.as_ref()).and_then(|at| levels.iter().position(|(_, a)| a == at))
+        // (Chosen for this file: another one starts at its own level at
+        // once, not at the next tick.)
+        let file = self.looks_file();
+        if let Some(i) = self
+            .looks
+            .as_ref()
+            .filter(|w| w.at_file == file)
+            .and_then(|w| w.at.as_ref())
+            .and_then(|at| levels.iter().position(|(_, a)| a == at))
             && i <= source
         {
             return levels[i].1.clone();
         }
-        levels.get(source).map_or(At::Everything, |(_, a)| a.clone())
+        // Else the file's own (the user: always the file for a new file).
+        levels.first().map_or(At::Everything, |(_, a)| a.clone())
     }
 
     /// Where the look that reaches the picture is set: the first level
@@ -344,6 +355,19 @@ impl PlayerView {
         if self.looks.is_none() {
             return;
         }
+        // Another file: its own level is chosen, with its look's intensity.
+        let file = self.looks_file();
+        if self.looks.as_ref().is_some_and(|w| w.at_file != file) {
+            let amount = self.looks_effective(self.looks_levels().first().map(|(_, a)| a)).amount();
+            if let Some(w) = self.looks.as_mut() {
+                w.at = None;
+                w.at_file = file;
+                if let Some(amount) = amount {
+                    w.amount = amount;
+                }
+            }
+            cx.notify();
+        }
         self.looks_fetch(cx);
         self.looks_make_tiles(cx);
     }
@@ -502,8 +526,10 @@ impl PlayerView {
                         }
                         e
                     };
+                    let file = this.looks_file();
                     if let Some(w) = this.looks.as_mut() {
                         w.at = Some(a.clone());
+                        w.at_file = file;
                         if let Some(amount) = amount {
                             w.amount = amount;
                         }
