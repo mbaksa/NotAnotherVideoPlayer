@@ -959,7 +959,9 @@ pub struct PlayerView {
     /// The playlist item queued in the engine to follow the current one.
     armed: Option<(usize, MediaSource)>,
     pub aspect: Aspect,
-    pub zoom: f32,
+    pub zoom: super::picture_zoom::Zoom,
+    /// A zoomed picture held by the pointer (`picture_zoom.rs`).
+    pub(super) zoom_hold: Option<super::picture_zoom::Hold>,
     pub video_adjust: VideoAdjust,
     pub sub_delay: f64,
     /// The Keyboard Shortcuts page is waiting for the keystroke to add to this command.
@@ -1626,7 +1628,8 @@ impl PlayerView {
             sequence_rate_scroll: gpui::ScrollHandle::new(),
             armed: None,
             aspect: Aspect::Auto,
-            zoom: 1.0,
+            zoom: super::picture_zoom::NONE,
+            zoom_hold: None,
             video_adjust: VideoAdjust::default(),
             sub_delay: 0.0,
             capturing_key: None,
@@ -9961,7 +9964,8 @@ impl PlayerView {
 
     /// A point in the window → the DVD picture's own pixels (for buttons).
     pub fn dvd_point(&self, p: gpui::Point<Pixels>) -> Option<(f32, f32)> {
-        let rect = super::render::video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.zoom);
+        let rect =
+            super::render::video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.picture_zoom());
         let (cw, ch) = self.player.subtitle_canvas();
         let (w, h) = (f32::from(rect.size.width), f32::from(rect.size.height));
         if cw == 0 || ch == 0 || w <= 0.0 || h <= 0.0 {
@@ -11822,9 +11826,9 @@ impl PlayerView {
                 this.set_video_adjust(a, cx);
                 this.osd(format!("Rotation {deg}°"), cx)
             },
-            ZoomIn => |this, _w, cx| { this.zoom = (this.zoom * 1.1).min(8.0); let z = this.zoom; this.osd(format!("Zoom {:.0}%", z * 100.0), cx) },
-            ZoomOut => |this, _w, cx| { this.zoom = (this.zoom / 1.1).max(0.25); let z = this.zoom; this.osd(format!("Zoom {:.0}%", z * 100.0), cx) },
-            ZoomReset => |this, _w, cx| { this.zoom = 1.0; this.aspect = Aspect::Auto; this.osd("Zoom reset", cx) },
+            ZoomIn => |this, _w, cx| this.zoom_in(cx),
+            ZoomOut => |this, _w, cx| this.zoom_out(cx),
+            ZoomReset => |this, _w, cx| { this.zoom_reset(cx); this.aspect = Aspect::Auto; this.osd("Zoom reset", cx) },
             FitWindow => |this, w, cx| {
                 this.fit_window(false, w, cx);
             },

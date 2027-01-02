@@ -50,6 +50,7 @@ mod normalization;
 pub mod picture;
 mod picture_adjust;
 mod picture_luts;
+mod picture_zoom;
 pub mod player;
 mod playlist_bitrate;
 mod playlist_groups;

@@ -706,13 +706,12 @@ impl PlayerView {
                 .selected(aspect == a)
             })
             .collect();
-        let zoom = self.zoom;
+        let zoom = self.zoom_of(self.zoom_target()).scale;
         let zooms: Vec<M> = [0.5f32, 0.75, 1.0, 1.25, 1.5, 2.0]
             .iter()
             .map(|&z| {
                 M::action(format!("{:.0}%", z * 100.0), move |this, _, cx| {
-                    this.zoom = z;
-                    cx.notify()
+                    this.zoom_to(z, cx);
                 })
                 .selected((zoom - z).abs() < 0.01)
             })

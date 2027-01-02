@@ -59,8 +59,9 @@ pub fn min_window_width(controls: &[BarControl]) -> f32 {
 
 /// The order controls are left out in when the bar doesn't fit: least
 /// needed (or reachable from the keyboard and menus anyway) first.
-const DROP_ORDER: [BarControl; 14] = [
+const DROP_ORDER: [BarControl; 15] = [
     BarControl::ColorTransform,
+    BarControl::Zoom,
     BarControl::Speed,
     BarControl::Settings,
     BarControl::Time,

@@ -339,7 +339,7 @@ impl Render for PlaylistDragPreview {
 /// Where the picture goes inside `area`.
 /// Where a picture of the exact `shape` (width / height, from the engine:
 /// `PresentedFrame::shape`) is drawn in `area`.
-pub fn video_rect(area: Bounds<Pixels>, shape: f64, aspect: Aspect, zoom: f32) -> Bounds<Pixels> {
+pub fn video_rect(area: Bounds<Pixels>, shape: f64, aspect: Aspect, zoom: super::picture_zoom::Zoom) -> Bounds<Pixels> {
     let (aw, ah) = (f32::from(area.size.width), f32::from(area.size.height));
     let ia = shape as f32;
     if ia <= 0.0 || !ia.is_finite() || aw <= 0.0 || ah <= 0.0 {
@@ -356,10 +356,9 @@ pub fn video_rect(area: Bounds<Pixels>, shape: f64, aspect: Aspect, zoom: f32) -
             if aw / ah > a { (ah * a, ah) } else { (aw, aw / a) }
         }
     };
-    w *= zoom;
-    h *= zoom;
-    let x = f32::from(area.origin.x) + (aw - w) / 2.0;
-    let y = f32::from(area.origin.y) + (ah - h) / 2.0;
+    w *= zoom.scale;
+    h *= zoom.scale;
+    let (x, y) = zoom.place(area, w, h);
     Bounds::new(point(px(x.round()), px(y.round())), size(px(w.round()), px(h.round())))
 }
 
@@ -764,7 +763,7 @@ impl PlayerView {
         let fsize = self.frame_size;
         let shape = self.frame_shape;
         let aspect = self.aspect;
-        let zoom = self.zoom;
+        let zoom = self.picture_zoom();
         let bcell = self.video_bounds.clone();
         let set_sizes = self.player.sizes_setter();
         let grid_cells = self.sequence_grid_cells();
@@ -776,6 +775,11 @@ impl PlayerView {
             .map(|(camera, name, records, waiting, lut, _)| (*camera, name.clone(), *records, *waiting, lut.clone()))
             .collect();
         let grid_ids: Vec<usize> = grid_cells.iter().flatten().map(|(camera, ..)| *camera).collect();
+        // Zoomed cameras are prepared larger (up to their own size).
+        let grid_zooms: Vec<f32> = grid_ids
+            .iter()
+            .map(|c| self.zoom_of(super::picture_zoom::Target::Camera(*c)).scale.clamp(1.0, 3.0))
+            .collect();
         let grid_setters: Vec<super::sequence_view::SizeSetter> =
             grid_cells.into_iter().flatten().map(|(_, _, _, _, _, setter)| setter).collect();
         let chosen = self.sequence.as_ref().map(|s| s.active);
@@ -867,6 +871,8 @@ impl PlayerView {
                     // Each camera of the grid is shown at its cell's size.
                     for (i, setter) in grid_setters.iter().enumerate() {
                         let cell = device(super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i).size);
+                        let k = grid_zooms.get(i).copied().unwrap_or(1.0);
+                        let cell = ((cell.0 as f32 * k).round() as u32, (cell.1 as f32 * k).round() as u32);
                         if cell.0 > 16 && cell.1 > 16 {
                             let large = grid_ids.get(i).is_some_and(|camera| full_cameras.contains(camera));
                             // Never less than its cell in the even grid: one
@@ -879,7 +885,9 @@ impl PlayerView {
                     }
                     return b;
                 }
-                let s = s * zoom;
+                // Zoomed in: prepared larger, up to its own size (or twice
+                // the area); beyond, enlarged as it is drawn.
+                let s = s * PlayerView::zoom_prepared(zoom.scale, vw, f32::from(b.size.width) * s);
                 let (w, h) = ((f32::from(b.size.width) * s).round(), (f32::from(b.size.height) * s).round());
                 if w > 16.0 && h > 16.0 {
                     set_sizes((w as u32, h as u32), room);
@@ -924,6 +932,10 @@ impl PlayerView {
             .when(active && hide_pointer && self.menu.is_none(), |d| d.cursor(CursorStyle::None))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.note_activity(cx);
+                // A zoomed picture held: it follows the pointer.
+                if this.zoom_drag(ev.position, ev.pressed_button == Some(MouseButton::Left), window, cx) {
+                    return;
+                }
                 this.playlist_previews.pointer = Some(ev.position);
                 this.update_playlist_autohide(window, cx);
                 if this.sequence_pointer_moved(ev.position, window.is_fullscreen()) {
@@ -954,8 +966,9 @@ impl PlayerView {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, window, _| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.window_move_started = false;
+                    this.zoom_hold = None;
                     this.window_move_origin = if this.settings.drag_video_to_move_window
                         && !window.is_fullscreen()
                         && !this.dvd_buttons()
@@ -971,10 +984,18 @@ impl PlayerView {
                     if ev.click_count <= 1 {
                         this.click_origin = this.load_counter;
                     }
+                    // A zoomed picture is dragged, not the window.
+                    if this.menu.is_none() && this.dialog.is_none() && this.zoom_press(ev.position, window, cx) {
+                        this.window_move_origin = None;
+                    }
                 }),
             )
             .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                 if ev.is_right_click() {
+                    return;
+                }
+                // A zoomed picture was dragged: no click.
+                if this.zoom_release() {
                     return;
                 }
                 if this.window_move_started {
@@ -1033,9 +1054,14 @@ impl PlayerView {
                     this.open_menu(items, ev.position, None, cx);
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, window, cx| {
                 let steps = this.wheel.steps(ev) as f64;
                 if steps == 0.0 {
+                    return;
+                }
+                // Ctrl (⌘) and the wheel: zoomed around the pointer.
+                if ev.modifiers.secondary() {
+                    this.zoom_wheel(ev.position, steps as f32, window, cx);
                     return;
                 }
                 match this.settings.scroll_action {
@@ -2463,6 +2489,7 @@ impl PlayerView {
             };
 
         let lut = self.player.color_transform();
+        let zoom_label = self.zoom_label();
         // The chosen controls that apply to what is playing, minus any that
         // don't fit (the window's minimum width normally leaves room for all).
         let wanted: Vec<BarControl> = self
@@ -2474,6 +2501,7 @@ impl PlayerView {
                 BarControl::Subtitles => has_subs,
                 BarControl::AudioTrack => audio_tracks > 1,
                 BarControl::ColorTransform => lut.is_some(),
+                BarControl::Zoom => zoom_label.is_some(),
                 _ => true,
             })
             .collect();
@@ -2657,6 +2685,31 @@ impl PlayerView {
                         }))
                         .into_any_element()
                 }
+                BarControl::Zoom => div()
+                    .id("btn-zoom")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .h(px(super::bar::BUTTON))
+                    .min_w(px(super::bar::BUTTON))
+                    .px_1()
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.accent)
+                    .hover(|s| s.bg(t.hover))
+                    .active(|s| s.bg(t.pressed))
+                    .child(zoom_label.clone().unwrap_or_default())
+                    .tooltip(tooltip(
+                        "Zoomed in · click: every picture whole · Ctrl+wheel zooms around the pointer, dragging the \
+                         picture or its overview moves it"
+                            .to_owned(),
+                        t,
+                    ))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_reset_shown(cx)))
+                    .into_any_element(),
                 BarControl::Speed => div()
                     .id("speed")
                     .flex()
@@ -5639,7 +5692,7 @@ impl PlayerView {
             }
             return None;
         };
-        let rect = video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.zoom);
+        let rect = video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.picture_zoom());
         let under = glass_under(self.frame_backdrop, self.frame_size.0, rect);
         let size = (self.frame_size.0, self.frame_size.1, self.frame_pad);
         let (glass, old) = make_glass(&mut self.glass, &frame, size, under);
@@ -5685,7 +5738,7 @@ impl PlayerView {
         let mut kept = std::collections::HashMap::new();
         for tile in grid.tiles.iter_mut().filter(|_| wanted) {
             let cell = super::picture::grid_cell(area, grid.cells, grid.focus, grid.inset, tile.cell);
-            let rect = video_rect(cell, tile.shape, Aspect::Auto, 1.0);
+            let rect = video_rect(cell, tile.shape, Aspect::Auto, super::picture_zoom::NONE);
             // From the last layout: a camera that reached the controls'
             // top then (beside the picture, now over it) goes under them in
             // this one, and has its glass in the same frame.
@@ -5766,7 +5819,7 @@ impl Render for PlayerView {
         self.track_fullscreen(window);
         self.ask_playing_cover_art(cx);
         let (frame, size, shape, pad) = self.shown_picture();
-        let (aspect, zoom) = (self.aspect, self.zoom);
+        let (aspect, zoom) = (self.aspect, self.picture_zoom());
         let backdrop = self.frame.as_ref().and(self.frame_backdrop);
         // The look goes over the video's own picture only (not a cover of the user's).
         let look = match (&frame, &self.frame) {

@@ -29,7 +29,7 @@ pub struct Picture {
     pub shape: f64,
     pub pad: u32,
     pub aspect: Aspect,
-    pub zoom: f32,
+    pub zoom: super::picture_zoom::Zoom,
     /// The video area, as the chrome laid it out. Its prepaint stores it, and
     /// every prepaint runs before any paint, so painting reads this frame's.
     pub area: Rc<Cell<Bounds<Pixels>>>,
@@ -107,7 +107,7 @@ impl Picture {
             shape: 0.0,
             pad: 0,
             aspect: Aspect::Auto,
-            zoom: 1.0,
+            zoom: super::picture_zoom::NONE,
             area,
             grid: None,
             dimmed: false,
@@ -210,6 +210,8 @@ pub struct GridTile {
     pub pad: u32,
     pub backdrop: Option<Backdrop>,
     pub look: super::picture_luts::GpuLook,
+    /// Zoomed in (`picture_zoom.rs`).
+    pub zoom: super::picture_zoom::Zoom,
     /// Frosted glass, where the fullscreen controls cover it.
     pub glass: Option<Arc<RenderImage>>,
 }
@@ -380,7 +382,7 @@ fn paint_music(window: &mut Window, b: Bounds<Pixels>, music: &super::music::Mus
                 point(at.origin.x + px((side - d) / 2.), at.origin.y + px((side - d) / 2.)),
                 size(px(d), px(d)),
             );
-            let r = picture_rect(room, fsize, shape, Aspect::Auto, 1.0, window.scale_factor());
+            let r = picture_rect(room, fsize, shape, Aspect::Auto, super::picture_zoom::NONE, window.scale_factor());
             let (px_w, px_h) =
                 (f32::from(r.size.width) / fsize.0.max(1) as f32, f32::from(r.size.height) / fsize.1.max(1) as f32);
             let padded = Bounds::new(
@@ -405,7 +407,7 @@ fn paint_music(window: &mut Window, b: Bounds<Pixels>, music: &super::music::Mus
         };
         if let Some((img, (fsize, shape), pad)) = cover {
             let room = Bounds::new(point(b.origin.x + px((w / 2. - side) / 2.), top), size(px(side), px(side)));
-            paint_frame(window, room, img, (fsize, shape), pad, (Aspect::Auto, 1.0), None, None);
+            paint_frame(window, room, img, (fsize, shape), pad, (Aspect::Auto, super::picture_zoom::NONE), None, None);
         }
         let at = Bounds::new(point(scope_x, top), size(px(side), px(side)));
         let _ = window.paint_image(at, Corners::default(), music.bars.clone(), 0, false);
@@ -415,8 +417,8 @@ fn paint_music(window: &mut Window, b: Bounds<Pixels>, music: &super::music::Mus
     if let Some((img, (fsize, shape), pad)) = cover {
         let room =
             Bounds::new(point(b.origin.x + px(w * 0.1), b.origin.y + px(h * 0.07)), size(px(w * 0.8), px(h * 0.5)));
-        let r = picture_rect(room, fsize, shape, Aspect::Auto, 1.0, window.scale_factor());
-        paint_frame(window, room, img, (fsize, shape), pad, (Aspect::Auto, 1.0), None, None);
+        let r = picture_rect(room, fsize, shape, Aspect::Auto, super::picture_zoom::NONE, window.scale_factor());
+        paint_frame(window, room, img, (fsize, shape), pad, (Aspect::Auto, super::picture_zoom::NONE), None, None);
         bars_top = r.bottom() + px(h * 0.04);
     }
     let bars = Bounds::new(
@@ -485,7 +487,7 @@ fn paint_frame(
     img: Arc<RenderImage>,
     (fsize, shape): ((u32, u32), f64),
     pad: f32,
-    (aspect, zoom): (Aspect, f32),
+    (aspect, zoom): (Aspect, super::picture_zoom::Zoom),
     backdrop: Option<(Backdrop, Option<&Checker>)>,
     look: super::picture_luts::GpuLook,
 ) {
@@ -509,6 +511,52 @@ fn paint_frame(
     window.with_content_mask(Some(ContentMask { bounds: r.intersect(&b) }), |window| {
         let _ = window.paint_image_with_lut(padded, Corners::default(), img, 0, false, look);
     });
+}
+
+/// A zoomed picture's overview (`picture_zoom::overview_rect`): the whole
+/// picture, small, with the part shown outlined.
+fn paint_overview(
+    window: &mut Window,
+    b: Bounds<Pixels>,
+    img: Arc<RenderImage>,
+    (fsize, shape): ((u32, u32), f64),
+    pad: f32,
+    (aspect, zoom): (Aspect, super::picture_zoom::Zoom),
+    look: super::picture_luts::GpuLook,
+) {
+    if !zoom.zoomed() {
+        return;
+    }
+    let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
+    let r_shape = f32::from(r.size.width) as f64 / f32::from(r.size.height).max(1.0) as f64;
+    let Some(o) = super::picture_zoom::overview_rect(b, r_shape) else { return };
+    let frame = o.dilate(px(1.));
+    window.paint_quad(gpui::fill(frame, gpui::rgba(0x000000c0)));
+    paint_frame(window, o, img, (fsize, r_shape), pad, (Aspect::Stretch, super::picture_zoom::NONE), None, look);
+    // Outside what shows: dimmed; what shows: outlined.
+    let v = super::picture_zoom::visible(b, r);
+    let (ow, oh) = (f32::from(o.size.width), f32::from(o.size.height));
+    let shown = Bounds::new(
+        point(o.origin.x + px(v.origin.x * ow), o.origin.y + px(v.origin.y * oh)),
+        size(px(v.size.width * ow), px(v.size.height * oh)),
+    );
+    let dim = gpui::rgba(0x00000070);
+    for part in [
+        Bounds::new(o.origin, size(o.size.width, shown.top() - o.top())),
+        Bounds::new(point(o.left(), shown.bottom()), size(o.size.width, o.bottom() - shown.bottom())),
+        Bounds::new(point(o.left(), shown.top()), size(shown.left() - o.left(), shown.size.height)),
+        Bounds::new(point(shown.right(), shown.top()), size(o.right() - shown.right(), shown.size.height)),
+    ] {
+        if part.size.width > px(0.) && part.size.height > px(0.) {
+            window.paint_quad(gpui::fill(part, dim));
+        }
+    }
+    let mut outline = gpui::outline(shown, gpui::white(), gpui::BorderStyle::Solid);
+    outline.border_widths = (1.5).into();
+    window.paint_quad(outline);
+    let mut edge = gpui::outline(frame, gpui::rgba(0xffffff40), gpui::BorderStyle::Solid);
+    edge.border_widths = (1.).into();
+    window.paint_quad(edge);
 }
 
 impl Render for Picture {
@@ -551,10 +599,19 @@ impl Render for Picture {
                         if let Some(tile) = tile {
                             let (frame, size, pad) = (tile.frame.clone(), (tile.size, tile.shape), tile.pad as f32);
                             let under = tile.backdrop.map(|b| (b, checker.as_ref()));
-                            paint_frame(window, cell, frame, size, pad, (Aspect::Auto, 1.0), under, tile.look);
+                            let zoom = tile.zoom;
+                            paint_frame(window, cell, frame.clone(), size, pad, (Aspect::Auto, zoom), under, tile.look);
+                            paint_overview(window, cell, frame, size, pad, (Aspect::Auto, zoom), tile.look);
                             if let Some(glass) = tile.glass.clone() {
                                 let scale = window.scale_factor();
-                                let r = picture_rect(cell, tile.size, tile.shape, Aspect::Auto, 1.0, scale);
+                                let r = picture_rect(
+                                    cell,
+                                    tile.size,
+                                    tile.shape,
+                                    Aspect::Auto,
+                                    super::picture_zoom::NONE,
+                                    scale,
+                                );
                                 paint_glass(window, (r, cell), glass, streaks.as_ref(), glass_area.get(), darken);
                             }
                             if tile.dimmed {
@@ -585,7 +642,8 @@ impl Render for Picture {
                 let b = above;
                 let Some(img) = frame else { return };
                 let under = backdrop.map(|b| (b, checker.as_ref()));
-                paint_frame(window, b, img, (fsize, shape), pad, (aspect, zoom), under, look);
+                paint_frame(window, b, img.clone(), (fsize, shape), pad, (aspect, zoom), under, look);
+                paint_overview(window, b, img, (fsize, shape), pad, (aspect, zoom), look);
                 if let Some(glass) = glass {
                     let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
                     paint_glass(window, (r, b), glass, streaks.as_ref(), glass_area.get(), darken);
@@ -609,7 +667,7 @@ pub fn picture_rect(
     fsize: (u32, u32),
     shape: f64,
     aspect: Aspect,
-    zoom: f32,
+    zoom: super::picture_zoom::Zoom,
     scale: f32,
 ) -> Bounds<Pixels> {
     let r = video_rect(area, shape, aspect, zoom);

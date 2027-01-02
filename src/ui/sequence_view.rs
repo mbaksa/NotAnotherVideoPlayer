@@ -632,6 +632,8 @@ pub(super) struct SequencePlayback {
     pub refresh_glide: Option<super::surveillance_frame::RefreshGlide>,
     /// The calendar open over the timeline.
     pub calendar: Option<super::surveillance_frame::Calendar>,
+    /// Each camera's zoom (`picture_zoom.rs`), through all its clips.
+    pub zooms: std::collections::HashMap<usize, super::picture_zoom::Zoom>,
     /// The clips' badges, worked out once per settings generation and model.
     clip_badges: Option<(u64, usize, ClipBadges)>,
     recording: Vec<usize>,
@@ -836,6 +838,7 @@ impl SequencePlayback {
             overview: None,
             refresh_glide: None,
             calendar: None,
+            zooms: std::collections::HashMap::new(),
             clip_badges: None,
             row_channels: Vec::new(),
             opened: Vec::new(),
@@ -879,11 +882,18 @@ impl SequencePlayback {
     /// stream. Adaptive (AQ): cameras of equal cells alike, the smaller
     /// stream from `low_cells` cells on; with one camera large, it the main
     /// stream and the small ones the smaller; one camera alone the main.
+    /// The camera the main picture shows.
+    pub(super) fn shown_camera(&self) -> Option<usize> {
+        self.shown
+    }
+
     fn low_for(&self, camera: Option<usize>) -> bool {
         match self.quality {
             StreamQuality::High => false,
             StreamQuality::Low => true,
             StreamQuality::Grid if !self.grid => false,
+            // Zoomed in: its main stream's detail.
+            StreamQuality::Grid if camera.is_some_and(|c| self.zooms.get(&c).is_some_and(|z| z.zoomed())) => false,
             StreamQuality::Grid => {
                 let (cameras, arranged) = self.grid_layout();
                 // The chosen camera large: it the main stream, the small
@@ -1163,7 +1173,7 @@ impl SequencePlayback {
         (self.automatic_grid_cameras(), None)
     }
 
-    fn grid_cameras(&self) -> Vec<usize> {
+    pub(super) fn grid_cameras(&self) -> Vec<usize> {
         self.grid_layout().0
     }
 
@@ -2729,6 +2739,7 @@ impl PlayerView {
                 pad: self.frame_pad,
                 backdrop: self.frame_backdrop,
                 look: super::picture_luts::gpu_look(self.frame_look.as_ref()),
+                zoom: seq.shown.and_then(|c| seq.zooms.get(&c)).copied().unwrap_or_default(),
                 glass: None,
             });
         }
@@ -2745,6 +2756,7 @@ impl PlayerView {
                     pad: tile.pad,
                     backdrop: tile.backdrop,
                     look: super::picture_luts::gpu_look(tile.look.as_ref()),
+                    zoom: seq.zooms.get(&tile.camera).copied().unwrap_or_default(),
                     glass: None,
                 });
             }
@@ -3012,6 +3024,26 @@ impl PlayerView {
     /// The chosen camera large, the others small in a corner (or back to equal cells).
     /// The grid camera under the pointer (window coordinates), if any; a
     /// small cell before the large one beneath it.
+    /// Camera `camera`'s cell in the grid, and its picture's shape.
+    pub(super) fn sequence_cell_of(&self, camera: usize, fullscreen: bool) -> Option<(Bounds<Pixels>, f64)> {
+        let seq = self.sequence.as_ref().filter(|s| s.grid)?;
+        let cameras = seq.grid_cameras();
+        let i = cameras.iter().position(|c| *c == camera)?;
+        let cell = super::picture::grid_cell(
+            self.video_bounds.get(),
+            cameras.len(),
+            self.sequence_grid_focus(),
+            self.sequence_grid_inset(fullscreen),
+            i,
+        );
+        let shape = if seq.shown == Some(camera) && seq.video.loaded.is_some() {
+            self.frame_shape
+        } else {
+            seq.tiles.iter().find(|t| t.camera == camera).map_or(16.0 / 9.0, |t| t.shape)
+        };
+        Some((cell, shape))
+    }
+
     pub(super) fn sequence_camera_under(&self, at: gpui::Point<Pixels>, fullscreen: bool) -> Option<usize> {
         let seq = self.sequence.as_ref().filter(|s| s.grid)?;
         let cameras = seq.grid_cameras();

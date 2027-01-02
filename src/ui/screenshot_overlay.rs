@@ -31,7 +31,7 @@ impl PlayerView {
             return None;
         }
         let shape = self.frame_shape as f32;
-        let rect = super::video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.zoom);
+        let rect = super::video_rect(self.video_bounds.get(), self.frame_shape, self.aspect, self.picture_zoom());
         let shown_h = f32::from(rect.size.height);
         if shape <= 0.0 || shown_h <= 0.0 {
             return None;

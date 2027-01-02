@@ -804,6 +804,7 @@ pub enum BarControl {
     Subtitles,
     AudioTrack,
     ColorTransform,
+    Zoom,
     Speed,
     Repeat,
     Shuffle,
@@ -815,7 +816,7 @@ pub enum BarControl {
 
 impl BarControl {
     /// Every control, in the bar's default order.
-    pub const ALL: [BarControl; 14] = [
+    pub const ALL: [BarControl; 15] = [
         Self::Stop,
         Self::Previous,
         Self::Next,
@@ -823,6 +824,7 @@ impl BarControl {
         Self::Subtitles,
         Self::AudioTrack,
         Self::ColorTransform,
+        Self::Zoom,
         Self::Speed,
         Self::Repeat,
         Self::Shuffle,
@@ -841,6 +843,7 @@ impl BarControl {
             Self::Subtitles => "Subtitle track",
             Self::AudioTrack => "Audio track",
             Self::ColorTransform => "Color transform (LUT)",
+            Self::Zoom => "Zoom (while zoomed in)",
             Self::Speed => "Playback speed",
             Self::Repeat => "Repeat",
             Self::Shuffle => "Shuffle",
@@ -1494,7 +1497,7 @@ pub struct Settings {
 
 /// Bumped when a changed default should also reach settings files that
 /// still hold the old default (see `Settings::from_value`).
-const CONFIG_VERSION: u32 = 3;
+const CONFIG_VERSION: u32 = 4;
 const DEFAULT_WEB_REMOTE_PORT: u16 = 8765;
 
 impl Default for Settings {
@@ -2261,6 +2264,11 @@ impl Settings {
         if version < 3 && !s.bar_controls.contains(&BarControl::Time) {
             let at = s.bar_controls.iter().rposition(|c| c.on_left()).map_or(0, |i| i + 1);
             s.bar_controls.insert(at, BarControl::Time);
+        }
+        // Version 4: the zoom indicator, left of the speed.
+        if version < 4 && !s.bar_controls.contains(&BarControl::Zoom) {
+            let at = s.bar_controls.iter().position(|&c| c == BarControl::Speed).unwrap_or(s.bar_controls.len());
+            s.bar_controls.insert(at, BarControl::Zoom);
         }
         s.config_version = CONFIG_VERSION;
         Ok(s)
