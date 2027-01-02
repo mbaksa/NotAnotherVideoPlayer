@@ -554,6 +554,36 @@ impl PlayerView {
                         }
                     });
                 }
+                // The frame going on beyond the strip's stretch: three faint
+                // arrowheads at that edge, pointing the way it goes.
+                let (ah, aw, gap) = ((h * 0.42).clamp(6., 12.), (h * 0.26).clamp(4., 7.), 2.);
+                let arrowheads = |window: &mut gpui::Window, right: bool| {
+                    let mid = f32::from(bounds.top()) + h / 2.;
+                    for k in 0..3 {
+                        let inner = 4. + k as f32 * (aw + gap);
+                        let (base, tip) = if right {
+                            let base = f32::from(bounds.right()) - inner - aw;
+                            (base, base + aw)
+                        } else {
+                            let base = f32::from(bounds.left()) + inner + aw;
+                            (base, base - aw)
+                        };
+                        let mut path = gpui::PathBuilder::fill();
+                        path.move_to(point(px(base), px(mid - ah / 2.)));
+                        path.line_to(point(px(tip), px(mid)));
+                        path.line_to(point(px(base), px(mid + ah / 2.)));
+                        path.close();
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, t.text_dim.opacity(0.3));
+                        }
+                    }
+                };
+                if from < lo - 1.0 {
+                    arrowheads(window, false);
+                }
+                if to > hi + 1.0 {
+                    arrowheads(window, true);
+                }
                 // Midnights.
                 for d in (first_day + 1..=last_day).filter(|_| clock) {
                     let x = x_of(d as f64 * DAY - wall);
