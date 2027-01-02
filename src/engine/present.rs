@@ -806,6 +806,29 @@ fn current_look(ctx: &SessionCtx) -> Look {
 /// How often a paused picture is redrawn while the window is being resized.
 const RESHOW_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Makes the picture on screen again (from the one decoded, `last_frame`)
+/// for the size and look wanted now.
+fn reshow_last(ctx: &SessionCtx, conv: &mut Converter, stats: &mut Stats) {
+    let last = ctx
+        .last_frame
+        .lock()
+        .as_ref()
+        .and_then(|l| l.frame.clone_ref().map(|f| (f, l.pts, l.sar, l.source, l.fitted, l.serial)));
+    if let Some((frame, pts, sar, source, fitted, made)) = last {
+        let pts = if pts.is_finite() { pts } else { ctx.position() + ctx.start_time.get() };
+        // Its own time: the screen shows it as the time now (a 0 here
+        // flashed the time to zero at every resize while paused). Its own
+        // serial: a transform preview knows it by that.
+        let vf = VideoFrame { frame, pts, duration: 0.0, serial: made, sar, source, fitted };
+        if let Some(image) = prepare(ctx, conv, &vf, stats)
+            && ctx.is_current()
+        {
+            *ctx.shared.frame_slot.lock() = Some(image);
+            ctx.wake();
+        }
+    }
+}
+
 /// How long a paused window must keep its new size before a picture resized
 /// on the GPU for the old size is decoded again for it.
 const REFRESH_SETTLE: Duration = Duration::from_millis(300);
@@ -888,6 +911,19 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
                 continue;
             }
         };
+        // Playing, the picture on screen was made for another size (a camera
+        // of the grid made large, W): made again at once from the picture
+        // decoded, which the next one would be too late for (the one made for
+        // the small cell showed blown up, blurred, for a few frames). Also
+        // the one from before a seek: it is on screen until the first after.
+        if !paused && !ctx.is_standby() && last.is_some() {
+            let look = current_look(&ctx);
+            if shown_look.is_some_and(|l| l.0 != look.0) && !look.2 && reshown.elapsed() >= RESHOW_INTERVAL {
+                reshown = std::time::Instant::now();
+                shown_look = Some(look);
+                reshow_last(&ctx, &mut conv, &mut stats);
+            }
+        }
         let head = previous.as_ref().map(|(frame, _)| (frame.pts, frame.duration, frame.serial, None)).or(queued);
         let Some((pts, dur, fserial, next)) = head else {
             if step && ctx.video_finished.load(Ordering::Acquire) == serial {
@@ -939,7 +975,11 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
             // A new picture ends the wait, stepping and seeking kick it; the
             // rest can take a moment. (Music with cover art spends the whole
             // track here.) From MavPlayer.
-            ctx.frames.wait(Duration::from_millis(50));
+            // Just after a seek (W in a sequence seeks too), the picture on
+            // screen may have to be made again for a new size (above) before
+            // the first one after comes: looked at more often then.
+            let after_seek = !paused && now() - ctx.seek_requested_at.get() < 0.5;
+            ctx.frames.wait(Duration::from_millis(if after_seek { 4 } else { 50 }));
             continue;
         };
         // Preloaded next item: have the first picture ready for the switch.
@@ -972,24 +1012,7 @@ pub fn run(ctx: Arc<SessionCtx>, stop: Arc<AtomicBool>) {
             if shown_look.is_some_and(|l| l != look) && !look.2 && reshown.elapsed() >= RESHOW_INTERVAL {
                 reshown = std::time::Instant::now();
                 shown_look = Some(look);
-                let last = ctx
-                    .last_frame
-                    .lock()
-                    .as_ref()
-                    .and_then(|l| l.frame.clone_ref().map(|f| (f, l.pts, l.sar, l.source, l.fitted, l.serial)));
-                if let Some((frame, pts, sar, source, fitted, made)) = last {
-                    let pts = if pts.is_finite() { pts } else { ctx.position() + ctx.start_time.get() };
-                    // Its own time: the screen shows it as the time now (a 0
-                    // here flashed the time to zero at every resize while paused).
-                    // Its own serial: a transform preview knows it by that.
-                    let vf = VideoFrame { frame, pts, duration: 0.0, serial: made, sar, source, fitted };
-                    if let Some(image) = prepare(&ctx, &mut conv, &vf, &mut stats)
-                        && ctx.is_current()
-                    {
-                        *ctx.shared.frame_slot.lock() = Some(image);
-                        ctx.wake();
-                    }
-                }
+                reshow_last(&ctx, &mut conv, &mut stats);
             }
             // The picture was resized on the GPU for the old window size:
             // what's on screen now is that one rescaled. Once the window
