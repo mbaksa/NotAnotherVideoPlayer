@@ -182,7 +182,10 @@ fn markers(sequence: &Sequence) -> Vec<Value> {
         .iter()
         .map(|marker| {
             json!({"OTIO_SCHEMA": "Marker.2", "name": marker.name, "comment": "",
-                "metadata": {"navp": {"color": marker.color}},
+                "metadata": {"navp": match &marker.location {
+                    Some(location) => json!({"color": marker.color, "location": location}),
+                    None => json!({"color": marker.color}),
+                }},
                 "color": marker.color.to_ascii_uppercase(),
                 "marked_range": {"OTIO_SCHEMA": "TimeRange.1",
                     "start_time": time(frame(marker.start), sequence.fps),

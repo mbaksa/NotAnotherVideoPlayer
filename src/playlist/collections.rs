@@ -251,6 +251,9 @@ pub(crate) struct PlaylistPlace {
     pub play_modes: PlayModes,
     /// Sync tracks the user chose for its items (`ui/playlist_groups.rs`).
     pub sync_groups: SyncGroups,
+    /// Its sub-playlists' surveillance cameras' folders as one sequence
+    /// (`ui/camera_folders.rs`).
+    pub surveillance_system: bool,
 }
 
 impl PlaylistPlace {
@@ -262,6 +265,7 @@ impl PlaylistPlace {
             search: manifest.search,
             play_modes: manifest.play_modes,
             sync_groups: manifest.sync_groups.clone(),
+            surveillance_system: manifest.surveillance_system,
         }
     }
 
@@ -272,6 +276,7 @@ impl PlaylistPlace {
         manifest.search = self.search;
         manifest.play_modes = self.play_modes;
         manifest.sync_groups = self.sync_groups.clone();
+        manifest.surveillance_system = self.surveillance_system;
     }
 }
 
@@ -381,6 +386,8 @@ pub(crate) struct PlaylistManifest {
     pub play_modes: PlayModes,
     #[serde(default, skip_serializing_if = "SyncGroups::is_empty")]
     pub sync_groups: SyncGroups,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub surveillance_system: bool,
 }
 
 fn default_playlist_autosave() -> bool {
@@ -407,6 +414,7 @@ impl PlaylistManifest {
             search: None,
             play_modes: PlayModes::default(),
             sync_groups: SyncGroups::default(),
+            surveillance_system: false,
         }
     }
 

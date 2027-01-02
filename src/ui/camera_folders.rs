@@ -23,13 +23,23 @@ pub(super) struct CameraFolders {
     /// playing: when last, and whether a read is under way.
     watched: Option<std::time::Instant>,
     reading: bool,
+    /// Surveillance systems: their cameras' folders last read, and whether
+    /// a read is under way.
+    system_watched: Option<(PlaylistId, std::time::Instant)>,
+    system_reading: bool,
+    /// When playlists were last looked at for a system to offer.
+    offer_checked: Option<std::time::Instant>,
 }
 
-/// Whether a folder holds a surveillance camera's recordings: of the
-/// first videos found (subfolders three deep, by date as cameras write
-/// them), at least three and most are named as a camera names them.
-fn looks_like_cameras(folder: &Path) -> bool {
+/// How many surveillance cameras' recordings a folder holds (none unless,
+/// of the first videos found, subfolders four deep as cameras file them by
+/// date, at least three and most are named as a camera names them).
+fn cameras_in(folder: &Path) -> usize {
     let (mut videos, mut cameras) = (0usize, 0usize);
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let count = |videos: usize, cameras: usize, roots: &Vec<PathBuf>| {
+        if cameras >= 3 && cameras * 2 > videos { roots.len().max(1) } else { 0 }
+    };
     let mut dirs = vec![(folder.to_path_buf(), 0)];
     while let Some((dir, depth)) = dirs.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -37,7 +47,7 @@ fn looks_like_cameras(folder: &Path) -> bool {
         entries.sort();
         for path in entries {
             if path.is_dir() {
-                if depth < 3 {
+                if depth < 4 {
                     dirs.push((path, depth + 1));
                 }
                 continue;
@@ -47,13 +57,28 @@ fn looks_like_cameras(folder: &Path) -> bool {
                 continue;
             }
             videos += 1;
-            cameras += usize::from(crate::engine::audio_alignment::is_low_stream(&path).is_some());
-            if videos >= 200 {
-                return cameras >= 3 && cameras * 2 > videos;
+            if let Some(root) = crate::engine::audio_alignment::camera_root(&path) {
+                cameras += 1;
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+            // Each camera's folder is read in turn: past its first videos,
+            // the next camera's.
+            if videos >= 400 {
+                return count(videos, cameras, &roots);
             }
         }
     }
-    cameras >= 3 && cameras * 2 > videos
+    count(videos, cameras, &roots)
+}
+
+/// A Surveillance system's sequence file, in NAVP's store.
+fn system_file(id: PlaylistId, name: &str) -> PathBuf {
+    crate::navp_files::store()
+        .join("surveillance systems")
+        .join(id.to_string())
+        .join(format!("{} cameras.otio", crate::navp_files::safe_file_name(name)))
 }
 
 /// How often the open sequence's folder is read when its playlist isn't
@@ -185,20 +210,160 @@ impl PlayerView {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let task = cx.background_executor().spawn(async move { looks_like_cameras(&folder) });
+        let task = cx.background_executor().spawn(async move { cameras_in(&folder) });
         cx.spawn_in(window, async move |this, cx| {
-            if !task.await {
+            let cameras = task.await;
+            if cameras == 0 {
                 return;
             }
             let _ = this.update_in(cx, |v, window, cx| {
                 let still =
                     v.playlist_library.playlist_place(id).and_then(|p| p.live.as_ref()).is_some_and(|l| !l.cameras);
                 if still && v.dialog.is_none() {
-                    v.show_dialog(super::dialogs::Dialog::SurveillanceFolder(id), window, cx);
+                    v.show_dialog(super::dialogs::Dialog::SurveillanceFolder(id, cameras), window, cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// The surveillance cameras' folders directly in playlist `parent`.
+    pub(super) fn camera_children(&self, parent: PlaylistId) -> Vec<(PlaylistId, PathBuf)> {
+        self.playlist_library
+            .playlist_places()
+            .filter(|(_, place)| place.parent == Some(parent))
+            .filter_map(|(id, place)| place.live.as_ref().filter(|l| l.cameras).map(|l| (id, l.path.clone())))
+            .collect()
+    }
+
+    fn is_surveillance_system(&self, id: PlaylistId) -> bool {
+        self.playlist_library.playlist_place(id).is_some_and(|p| p.surveillance_system)
+    }
+
+    /// Makes playlist `id` a Surveillance system (its cameras' folders as
+    /// one sequence) or a plain playlist again.
+    pub(super) fn set_surveillance_system(&mut self, id: PlaylistId, on: bool, cx: &mut Context<Self>) {
+        if let Err(err) = self.playlist_library.set_playlist_place(id, |p| p.surveillance_system = on) {
+            return self.osd(format!("Could not update the playlist - {err}"), cx);
+        }
+        let key = id.to_string();
+        self.settings.surveillance_system_declined.retain(|k| *k != key);
+        if !on {
+            self.settings.surveillance_system_declined.push(key);
+        }
+        self.settings.save();
+        // Made at the next tick.
+        self.camera_folders.system_watched = None;
+        cx.notify();
+    }
+
+    /// The offer to make a playlist a Surveillance system turned down.
+    pub(super) fn decline_surveillance_system(&mut self, id: PlaylistId) {
+        self.settings.surveillance_system_declined.push(id.to_string());
+        self.settings.save();
+    }
+
+    /// The menu entry that makes a playlist holding surveillance cameras'
+    /// folders a Surveillance system (none for other playlists).
+    pub(super) fn surveillance_system_menu(&self, id: PlaylistId) -> Option<super::menu::MenuItem> {
+        let on = self.is_surveillance_system(id);
+        if !on && self.camera_children(id).len() < 2 {
+            return None;
+        }
+        Some(
+            super::menu::MenuItem::action("Surveillance system: its cameras in one sequence", move |this, _, cx| {
+                this.set_surveillance_system(id, !on, cx)
+            })
+            .icon(crate::icons::Icon::SurveillanceCamera)
+            .checked(on)
+            .enabled(self.playlist_library.writable),
+        )
+    }
+
+    /// A playlist that came to hold two or more surveillance cameras'
+    /// folders (dragged in, made there): the user is asked, once, whether
+    /// it becomes a Surveillance system.
+    fn offer_surveillance_system(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.camera_folders.offer_checked.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1))
+            || self.dialog.is_some()
+            || !self.playlist_library.writable
+        {
+            return;
+        }
+        self.camera_folders.offer_checked = Some(std::time::Instant::now());
+        let parents: Vec<PlaylistId> = self
+            .playlist_library
+            .playlist_places()
+            .filter(|(_, place)| place.live.as_ref().is_some_and(|l| l.cameras))
+            .filter_map(|(_, place)| place.parent)
+            .collect();
+        let offer = parents.into_iter().find(|&parent| {
+            !self.is_surveillance_system(parent)
+                && !self.settings.surveillance_system_declined.contains(&parent.to_string())
+                && self.camera_children(parent).len() >= 2
+        });
+        if let Some(parent) = offer {
+            self.show_dialog(super::dialogs::Dialog::SurveillanceSystem(parent), window, cx);
+        }
+    }
+
+    /// Keeps the Surveillance system playing (its playlist active, or its
+    /// sequence open): its cameras' folders read now and then, its sequence
+    /// made again from all their recordings when they change.
+    fn surveillance_system_tick(&mut self, cx: &mut Context<Self>) {
+        if self.camera_folders.system_reading {
+            return;
+        }
+        let open = self.sequence.as_ref().and_then(|s| s.source.clone());
+        let active = self.playlist_library.active_playlist_id().filter(|&id| self.is_surveillance_system(id));
+        let system = active.or_else(|| {
+            let open = open.as_ref()?;
+            self.playlist_library.playlist_places().find_map(|(id, place)| {
+                (place.surveillance_system && system_file(id, self.playlist_library.playlist_name(id)?) == *open)
+                    .then_some(id)
+            })
+        });
+        let Some(id) = system else { return };
+        let Some(name) = self.playlist_library.playlist_name(id).map(str::to_owned) else { return };
+        let folders: Vec<PathBuf> = self.camera_children(id).into_iter().map(|(_, path)| path).collect();
+        if folders.is_empty() {
+            return;
+        }
+        let every = chosen_refresh(&self.settings).unwrap_or_else(|| {
+            if folders.iter().any(|f| crate::playlist::live::is_network(f)) { NETWORK_EVERY } else { LOCAL_EVERY }
+        });
+        if self.camera_folders.system_watched.is_some_and(|(was, at)| was == id && at.elapsed() < every) {
+            return;
+        }
+        self.camera_folders.system_watched = Some((id, std::time::Instant::now()));
+        self.camera_folders.system_reading = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let read = executor
+                .spawn(async move {
+                    let mut files = Vec::new();
+                    for folder in &folders {
+                        // A camera's folder that can't be read (unplugged)
+                        // leaves the system as it is.
+                        files.extend(super::live_playlists::read_live(folder, false, true)?.top.files);
+                    }
+                    Some(files)
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.camera_folders.system_reading = false;
+                if let Some(files) = read {
+                    let output = system_file(id, &name);
+                    v.keep_sequence_at(id, output, PathBuf::from(&name), files, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn surveillance_systems_tick(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.offer_surveillance_system(window, cx);
+        self.surveillance_system_tick(cx);
     }
 
     pub(super) fn camera_sequence_tick(&mut self, cx: &mut Context<Self>) {
@@ -282,6 +447,19 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let output = sequence_file(&folder);
+        self.keep_sequence_at(id, output, folder, files, cx);
+    }
+
+    /// Makes the sequence `output` of playlist `id` again from `files` when
+    /// they changed (`folder` names it in the log).
+    fn keep_sequence_at(
+        &mut self,
+        id: PlaylistId,
+        output: PathBuf,
+        folder: PathBuf,
+        files: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         if self.camera_folders.busy.is_some() {
             return;
         }

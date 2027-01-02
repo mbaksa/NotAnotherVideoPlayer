@@ -1481,6 +1481,9 @@ pub struct Settings {
     /// Where each recent media was played (by `MediaSource::key`): opened
     /// from Recent, it plays there again, not in whatever playlist is open.
     pub(crate) recent_places: HashMap<String, RecentPlace>,
+    /// Playlists whose offer to become a Surveillance system was turned
+    /// down (playlist ids): not asked again.
+    pub surveillance_system_declined: Vec<String>,
     /// Each collection's "Recent" playlist (collection id → playlist): the
     /// recent media that belong to no playlist play there, refilled each time.
     pub(crate) recent_playlists: HashMap<String, crate::playlist::collections::PlaylistId>,
@@ -1779,6 +1782,7 @@ impl Default for Settings {
             window_places: Default::default(),
             recent: Vec::new(),
             recent_places: HashMap::new(),
+            surveillance_system_declined: Vec::new(),
             recent_playlists: HashMap::new(),
             last_dir: None,
             config_version: CONFIG_VERSION,

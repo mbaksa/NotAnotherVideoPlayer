@@ -126,6 +126,13 @@ pub struct Calendar {
     pub month: i64,
 }
 
+/// Where the calendar's button is (measured as it is drawn): the calendar
+/// opens above it.
+pub(super) static CALENDAR_BUTTON: std::sync::Mutex<Option<Bounds<Pixels>>> = std::sync::Mutex::new(None);
+
+/// The calendar's width (seven days of 32 px, padding and border).
+const CALENDAR_W: f32 = 7. * 32. + 18.;
+
 impl SequencePlayback {
     /// The time frame (from, to), when the sequence is only a stretch of
     /// time: it ends at `window_end`, or at the last recording's end; it
@@ -612,9 +619,27 @@ impl PlayerView {
     }
 
     /// The calendar, over the picture above the timeline's right end.
-    pub(super) fn render_sequence_calendar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_sequence_calendar(
+        &mut self,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let t = self.theme;
-        let bottom = f32::from(self.control_bounds.get().size.height) + 8.;
+        let viewport = window.viewport_size();
+        // Above its button, centred on it, within the window (before the
+        // button was measured: at the controls' right end).
+        let button = CALENDAR_BUTTON.lock().ok().and_then(|b| *b);
+        let (left, bottom) = match button {
+            Some(b) => {
+                let centre = f32::from(b.origin.x + b.size.width / 2.);
+                let most = (f32::from(viewport.width) - CALENDAR_W - 4.).max(4.);
+                ((centre - CALENDAR_W / 2.).clamp(4., most), f32::from(viewport.height - b.origin.y) + 6.)
+            }
+            None => (
+                (f32::from(viewport.width) - CALENDAR_W - 12.).max(4.),
+                f32::from(self.control_bounds.get().size.height) + 8.,
+            ),
+        };
         let seq = self.sequence.as_mut()?;
         let (year, month) = seq.calendar.as_ref().map(|c| (c.year, c.month))?;
         let data = seq.overview_data();
@@ -704,7 +729,8 @@ impl PlayerView {
         let panel = div()
             .id("seq-calendar")
             .absolute()
-            .right(px(12.))
+            .left(px(left))
+            .w(px(CALENDAR_W))
             .bottom(px(bottom))
             .p_2()
             .flex()

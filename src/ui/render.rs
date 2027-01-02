@@ -6369,7 +6369,7 @@ impl PlayerView {
         if let Some(looks) = self.render_looks_window(window, cx) {
             root = root.child(looks);
         }
-        if let Some(calendar) = self.render_sequence_calendar(cx) {
+        if let Some(calendar) = self.render_sequence_calendar(window, cx) {
             root = root.child(calendar);
         }
         let (menu_here, dialog_here) = self.overlays_in_main();

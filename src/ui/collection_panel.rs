@@ -912,6 +912,14 @@ impl PlayerView {
             .enabled(enabled && self.playlist_library.playlist_parents().contains_key(&id)),
             self.play_children_menu(id),
             self.search_reach_menu(id),
+        ];
+        items.extend(self.surveillance_system_menu(id));
+        items.extend([
+            MenuItem::action("New linked folder inside…", move |this, w, cx| {
+                this.prompt_live_playlist_in(super::live_playlists::Link::Plain, Some(id), w, cx)
+            })
+            .icon(Icon::LinkedFolder)
+            .enabled(enabled),
             MenuItem::Header("ORDER IN COLLECTION".into()),
             MenuItem::action("Move up", move |this, _, cx| {
                 if let Some(i) = this.playlist_library.playlist_index(id) {
@@ -934,7 +942,7 @@ impl PlayerView {
                 this.reorder_collection_playlist(id, last, cx);
             })
             .enabled(enabled && index < last),
-        ];
+        ]);
         if active {
             items.extend(self.playlist_panel_menu(cx));
         } else {

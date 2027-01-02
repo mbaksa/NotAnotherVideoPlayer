@@ -2147,6 +2147,7 @@ impl PlayerView {
         self.update_file_events(cx);
         self.poll_live_playlist(cx);
         self.camera_sequence_tick(cx);
+        self.surveillance_systems_tick(window, cx);
         let task_revision = self.background_tasks.revision();
         let task_count = self.background_tasks.unfinished_count();
         let task_active = self.background_tasks.has_active_work();

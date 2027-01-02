@@ -76,7 +76,10 @@ pub enum Dialog {
     TimeFrame,
     /// A new linked folder holds surveillance cameras' recordings: make
     /// them one sequence by time?
-    SurveillanceFolder(playlist::collections::PlaylistId),
+    SurveillanceFolder(playlist::collections::PlaylistId, usize),
+    /// A playlist holds two or more surveillance cameras' folders: make it
+    /// a Surveillance system?
+    SurveillanceSystem(playlist::collections::PlaylistId),
     /// A new name for playlist item's file, one of NAVP's own (`renaming.rs`).
     RenameFile(u64),
     /// A new sync group's name, or a group renamed (`PlayerView::sync_group_edit`).
@@ -4721,7 +4724,54 @@ impl PlayerView {
                     cx,
                 )
             }
-            Dialog::SurveillanceFolder(id) => {
+            Dialog::SurveillanceSystem(id) => {
+                let name = self.playlist_library.playlist_name(id).unwrap_or_default().to_owned();
+                let cameras = self.camera_children(id).len();
+                let body = div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .text_size(px(13.))
+                    .child(format!("The playlist “{name}” holds {cameras} surveillance cameras' folders."))
+                    .child(
+                        "Make it a Surveillance system: all their recordings in one sequence by time, \
+                         a camera at a time or all of them together? Each camera keeps its own sequence.",
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.text_dim)
+                            .child("Later: the playlist's menu, “Surveillance system: its cameras in one sequence”."),
+                    )
+                    .into_any_element();
+                let footer = div()
+                    .flex()
+                    .gap_2()
+                    .child(self.text_button(
+                        "system-no",
+                        "Not Now",
+                        false,
+                        move |this, _, w, cx| {
+                            this.decline_surveillance_system(id);
+                            this.close_dialog(w, cx);
+                        },
+                        cx,
+                    ))
+                    .child(self.text_button(
+                        "system-yes",
+                        "Make the Surveillance System",
+                        true,
+                        move |this, _, w, cx| {
+                            this.close_dialog(w, cx);
+                            this.set_surveillance_system(id, true, cx);
+                        },
+                        cx,
+                    ))
+                    .into_any_element();
+                self.modal("Surveillance system", 480., body, Some(footer), cx)
+            }
+            Dialog::SurveillanceFolder(id, cameras) => {
                 let name = self
                     .playlist_library
                     .playlist_place(id)
@@ -4734,8 +4784,17 @@ impl PlayerView {
                     .flex_col()
                     .gap_2()
                     .text_size(px(13.))
-                    .child("This folder looks like a surveillance camera's recordings.")
-                    .child("Make them one sequence by time, which takes in new recordings as they come?")
+                    .child(if cameras > 1 {
+                        format!("This folder holds the recordings of {cameras} surveillance cameras.")
+                    } else {
+                        "This folder looks like a surveillance camera's recordings.".to_owned()
+                    })
+                    .child(if cameras > 1 {
+                        "Make it a Surveillance system: all their recordings in one sequence by time, a camera at \
+                         a time or all of them together, taking in new recordings as they come?"
+                    } else {
+                        "Make them one sequence by time, which takes in new recordings as they come?"
+                    })
                     .child(div().text_size(px(12.)).text_color(t.text_dim).child(name))
                     .child(
                         div()
@@ -4750,7 +4809,7 @@ impl PlayerView {
                     .child(self.text_button("cam-no", "Not Now", false, |this, _, w, cx| this.close_dialog(w, cx), cx))
                     .child(self.text_button(
                         "cam-yes",
-                        "Make the Sequence",
+                        if cameras > 1 { "Make the Surveillance System" } else { "Make the Sequence" },
                         true,
                         move |this, _, w, cx| {
                             this.close_dialog(w, cx);
@@ -4759,7 +4818,13 @@ impl PlayerView {
                         cx,
                     ))
                     .into_any_element();
-                self.modal("Surveillance cameras", 460., body, Some(footer), cx)
+                self.modal(
+                    if cameras > 1 { "Surveillance system" } else { "Surveillance cameras" },
+                    480.,
+                    body,
+                    Some(footer),
+                    cx,
+                )
             }
             Dialog::Integrate => {
                 let body = div()

@@ -257,6 +257,8 @@ struct Marker {
     name: String,
     /// One of the marker colors Resolve's API accepts (Red, Blue, Green, Yellow…).
     color: &'static str,
+    /// The location it belongs to (a surveillance system's camera).
+    location: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1256,6 +1258,7 @@ pub(crate) fn sequence_from_names_to_otio(
         }
     }
     let mut unnamed = Vec::new();
+    let camera_places = camera_locations(clips.iter().filter_map(|c| c.time.as_ref()));
     clips.sort_by_key(|c| (c.time.is_none(), c.clip.start));
     for named in clips {
         let (key, label) = named.time.as_ref().map_or_else(
@@ -1266,6 +1269,9 @@ pub(crate) fn sequence_from_names_to_otio(
             groups.push(key.clone());
         }
         let mut clip = named.clip;
+        // Several cameras (a surveillance system): each is a location of
+        // its own, so the viewer shows them one by one or all together.
+        clip.location = named.time.as_ref().and_then(|t| camera_places.get(&t.camera.root).cloned());
         if named.time.is_none() {
             after += rate;
             clip.start = after;
@@ -1294,10 +1300,19 @@ pub(crate) fn sequence_from_names_to_otio(
         .collect();
     let markers: Vec<Marker> = roots
         .iter()
-        .flat_map(|root| names::reolink_events(root))
-        .map(|event| (event.clone(), (event.start - earliest) * rate, (event.end - event.start).max(1) * rate))
-        .filter(|(_, start, duration)| spans.iter().any(|(s, e)| start < e && start + duration > *s))
-        .map(|(event, start, duration)| Marker { start, duration, name: event.kind.to_owned(), color: event.color() })
+        .flat_map(|root| names::reolink_events(root).into_iter().map(move |event| (root.clone(), event)))
+        .map(|(root, event)| {
+            let (start, duration) = ((event.start - earliest) * rate, (event.end - event.start).max(1) * rate);
+            (root, event, start, duration)
+        })
+        .filter(|(_, _, start, duration)| spans.iter().any(|(s, e)| start < e && start + duration > *s))
+        .map(|(root, event, start, duration)| Marker {
+            start,
+            duration,
+            name: event.kind.to_owned(),
+            color: event.color(),
+            location: camera_places.get(&root).cloned(),
+        })
         .collect();
     let reference =
         tracks.first().and_then(|t| t.clips.first()).map(|c| c.path.clone()).context("Nothing to export")?;
@@ -2235,6 +2250,37 @@ fn lay_out(entries: Vec<(String, String, SequenceClip, bool)>, fps: f64, overlap
     tracks
 }
 
+/// Each camera (its recordings' folder) as a location, named after its
+/// folder, when the recordings come from more than one surveillance camera;
+/// none otherwise.
+fn camera_locations<'a>(times: impl Iterator<Item = &'a names::NameTime>) -> HashMap<PathBuf, String> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for time in times.filter(|t| t.camera.key.starts_with("reolink:")) {
+        if !roots.contains(&time.camera.root) {
+            roots.push(time.camera.root.clone());
+        }
+    }
+    if roots.len() < 2 {
+        return HashMap::new();
+    }
+    roots.sort();
+    let mut names: Vec<String> = Vec::new();
+    roots
+        .into_iter()
+        .map(|root| {
+            let base = root.file_name().map_or_else(|| "Camera".to_owned(), |n| n.to_string_lossy().into_owned());
+            let mut name = base.clone();
+            let mut n = 2;
+            while names.contains(&name) {
+                name = format!("{base} {n}");
+                n += 1;
+            }
+            names.push(name.clone());
+            (root, name)
+        })
+        .collect()
+}
+
 /// Hears the clips placed so far: (all sources, the reference, the order
 /// they were placed in).
 type Placing<'a> = dyn FnMut(&[Source], usize, &[usize]) + 'a;
@@ -2924,6 +2970,12 @@ pub fn stream_offset(path: &Path, other: &Path) -> f64 {
 
 /// Whether `path` is a surveillance camera's smaller stream (`Some(true)`)
 /// or its main one (`Some(false)`), by its name; `None` for other files.
+/// The folder a surveillance camera keeps its recordings in (which tells
+/// cameras apart), for a file named as a camera names it.
+pub fn camera_root(path: &Path) -> Option<PathBuf> {
+    names::parse(path).filter(|t| t.camera.key.starts_with("reolink:")).map(|t| t.camera.root)
+}
+
 pub fn is_low_stream(path: &Path) -> Option<bool> {
     names::is_low_stream(path)
 }

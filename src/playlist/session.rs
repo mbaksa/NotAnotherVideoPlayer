@@ -5077,6 +5077,10 @@ impl Library {
         self.slots.iter().map(|slot| (slot.id, &slot.place))
     }
 
+    pub(crate) fn playlist_name(&self, id: PlaylistId) -> Option<&str> {
+        self.playlist_index(id).map(|index| self.slots[index].name.as_str())
+    }
+
     pub(crate) fn playlist_place(&self, id: PlaylistId) -> Option<&super::collections::PlaylistPlace> {
         self.playlist_index(id).map(|index| &self.slots[index].place)
     }
@@ -5793,6 +5797,7 @@ impl Library {
             search: None,
             play_modes: Default::default(),
             sync_groups: Default::default(),
+            surveillance_system: false,
         };
         slot.place.write(&mut manifest);
         let mut updated = storage.collection.clone();
@@ -10507,6 +10512,7 @@ impl Library {
                 search: slot.place.search,
                 play_modes: slot.place.play_modes,
                 sync_groups: slot.place.sync_groups.clone(),
+                surveillance_system: slot.place.surveillance_system,
             };
             let store = PlaylistStore::new(&storage.paths, storage.collection.id, slot.id);
             if let Some(loaded) = &mut slot.stored {

@@ -85,6 +85,17 @@ fn folder_name(path: &Path) -> String {
 impl PlayerView {
     /// "New Playlist from Folder…": a live playlist of the chosen folder.
     pub(super) fn prompt_live_playlist(&mut self, link: Link, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_live_playlist_in(link, None, window, cx);
+    }
+
+    /// "New linked folder…", put in playlist `parent` (none: at the top).
+    pub(super) fn prompt_live_playlist_in(
+        &mut self,
+        link: Link,
+        parent: Option<PlaylistId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.reject_pending_history_edit(cx) {
             return;
         }
@@ -101,7 +112,15 @@ impl PlayerView {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(folder) = paths.into_iter().next() else { return };
             let folder = std::path::absolute(&folder).unwrap_or(folder);
-            let _ = this.update_in(cx, |v, window, cx| v.create_live_playlist(folder, link, true, window, cx));
+            let _ = this.update_in(cx, |v, window, cx| {
+                let made = v.create_live_playlist(folder, link, parent.is_none(), window, cx);
+                // Made at the top; then put in its playlist.
+                if let Some(parent) = parent
+                    && let Some(id) = made
+                {
+                    v.move_collection_playlist_into(id, Some(parent), cx);
+                }
+            });
         })
         .detach();
     }
@@ -140,7 +159,7 @@ impl PlayerView {
         activate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<PlaylistId> {
         let name = self.playlist_library.unique_playlist_name(&folder_name(&folder));
         let folder_of = folder.clone();
         let place = PlaylistPlace {
@@ -163,10 +182,14 @@ impl PlayerView {
                     // Filled now, like one entered.
                     self.fill_folder_playlist(id, cx);
                 }
+                cx.notify();
+                Some(id)
             }
-            Err(err) => self.osd(format!("Could not create the playlist - {err}"), cx),
+            Err(err) => {
+                self.osd(format!("Could not create the playlist - {err}"), cx);
+                None
+            }
         }
-        cx.notify();
     }
 
     /// F5: reads the playing linked folder's folder now.
@@ -400,6 +423,7 @@ impl PlayerView {
                         search: None,
                         play_modes: Default::default(),
                         sync_groups: Default::default(),
+                        surveillance_system: false,
                     };
                     match self.playlist_library.create_inactive(&name, place, sources) {
                         Ok(id) => {
@@ -509,6 +533,7 @@ impl PlayerView {
         let Some(id) = self.playlist_library.active_playlist_id() else { return items };
         items.push(self.play_children_menu(id));
         items.push(self.search_reach_menu(id));
+        items.extend(self.surveillance_system_menu(id));
         let Some(live) = self.playlist_library.playlist_place(id).and_then(|p| p.live.clone()) else {
             return items;
         };

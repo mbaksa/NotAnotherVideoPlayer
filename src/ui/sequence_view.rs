@@ -5159,14 +5159,32 @@ impl PlayerView {
             })
             // Surveillance: the days with recordings, to move the time frame to.
             .when(seq.surveillance(), |d| {
-                d.child(self.sequence_icon_chip(
-                    "seq-calendar",
-                    Icon::Calendar,
-                    seq.calendar.is_some(),
-                    "Calendar: the days with recordings · a click on a day moves the time frame there",
-                    cx,
-                    |this, cx| this.sequence_toggle_calendar(cx),
-                ))
+                d.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(self.sequence_icon_chip(
+                            "seq-calendar",
+                            Icon::Calendar,
+                            seq.calendar.is_some(),
+                            "Calendar: the days with recordings · a click on a day moves the time frame there",
+                            cx,
+                            |this, cx| this.sequence_toggle_calendar(cx),
+                        ))
+                        // Measured: the calendar opens above it.
+                        .child(
+                            gpui::canvas(
+                                |bounds, _, _| {
+                                    if let Ok(mut b) = super::surveillance_frame::CALENDAR_BUTTON.lock() {
+                                        *b = Some(bounds);
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        ),
+                )
             })
             // Surveillance: how much of the time up to the last recording
             // the timeline shows, from a menu.
