@@ -8,7 +8,6 @@
 
 use super::player::PlayerView;
 use super::sequence_view::SequencePlayback;
-use super::widgets::tooltip;
 use crate::sequence::{civil_from_days, days_from_civil};
 use gpui::prelude::*;
 use gpui::{
@@ -316,7 +315,6 @@ impl PlayerView {
         let whole = (hi - lo).max(1.0);
         let held = seq.frame_held.is_some();
         let grip = seq.frame_grip;
-        let latest = seq.window_end.is_none();
         let wall = seq.model.wall_clock.unwrap_or(0) as f64;
         let playhead = seq.scrub.or(playhead);
         // Day labels where they fit (at least a day's width of 44 px is
@@ -349,6 +347,47 @@ impl PlayerView {
                     .into_any_element()
             })
             .collect();
+        // While the frame is dragged or resized: its start and end as
+        // small bubbles above them (one above the other when they'd touch), like
+        // the timeline's hover time without pictures.
+        let bubbles: Vec<AnyElement> = if held {
+            let w = f32::from(seq.view_width()).max(1.);
+            let (f0, f1) = (((from - lo) / whole) as f32, ((to - lo) / whole) as f32);
+            // Kept within the strip (by the bubble's estimated half width).
+            let bubble = |at: f32, text: String, raised: bool| {
+                let half = (text.chars().count() as f32 * 3.2 + 8.) / w;
+                let at = if half * 2. < 1. { at.clamp(half, 1. - half) } else { 0.5 };
+                div()
+                    .absolute()
+                    .bottom(px(STRIP_H + 3. + if raised { 22. } else { 0. }))
+                    .left(relative(at))
+                    .w(px(0.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_1()
+                            .py(px(2.))
+                            .rounded(px(3.))
+                            .bg(t.popup)
+                            .border_1()
+                            .border_color(t.border)
+                            .text_size(px(11.))
+                            .text_color(t.text)
+                            .whitespace_nowrap()
+                            .child(text),
+                    )
+                    .into_any_element()
+            };
+            let (a, b) = (format_stamp(wall + from), format_stamp(wall + to));
+            // Too close to stand side by side: the start's above the end's.
+            let widths = (a.chars().count() + b.chars().count()) as f32 * 3.2 + 16.;
+            let stacked = (f1 - f0) * w < widths + 6.;
+            vec![bubble(f0, a, stacked), bubble(f1, b, false)]
+        } else {
+            Vec::new()
+        };
         let weak = cx.entity().downgrade();
         let strip = canvas(
             // The frame's edges take hold of them (to make it longer or
@@ -362,7 +401,7 @@ impl PlayerView {
                 };
                 (edge(x_of(from)), edge(x_of(to)))
             },
-            move |bounds: Bounds<Pixels>, (start_edge, end_edge), window, _| {
+            move |bounds: Bounds<Pixels>, (start_edge, end_edge), window, cx| {
                 let w = f32::from(bounds.size.width).max(1.);
                 let h = f32::from(bounds.size.height);
                 let x_of = |time: f64| bounds.left() + px(((time - lo) / whole) as f32 * w);
@@ -371,6 +410,37 @@ impl PlayerView {
                     window.set_cursor_style(gpui::CursorStyle::ResizeLeftRight, &end_edge);
                 }
                 window.paint_quad(fill(bounds, t.track.opacity(0.35)).corner_radii(px(3.)));
+                // A faint moon at each midnight and a sun at each noon,
+                // beneath everything else, where a day is wide enough.
+                let day_w = (DAY / whole) as f32 * w;
+                if day_w >= 16. {
+                    let side = px((h - 2.).max(8.));
+                    let mark = t.text_dim.opacity(0.25);
+                    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                        for d in first_day..=last_day + 1 {
+                            let midnight = d as f64 * DAY - wall;
+                            let mut marks = vec![(midnight, crate::icons::Icon::Moon)];
+                            if day_w >= 40. {
+                                marks.push((midnight + DAY / 2., crate::icons::Icon::Sun));
+                            }
+                            for (at, icon) in marks {
+                                // The moon just before midnight (the date's label
+                                // starts at it), the sun centred on noon.
+                                let x = match icon {
+                                    crate::icons::Icon::Moon => x_of(at) - side / 2. - px(2.),
+                                    _ => x_of(at),
+                                };
+                                let spot = Bounds::new(
+                                    point(x - side / 2., bounds.top() + (bounds.size.height - side) / 2.),
+                                    size(side, side),
+                                );
+                                if spot.right() > bounds.left() && spot.left() < bounds.right() {
+                                    let _ = window.paint_svg(spot, icon.path(), Default::default(), mark, cx);
+                                }
+                            }
+                        }
+                    });
+                }
                 // Midnights.
                 for d in first_day + 1..=last_day {
                     let x = x_of(d as f64 * DAY - wall);
@@ -453,11 +523,6 @@ impl PlayerView {
             },
         )
         .size_full();
-        let tip = if latest {
-            "The time frame over every recording: drag it along the dates, click beside it to move it there · it follows the latest recordings"
-        } else {
-            "The time frame over every recording: drag it along the dates, click beside it to move it there · double-click: back to the latest"
-        };
         Some(
             div()
                 .id("seq-overview")
@@ -467,7 +532,7 @@ impl PlayerView {
                 .cursor(if held { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand })
                 .child(strip)
                 .children(labels)
-                .tooltip(tooltip(tip, t))
+                .children(bubbles)
                 .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
                     // The wheel moves the frame along (down: later).
                     let delta = ev.delta.pixel_delta(px(20.));

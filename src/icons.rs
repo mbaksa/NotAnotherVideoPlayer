@@ -158,6 +158,10 @@ pub enum Icon {
     ClearField,
     /// A magnifier with a plus (the picture zoomed in).
     PictureZoom,
+    /// A crescent moon (midnight on the surveillance overview strip).
+    Moon,
+    /// A sun with rays (noon there).
+    Sun,
 }
 
 impl Icon {
@@ -267,6 +271,8 @@ impl Icon {
             FoldPanel => "navp-fold-panel",
             ClearField => "navp-clear-field",
             PictureZoom => "navp-picture-zoom",
+            Moon => "navp-moon",
+            Sun => "navp-sun",
             Copy => "edit-copy",
         }
     }
@@ -435,6 +441,8 @@ const ALL: &[Icon] = &[
     Icon::FoldPanel,
     Icon::ClearField,
     Icon::PictureZoom,
+    Icon::Moon,
+    Icon::Sun,
     Icon::Detach,
 ];
 
@@ -699,6 +707,14 @@ impl AssetSource for Assets {
             if name == "navp-picture-zoom" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.5"/><path d="M15 15l6 6"/><path d="M10 7v6M7 10h6"/></svg>"#)));
             }
+            // A crescent moon.
+            if name == "navp-moon" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M14.5 2.5a9.5 9.5 0 1 0 7 15.9A8 8 0 0 1 14.5 2.5z"/></svg>"#)));
+            }
+            // A sun: a disc and eight rays.
+            if name == "navp-sun" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5" fill="currentColor" stroke="none"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1"/></svg>"#)));
+            }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
@@ -808,6 +824,8 @@ impl AssetSource for Assets {
             "navp-fold-panel",
             "navp-clear-field",
             "navp-picture-zoom",
+            "navp-moon",
+            "navp-sun",
             "navp-sync-target",
             "navp-clock-target",
             "navp-grid-recording",
