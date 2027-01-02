@@ -103,6 +103,8 @@ pub enum IconTheme {
 pub enum ScrollAction {
     Volume,
     Seek,
+    /// Zooms the picture around the pointer (`ui/picture_zoom.rs`).
+    Zoom,
     Nothing,
 }
 
@@ -1029,7 +1031,12 @@ pub struct Settings {
     /// A sound file's title under its cover art (both the file's own and
     /// the user's); without a cover the title is always in the middle.
     pub cover_art_title: bool,
+    /// The wheel over a video with sound (and over sound alone).
     pub scroll_action: ScrollAction,
+    /// The wheel over a video without sound (animations, pictures).
+    pub scroll_action_silent: ScrollAction,
+    /// The wheel over a multicam sequence (surveillance cameras too).
+    pub scroll_action_multicam: ScrollAction,
     pub show_playlist: bool,
     /// The playlist (and the collection panel) in a window of its own.
     pub playlist_in_window: bool,
@@ -1531,6 +1538,8 @@ impl Default for Settings {
             cover_art_view: CoverArtView::Blurred,
             cover_art_title: true,
             scroll_action: ScrollAction::Volume,
+            scroll_action_silent: ScrollAction::Zoom,
+            scroll_action_multicam: ScrollAction::Zoom,
             show_playlist: false,
             playlist_in_window: false,
             playlist_window_size: None,

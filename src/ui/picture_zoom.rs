@@ -219,6 +219,20 @@ impl PlayerView {
         self.set_zoom_of(target, next, cx);
     }
 
+    /// What the wheel over the picture does, by what plays: a multicam
+    /// sequence, a video without sound, anything else.
+    pub(super) fn wheel_action(&self) -> crate::settings::ScrollAction {
+        if self.sequence.is_some() {
+            return self.settings.scroll_action_multicam;
+        }
+        let silent_video = self.player.with_state(|s| {
+            s.media
+                .as_ref()
+                .is_some_and(|m| m.has_video() && m.tracks_of(crate::engine::TrackKind::Audio).next().is_none())
+        });
+        if silent_video { self.settings.scroll_action_silent } else { self.settings.scroll_action }
+    }
+
     /// The keys: in or out by a step around the middle of what shows.
     pub(super) fn zoom_step(&mut self, by: f32, cx: &mut Context<Self>) {
         let target = self.zoom_target();

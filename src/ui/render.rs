@@ -1059,14 +1059,17 @@ impl PlayerView {
                 if steps == 0.0 {
                     return;
                 }
-                // Ctrl (⌘) and the wheel: zoomed around the pointer.
-                if ev.modifiers.secondary() {
-                    this.zoom_wheel(ev.position, steps as f32, window, cx);
-                    return;
-                }
-                match this.settings.scroll_action {
+                // What the wheel does over this; Ctrl (⌘) does the other:
+                // zoom for volume, seeking or nothing, volume for zoom.
+                let action = match (this.wheel_action(), ev.modifiers.secondary()) {
+                    (action, false) => action,
+                    (ScrollAction::Zoom, true) => ScrollAction::Volume,
+                    (_, true) => ScrollAction::Zoom,
+                };
+                match action {
                     ScrollAction::Volume => this.step_volume(steps, cx),
                     ScrollAction::Seek => this.seek_relative(steps * this.settings.seek_step, false, cx),
+                    ScrollAction::Zoom => this.zoom_wheel(ev.position, steps as f32, window, cx),
                     ScrollAction::Nothing => {}
                 }
             }));

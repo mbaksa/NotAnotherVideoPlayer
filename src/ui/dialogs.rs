@@ -5929,17 +5929,29 @@ impl PlayerView {
                         cx,
                     ))
                     .child(self.row(
-                        "Mouse wheel",
-                        None,
+                        "Mouse wheel over videos",
+                        Some("With sound, and over sound alone · Ctrl and the wheel: zoom for volume, volume for zoom"),
+                        self.choice("wheel", wheel_choices(), s.scroll_action, |t, v, _| t.settings.scroll_action = v, cx),
+                    ))
+                    .child(self.row(
+                        "Mouse wheel over videos without sound",
+                        Some("Animations, image sequences, surveillance clips without a microphone"),
                         self.choice(
-                            "wheel",
-                            vec![
-                                ("Change volume".into(), ScrollAction::Volume),
-                                ("Seek".into(), ScrollAction::Seek),
-                                ("Nothing".into(), ScrollAction::Nothing),
-                            ],
-                            s.scroll_action,
-                            |t, v, _| t.settings.scroll_action = v,
+                            "wheel-silent",
+                            wheel_choices(),
+                            s.scroll_action_silent,
+                            |t, v, _| t.settings.scroll_action_silent = v,
+                            cx,
+                        ),
+                    ))
+                    .child(self.row(
+                        "Mouse wheel over multicam sequences",
+                        Some("Surveillance cameras too"),
+                        self.choice(
+                            "wheel-multicam",
+                            wheel_choices(),
+                            s.scroll_action_multicam,
+                            |t, v, _| t.settings.scroll_action_multicam = v,
                             cx,
                         ),
                     ));
@@ -9500,6 +9512,16 @@ fn sync_days_choices() -> Vec<(String, u32)> {
         .into_iter()
         .map(|(label, value)| (label.into(), value))
         .collect()
+}
+
+/// What the mouse wheel over the picture may do (Preferences).
+fn wheel_choices() -> Vec<(String, ScrollAction)> {
+    vec![
+        ("Change volume".into(), ScrollAction::Volume),
+        ("Zoom the picture".into(), ScrollAction::Zoom),
+        ("Seek".into(), ScrollAction::Seek),
+        ("Nothing".into(), ScrollAction::Nothing),
+    ]
 }
 
 #[cfg(test)]
