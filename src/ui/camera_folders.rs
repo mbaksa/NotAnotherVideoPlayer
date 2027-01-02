@@ -25,6 +25,37 @@ pub(super) struct CameraFolders {
     reading: bool,
 }
 
+/// Whether a folder holds a surveillance camera's recordings: of the
+/// first videos found (subfolders three deep, by date as cameras write
+/// them), at least three and most are named as a camera names them.
+fn looks_like_cameras(folder: &Path) -> bool {
+    let (mut videos, mut cameras) = (0usize, 0usize);
+    let mut dirs = vec![(folder.to_path_buf(), 0)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                if depth < 3 {
+                    dirs.push((path, depth + 1));
+                }
+                continue;
+            }
+            let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            if !crate::playlist::VIDEO_EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            videos += 1;
+            cameras += usize::from(crate::engine::audio_alignment::is_low_stream(&path).is_some());
+            if videos >= 200 {
+                return cameras >= 3 && cameras * 2 > videos;
+            }
+        }
+    }
+    cameras >= 3 && cameras * 2 > videos
+}
+
 /// How often the open sequence's folder is read when its playlist isn't
 /// the one playing (the playing one is read by the linked folder's own
 /// watch): a local disk, a network share.
@@ -142,6 +173,32 @@ impl PlayerView {
         let Some(seq) = self.sequence.as_ref() else { return };
         let wanted = seq.looked_at(at);
         self.playlist_previews.put_first(&wanted);
+    }
+
+    /// A new linked folder that looks like a surveillance camera's
+    /// recordings (read in the background): the user is asked whether to
+    /// make them one sequence by time.
+    pub(super) fn offer_camera_folder(
+        &mut self,
+        id: PlaylistId,
+        folder: PathBuf,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.background_executor().spawn(async move { looks_like_cameras(&folder) });
+        cx.spawn_in(window, async move |this, cx| {
+            if !task.await {
+                return;
+            }
+            let _ = this.update_in(cx, |v, window, cx| {
+                let still =
+                    v.playlist_library.playlist_place(id).and_then(|p| p.live.as_ref()).is_some_and(|l| !l.cameras);
+                if still && v.dialog.is_none() {
+                    v.show_dialog(super::dialogs::Dialog::SurveillanceFolder(id), window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn camera_sequence_tick(&mut self, cx: &mut Context<Self>) {

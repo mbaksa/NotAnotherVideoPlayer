@@ -74,6 +74,9 @@ pub enum Dialog {
     RenameLutFolder,
     /// A surveillance sequence's time frame typed in (from, to).
     TimeFrame,
+    /// A new linked folder holds surveillance cameras' recordings: make
+    /// them one sequence by time?
+    SurveillanceFolder(playlist::collections::PlaylistId),
     /// A new name for playlist item's file, one of NAVP's own (`renaming.rs`).
     RenameFile(u64),
     /// A new sync group's name, or a group renamed (`PlayerView::sync_group_edit`).
@@ -4717,6 +4720,46 @@ impl PlayerView {
                     Some(back),
                     cx,
                 )
+            }
+            Dialog::SurveillanceFolder(id) => {
+                let name = self
+                    .playlist_library
+                    .playlist_place(id)
+                    .and_then(|p| p.live.as_ref())
+                    .map(|l| l.path.display().to_string())
+                    .unwrap_or_default();
+                let body = div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .text_size(px(13.))
+                    .child("This folder looks like a surveillance camera's recordings.")
+                    .child("Make them one sequence by time, which takes in new recordings as they come?")
+                    .child(div().text_size(px(12.)).text_color(t.text_dim).child(name))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.text_dim)
+                            .child("Later: the linked folder's menu, “Surveillance cameras: one sequence by time”."),
+                    )
+                    .into_any_element();
+                let footer = div()
+                    .flex()
+                    .gap_2()
+                    .child(self.text_button("cam-no", "Not Now", false, |this, _, w, cx| this.close_dialog(w, cx), cx))
+                    .child(self.text_button(
+                        "cam-yes",
+                        "Make the Sequence",
+                        true,
+                        move |this, _, w, cx| {
+                            this.close_dialog(w, cx);
+                            this.set_camera_folder(id, true, cx);
+                        },
+                        cx,
+                    ))
+                    .into_any_element();
+                self.modal("Surveillance cameras", 460., body, Some(footer), cx)
             }
             Dialog::Integrate => {
                 let body = div()

@@ -142,6 +142,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let name = self.playlist_library.unique_playlist_name(&folder_name(&folder));
+        let folder_of = folder.clone();
         let place = PlaylistPlace {
             live: Some(LiveFolder {
                 path: folder,
@@ -155,6 +156,7 @@ impl PlayerView {
         match self.playlist_library.create_inactive(&name, place, Vec::new()) {
             Ok(id) => {
                 self.collection_panel.invalidate_media_previews();
+                self.offer_camera_folder(id, folder_of, window, cx);
                 if activate {
                     self.activate_collection_playlist(id, window, cx);
                 } else {
