@@ -45,6 +45,7 @@ mod nav;
 pub(crate) mod packet_analysis;
 pub mod picture_cache;
 mod present;
+pub mod rolling_cache;
 pub mod scope;
 pub mod visualizer;
 pub use present::reverse_every;

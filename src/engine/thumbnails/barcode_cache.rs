@@ -623,7 +623,8 @@ mod tests {
             fs::write(&media, b"changed source")?;
             assert!(load_source(&root, &key).is_err());
             assert!(save_source(&root, &key, &image, &stop).is_err());
-            let policy = super::super::cache::Policy { directory: root.clone(), days: 0, mb: 0, sync_days: 0 };
+            let policy =
+                super::super::cache::Policy { directory: root.clone(), days: 0, mb: 0, sync_days: 0, cameras: None };
             assert_eq!(super::super::cache::maintain(&policy, false)?.count, 1);
             assert_eq!(super::super::cache::maintain(&policy, true)?.count, 0);
             assert!(media.exists());
@@ -671,7 +672,8 @@ mod tests {
             assert_eq!(fingerprint(&samples), id);
             samples[0].time = 2.0;
             assert_ne!(fingerprint(&samples), id);
-            let policy = super::super::cache::Policy { directory: root.clone(), days: 0, mb: 0, sync_days: 0 };
+            let policy =
+                super::super::cache::Policy { directory: root.clone(), days: 0, mb: 0, sync_days: 0, cameras: None };
             assert_eq!(super::super::cache::maintain(&policy, false)?.count, 1);
             let mut bytes = fs::read(key.file(&root))?;
             *bytes.last_mut().unwrap() ^= 1;

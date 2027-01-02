@@ -1607,6 +1607,8 @@ pub(super) struct TimelineThumbnails {
     policy: Option<Policy>,
     maintenance: Option<Receiver<anyhow::Result<Stats>>>,
     maintenance_pending: bool,
+    /// When the cache was last looked after for the cameras' folders.
+    maintained: Option<std::time::Instant>,
     clear_pending: Option<Policy>,
     sync_clear_pending: Option<Policy>,
     maintenance_error: bool,
@@ -2356,12 +2358,15 @@ impl TimelineThumbnails {
     }
 
     fn update_cache(&mut self, settings: &Settings) -> bool {
-        let policy = Policy {
-            directory: settings.thumbnail_cache_dir(),
-            days: settings.thumbnail_cache_days,
-            mb: settings.thumbnail_cache_mb,
-            sync_days: settings.sync_cache_days,
-        };
+        // Cameras' folders' rolling cache: looked at again every hour.
+        if self.policy.as_ref().is_some_and(|p| p.cameras.is_some())
+            && self.maintained.is_none_or(|at| at.elapsed() >= MAINTAIN_CAMERAS_EVERY)
+            && self.maintenance.is_none()
+        {
+            self.maintained = Some(std::time::Instant::now());
+            self.maintenance_pending = true;
+        }
+        let policy = cache_policy(settings);
         let mut changed = false;
         if self.policy.as_ref() != Some(&policy) {
             self.policy = Some(policy.clone());
@@ -2457,12 +2462,7 @@ impl TimelineThumbnails {
 
     pub(super) fn clear_sync_cache(&mut self, settings: &Settings) {
         self.waveform.clear_sync_pending();
-        self.sync_clear_pending = Some(Policy {
-            directory: settings.thumbnail_cache_dir(),
-            days: settings.thumbnail_cache_days,
-            mb: settings.thumbnail_cache_mb,
-            sync_days: settings.sync_cache_days,
-        });
+        self.sync_clear_pending = Some(cache_policy(settings));
         self.stats = None;
         self.maintenance_pending = true;
         self.maintenance_error = false;
@@ -2483,12 +2483,7 @@ impl TimelineThumbnails {
         if let Some((_, stop, ..)) = &self.barcode_worker {
             stop.store(true, Ordering::Relaxed);
         }
-        self.clear_pending = Some(Policy {
-            directory: settings.thumbnail_cache_dir(),
-            days: settings.thumbnail_cache_days,
-            mb: settings.thumbnail_cache_mb,
-            sync_days: settings.sync_cache_days,
-        });
+        self.clear_pending = Some(cache_policy(settings));
         // Keep already loaded images; prevent an in-flight extraction from
         // writing the entry back after the user clears the cache.
         if let Some(worker) = &self.worker {
@@ -3165,6 +3160,30 @@ pub(super) fn hover_preview(
             )
         })
         .into_any_element()
+}
+
+/// How often the cameras' folders' rolling cache is looked after.
+const MAINTAIN_CAMERAS_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The cache's rules from the settings, with the surveillance cameras'
+/// folders' rolling cache (`engine::rolling_cache`).
+fn cache_policy(settings: &Settings) -> Policy {
+    let roots = super::camera_folders::camera_roots();
+    let cameras = (!roots.is_empty()).then(|| crate::engine::rolling_cache::CameraRule {
+        roots,
+        deleted_days: settings.surveillance_deleted_cache_days,
+        own: settings
+            .surveillance_cache_own
+            .then_some((settings.surveillance_cache_days, settings.surveillance_cache_mb)),
+        metadata: Some(crate::settings::cache_root().join("metadata")),
+    });
+    Policy {
+        directory: settings.thumbnail_cache_dir(),
+        days: settings.thumbnail_cache_days,
+        mb: settings.thumbnail_cache_mb,
+        sync_days: settings.sync_cache_days,
+        cameras,
+    }
 }
 
 #[cfg(test)]

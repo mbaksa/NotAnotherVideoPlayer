@@ -1388,6 +1388,15 @@ pub struct Settings {
     /// never). It is rarely needed again once the files are in sync.
     pub sync_cache_days: u32,
     pub thumbnail_cache_mb: u32,
+    /// Surveillance cameras' folders: the cache of a recording the camera
+    /// (or the share) deleted is kept this many days after NAVP first saw
+    /// it missing (a rolling cache; `engine::rolling_cache`).
+    pub surveillance_deleted_cache_days: u32,
+    /// Their recordings still there follow rules of their own
+    /// (`surveillance_cache_days`/`_mb`) rather than the general ones.
+    pub surveillance_cache_own: bool,
+    pub surveillance_cache_days: u32,
+    pub surveillance_cache_mb: u32,
     pub thumbnail_decoded_ram_mb: u32,
     pub thumbnail_frequency: ThumbnailFrequency,
     pub thumbnail_resolution: ThumbnailResolution,
@@ -1696,6 +1705,10 @@ impl Default for Settings {
             thumbnail_cache_days: 90,
             sync_cache_days: 30,
             thumbnail_cache_mb: 1024,
+            surveillance_deleted_cache_days: 3,
+            surveillance_cache_own: false,
+            surveillance_cache_days: 0,
+            surveillance_cache_mb: 10240,
             thumbnail_decoded_ram_mb: 256,
             thumbnail_frequency: ThumbnailFrequency::default(),
             thumbnail_resolution: ThumbnailResolution::default(),

@@ -5943,6 +5943,35 @@ impl PlayerView {
                             |t, v, _| t.settings.thumbnail_cache_mb = v, cx),
                     ))
                     .child(self.row(
+                        "Surveillance cameras: keep the cache of deleted recordings for",
+                        Some("Cameras delete their oldest recordings to make room. Their cache goes this long after NAVP first finds one missing; nothing counts as missing while the folder can't be reached."),
+                        self.choice("cam-deleted-days", [("1 day", 1), ("2 days", 2), ("3 days", 3), ("5 days", 5),
+                            ("1 week", 7), ("2 weeks", 14)].into_iter()
+                            .map(|(label, value)| (label.into(), value)).collect(), s.surveillance_deleted_cache_days,
+                            |t, v, _| t.settings.surveillance_deleted_cache_days = v, cx),
+                    ))
+                    .child(self.toggle_row(
+                        "cam-cache-global", "Surveillance cameras' recordings follow the rules above", None,
+                        !s.surveillance_cache_own,
+                        |t, _| t.settings.surveillance_cache_own = !t.settings.surveillance_cache_own, cx,
+                    ))
+                    .when(s.surveillance_cache_own, |d| {
+                        d.child(self.row(
+                            "Keep their unused thumbnails for", None,
+                            self.choice("cam-days", [("7 days", 7), ("14 days", 14), ("30 days", 30),
+                                ("90 days", 90), ("1 year", 365), ("While they exist", 0)].into_iter()
+                                .map(|(label, value)| (label.into(), value)).collect(), s.surveillance_cache_days,
+                                |t, v, _| t.settings.surveillance_cache_days = v, cx),
+                        ))
+                        .child(self.row(
+                            "Their maximum cache size", None,
+                            self.choice("cam-mb", [("1 GB", 1024), ("2 GB", 2048), ("5 GB", 5120),
+                                ("10 GB", 10240), ("20 GB", 20480), ("50 GB", 51200), ("Unlimited", 0)].into_iter()
+                                .map(|(label, value)| (label.into(), value)).collect(), s.surveillance_cache_mb,
+                                |t, v, _| t.settings.surveillance_cache_mb = v, cx),
+                        ))
+                    })
+                    .child(self.row(
                         "Decoded thumbnail RAM budget", Some(&preview_memory),
                         self.choice("thumb-ram-mb", [("64 MiB", 64), ("128 MiB", 128), ("256 MiB", 256),
                             ("512 MiB", 512), ("1 GiB", 1024), ("2 GiB", 2048), ("4 GiB", 4096), ("8 GiB", 8192)]

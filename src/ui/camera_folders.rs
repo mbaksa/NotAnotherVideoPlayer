@@ -31,6 +31,13 @@ pub(super) struct CameraFolders {
 const LOCAL_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 const NETWORK_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Every cameras' folder of the collection open (for the rolling cache).
+static ROOTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub(super) fn camera_roots() -> Vec<PathBuf> {
+    ROOTS.lock().map(|r| r.clone()).unwrap_or_default()
+}
+
 /// The sequence file of a cameras' folder, in NAVP's store.
 fn sequence_file(folder: &Path) -> PathBuf {
     let name = folder.file_name().map_or_else(|| "Cameras".into(), |n| n.to_string_lossy().into_owned());
@@ -121,6 +128,18 @@ impl PlayerView {
     /// since): its folder is read now and then all the same, so the open
     /// sequence takes in new recordings whatever plays (from `tick`).
     pub(super) fn camera_sequence_tick(&mut self, cx: &mut Context<Self>) {
+        let mut roots: Vec<PathBuf> = self
+            .playlist_library
+            .playlist_places()
+            .filter_map(|(_, place)| place.live.as_ref().filter(|l| l.cameras).map(|l| l.path.clone()))
+            .collect();
+        roots.sort();
+        roots.dedup();
+        if let Ok(mut kept) = ROOTS.lock()
+            && *kept != roots
+        {
+            *kept = roots;
+        }
         let Some(open) = self.sequence.as_ref().and_then(|s| s.source.clone()) else { return };
         if !self.is_camera_folder_sequence(&open) || self.camera_folders.reading {
             return;

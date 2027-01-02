@@ -1159,6 +1159,8 @@ pub struct Policy {
     pub mb: u32,
     /// For the audio synchronization data (`days` for everything else).
     pub sync_days: u32,
+    /// Surveillance cameras' folders' rolling cache.
+    pub cameras: Option<crate::engine::rolling_cache::CameraRule>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1176,7 +1178,9 @@ pub fn maintain(policy: &Policy, clear: bool) -> anyhow::Result<Stats> {
 }
 
 pub fn maintain_with_sync(policy: &Policy, clear: bool, clear_sync: bool) -> anyhow::Result<Stats> {
+    use crate::engine::rolling_cache::{Fate, Judge, source_of};
     let _guard = CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut judge = policy.cameras.as_ref().filter(|c| !c.roots.is_empty()).map(|c| Judge::new(c, &policy.directory));
     let mut entries = Vec::new();
     for (version, magic) in [
         ("v3", MAGIC),
@@ -1210,11 +1214,15 @@ pub fn maintain_with_sync(policy: &Policy, clear: bool, clear_sync: bool) -> any
                 continue;
             }
             let meta = file.metadata()?;
+            drop(file);
+            // Only when there are cameras' folders is each entry's source read.
+            let fate = judge.as_mut().map_or(Fate::Other, |j| j.fate(source_of(&entry.path()).as_deref()));
             entries.push((
                 meta.modified()?,
                 meta.len(),
                 entry.path(),
                 version == crate::engine::waveform::SYNC_DIRECTORY,
+                fate,
             ));
         }
     }
@@ -1225,12 +1233,21 @@ pub fn maintain_with_sync(policy: &Policy, clear: bool, clear_sync: bool) -> any
         sync_bytes: entries.iter().filter(|e| e.3).map(|e| e.1).sum(),
         sync_count: entries.iter().filter(|e| e.3).count(),
     };
+    // With rules of their own, the cameras' recordings are counted apart.
+    let own = policy.cameras.as_ref().and_then(|c| c.own);
+    let apart = |fate: Fate| own.is_some() && fate == Fate::Kept;
+    let mut general_bytes: u64 = entries.iter().filter(|e| !apart(e.4)).map(|e| e.1).sum();
+    let mut camera_bytes: u64 = entries.iter().filter(|e| apart(e.4)).map(|e| e.1).sum();
     let now = SystemTime::now();
-    for (modified, bytes, path, sync) in entries {
-        let days = if sync { policy.sync_days } else { policy.days };
-        let expired = days != 0
-            && now.duration_since(modified).unwrap_or_default() >= Duration::from_secs(u64::from(days) * 86400);
-        let oversized = policy.mb != 0 && stats.bytes > u64::from(policy.mb) * 1024 * 1024;
+    for (modified, bytes, path, sync, fate) in entries {
+        let (days, mb, total) = match own {
+            Some((days, mb)) if fate == Fate::Kept => (if sync { policy.sync_days } else { days }, mb, camera_bytes),
+            _ => (if sync { policy.sync_days } else { policy.days }, policy.mb, general_bytes),
+        };
+        let expired = fate == Fate::Expired
+            || days != 0
+                && now.duration_since(modified).unwrap_or_default() >= Duration::from_secs(u64::from(days) * 86400);
+        let oversized = mb != 0 && total > u64::from(mb) * 1024 * 1024;
         if clear || (clear_sync && sync) || (!clear_sync && (expired || oversized)) {
             match fs::remove_file(&path) {
                 Ok(()) => {}
@@ -1238,12 +1255,21 @@ pub fn maintain_with_sync(policy: &Policy, clear: bool, clear_sync: bool) -> any
                 Err(err) => return Err(err.into()),
             }
             stats.bytes = stats.bytes.saturating_sub(bytes);
+            if apart(fate) {
+                camera_bytes = camera_bytes.saturating_sub(bytes);
+            } else {
+                general_bytes = general_bytes.saturating_sub(bytes);
+            }
             stats.count -= 1;
             if sync {
                 stats.sync_bytes = stats.sync_bytes.saturating_sub(bytes);
                 stats.sync_count -= 1;
             }
         }
+    }
+    if let Some(mut judge) = judge {
+        judge.sweep_metadata();
+        judge.finish();
     }
     Ok(stats)
 }
@@ -1845,7 +1871,7 @@ mod tests {
                 .write(true)
                 .open(&sync_old)?
                 .set_modified(SystemTime::now() - Duration::from_secs(4 * 86400))?;
-            let policy = Policy { directory: root.clone(), days: 7, mb: 0, sync_days: 3 };
+            let policy = Policy { directory: root.clone(), days: 7, mb: 0, sync_days: 3, cameras: None };
             let stats = maintain(&policy, false)?;
             assert_eq!(stats.count, 2);
             assert_eq!(stats.sync_count, 1);

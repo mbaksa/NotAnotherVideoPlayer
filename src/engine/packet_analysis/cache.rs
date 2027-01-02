@@ -520,7 +520,7 @@ mod tests {
             let progress = waveform::Progress::default();
             assert_eq!(run(&progress)?, peaks);
             assert!(!progress.generating.load(Ordering::Relaxed));
-            let policy = Policy { directory: root.clone(), days: 0, mb: 0, sync_days: 0 };
+            let policy = Policy { directory: root.clone(), days: 0, mb: 0, sync_days: 0, cameras: None };
             let stats = maintain_with_sync(&policy, false, false)?;
             assert_eq!(stats.sync_count, 1);
             assert!(stats.sync_bytes > 32_000);
@@ -684,7 +684,7 @@ mod tests {
             assert_eq!(changed.report.packets.counts.payload_bytes, 32_000);
 
             use crate::engine::thumbnails::cache::{Policy, maintain};
-            let policy = Policy { directory: cache, days: 0, mb: 0, sync_days: 0 };
+            let policy = Policy { directory: cache, days: 0, mb: 0, sync_days: 0, cameras: None };
             assert_eq!(maintain(&policy, false)?.count, 2);
             assert_eq!(maintain(&policy, true)?.count, 0);
             assert!(source.is_file());
