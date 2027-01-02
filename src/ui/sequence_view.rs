@@ -960,6 +960,13 @@ impl SequencePlayback {
     /// those of them recording now (the chosen camera alone when none is).
     /// A surveillance cameras' sequence (laid out by their clocks), not one
     /// synchronized by sound.
+    /// Whether the sequence may be made a time frame of it (its length
+    /// chosen, moved along an overview strip): surveillance cameras, and
+    /// any sequence longer than a day (events over several days).
+    pub(super) fn offers_time_frame(&self) -> bool {
+        self.surveillance() || self.model.duration() - self.first_start() > DAY
+    }
+
     pub(super) fn surveillance(&self) -> bool {
         self.model.wall_clock.is_some() && self.model.reference.is_none()
     }
@@ -1737,7 +1744,7 @@ impl PlayerView {
         playback.arrangements = self.settings.sequence_grids.get(&playback.key).cloned().unwrap_or_default();
         playback.track_order = self.settings.sequence_track_order.get(&playback.key).cloned().unwrap_or_default();
         playback.set_rows();
-        if playback.surveillance() {
+        if playback.offers_time_frame() {
             // As chosen for it (0: every recording); a cameras' folder's
             // sequence starts at its last two days.
             let camera_folder = source.is_some_and(|p| self.is_camera_folder_sequence(p));
@@ -5262,8 +5269,9 @@ impl PlayerView {
                     },
                 ))
             })
-            // Surveillance: the days with recordings, to move the time frame to.
-            .when(seq.surveillance(), |d| {
+            // Surveillance (and long sequences with a clock): the days with
+            // recordings, to move the time frame to.
+            .when(seq.surveillance() || seq.offers_time_frame() && seq.model.wall_clock.is_some(), |d| {
                 d.child(
                     div()
                         .relative()
@@ -5291,9 +5299,9 @@ impl PlayerView {
                         ),
                 )
             })
-            // Surveillance: how much of the time up to the last recording
-            // the timeline shows, from a menu.
-            .when(seq.surveillance(), |d| {
+            // Surveillance and sequences longer than a day: how much of the
+            // time up to the last recording the timeline shows, from a menu.
+            .when(seq.offers_time_frame(), |d| {
                 d.child(
                     div()
                         .id("seq-window")

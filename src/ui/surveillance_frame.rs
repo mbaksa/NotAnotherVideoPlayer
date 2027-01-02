@@ -66,6 +66,13 @@ pub(super) fn parse_stamp(text: &str) -> Option<f64> {
     Some((days_from_civil(y, m, day) * 86_400 + h * 3600 + min * 60 + s) as f64)
 }
 
+/// A sequence's timecode without a clock, hours going past 24 (a frame
+/// a day long starts and ends at the same time of day): `31:11:24`.
+fn long_timecode(at: f64) -> String {
+    let s = at.max(0.0).floor() as i64;
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
 /// Seconds since 1970 (cameras' clock) as `YYYY-MM-DD hh:mm`.
 pub(super) fn format_stamp(at: f64) -> String {
     let at = at.round() as i64;
@@ -308,7 +315,10 @@ impl PlayerView {
     pub(super) fn sequence_overview_strip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let playhead = self.sequence_position();
         let t = self.theme;
-        let seq = self.sequence.as_mut().filter(|s| s.window.is_some() && s.model.wall_clock.is_some())?;
+        let seq = self.sequence.as_mut().filter(|s| s.window.is_some())?;
+        // Without a clock (a sequence of files joined end to end) there are
+        // no dates, midnights, moons or suns: only recordings and the frame.
+        let clock = seq.model.wall_clock.is_some();
         let (from, to) = seq.frame()?;
         let data = seq.overview_data();
         let (lo, hi) = seq.strip_range(&data);
@@ -329,7 +339,7 @@ impl PlayerView {
             [1i64, 2, 7, 14, 30, 61, 91].into_iter().find(|n| per_day * *n as f64 >= 44.0).unwrap_or(182)
         };
         let labels: Vec<AnyElement> = (first_day..=last_day)
-            .filter(|d| (d - first_day) % every == 0)
+            .filter(|d| clock && (d - first_day) % every == 0)
             .map(|d| {
                 let x = ((d as f64 * DAY - wall - lo) / whole).max(0.0) as f32;
                 let (_, m, day) = civil_from_days(d);
@@ -380,7 +390,12 @@ impl PlayerView {
                     )
                     .into_any_element()
             };
-            let (a, b) = (format_stamp(wall + from), format_stamp(wall + to));
+            let (a, b) = if clock {
+                (format_stamp(wall + from), format_stamp(wall + to))
+            } else {
+                let tc = seq.model.start_timecode;
+                (long_timecode(tc + from), long_timecode(tc + to))
+            };
             // Too close to stand side by side: the start's above the end's.
             let widths = (a.chars().count() + b.chars().count()) as f32 * 3.2 + 16.;
             let stacked = (f1 - f0) * w < widths + 6.;
@@ -413,7 +428,7 @@ impl PlayerView {
                 // A faint moon at each midnight and a sun at each noon,
                 // beneath everything else, where a day is wide enough.
                 let day_w = (DAY / whole) as f32 * w;
-                if day_w >= 16. {
+                if clock && day_w >= 16. {
                     let side = px((h - 2.).max(8.));
                     // Faintly colored: a blue moon, a yellow sun.
                     let moon = gpui::Hsla::from(gpui::rgb(0x5b8fe0)).opacity(0.5);
@@ -445,7 +460,7 @@ impl PlayerView {
                     });
                 }
                 // Midnights.
-                for d in first_day + 1..=last_day {
+                for d in (first_day + 1..=last_day).filter(|_| clock) {
                     let x = x_of(d as f64 * DAY - wall);
                     let line = Bounds::new(point(x, bounds.top()), size(px(1.), bounds.size.height));
                     window.paint_quad(fill(line, t.text_dim.opacity(0.25)));
