@@ -38,6 +38,17 @@ fn sequence_file(folder: &Path) -> PathBuf {
     dir.join(format!("{} cameras.otio", crate::navp_files::safe_file_name(&name)))
 }
 
+/// How long a recording must be left unchanged before it goes into the
+/// sequence.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether `path` holds something and hasn't changed for `SETTLED`.
+fn settled(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else { return false };
+    // A time ahead of this clock (a NAS's own) can't be judged: taken.
+    meta.len() > 0 && meta.modified().is_ok_and(|at| at.elapsed().map_or(true, |age| age >= SETTLED))
+}
+
 /// What the recordings are, as far as making the sequence goes.
 fn stamp(files: &[PathBuf]) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -170,8 +181,11 @@ impl PlayerView {
         let destination = output.clone();
         let _ = std::thread::Builder::new().name("camera-folder".into()).spawn(move || {
             super::background_priority::lower();
+            // A recording still being written (uploaded, copied) joins once
+            // it has stood still for a while: a later read makes it again.
+            let files: Vec<PathBuf> = files.into_iter().filter(|path| settled(path)).collect();
             let stamp = stamp(&files);
-            let result = if known == Some(stamp) && destination.exists() {
+            let result = if files.len() < 2 || known == Some(stamp) && destination.exists() {
                 Ok(None)
             } else {
                 // Written beside and moved over it, so an open sequence
