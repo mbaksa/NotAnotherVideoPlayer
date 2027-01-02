@@ -137,6 +137,11 @@ pub struct Calendar {
 /// opens above it.
 pub(super) static CALENDAR_BUTTON: std::sync::Mutex<Option<Bounds<Pixels>>> = std::sync::Mutex::new(None);
 
+/// The arrowheads at an edge of the overview strip with more days beyond:
+/// the space between them, and all three at their widest (from the edge).
+const ARROWHEAD_GAP: f32 = 2.;
+const ARROWHEADS_W: f32 = 4. + 3. * 7. + 2. * ARROWHEAD_GAP;
+
 /// The narrowest a day is drawn on the overview strip: with more days
 /// than fit, the strip shows a stretch of them and is dragged along
 /// (kinetic), instead of squeezing them.
@@ -411,6 +416,7 @@ impl PlayerView {
         let data = seq.overview_data();
         let (all_lo, all_hi) = seq.strip_range(&data);
         let (lo, hi) = seq.strip_view(all_lo, all_hi, (from, to));
+        let more_left = lo > all_lo + 1.0;
         let whole = (hi - lo).max(1.0);
         let gliding = seq.strip.glide.is_some();
         let panning = seq.strip.pan.is_some();
@@ -432,10 +438,14 @@ impl PlayerView {
         let labels: Vec<AnyElement> = (first_day..=last_day)
             .filter(|d| clock && (d - first_day) % every == 0)
             .filter_map(|d| {
-                let x = ((d as f64 * DAY - wall - lo) / whole).max(0.0) as f32;
+                let at = ((d as f64 * DAY - wall - lo) / whole) as f32;
+                let x = at.max(0.0);
                 if x >= 1.0 {
                     return None;
                 }
+                // A day begun before the stretch shown keeps its date at the
+                // left edge: past the arrowheads when there are more days.
+                let pad = if at < 0.0 && more_left { ARROWHEADS_W + 2. } else { 3. };
                 let (_, m, day) = civil_from_days(d);
                 const MONTHS: [&str; 12] =
                     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -443,7 +453,7 @@ impl PlayerView {
                     .absolute()
                     .top(px(1.))
                     .left(relative(x))
-                    .pl(px(3.))
+                    .pl(px(pad))
                     .text_size(px(9.))
                     .text_color(t.text_dim)
                     .whitespace_nowrap()
@@ -554,9 +564,9 @@ impl PlayerView {
                         }
                     });
                 }
-                // The frame going on beyond the strip's stretch: three faint
-                // arrowheads at that edge, pointing the way it goes.
-                let (ah, aw, gap) = ((h * 0.42).clamp(6., 12.), (h * 0.26).clamp(4., 7.), 2.);
+                // More days beyond the strip's stretch (dragged along): three
+                // faint arrowheads at that edge, pointing the way they are.
+                let (ah, aw, gap) = ((h * 0.42).clamp(6., 12.), (h * 0.26).clamp(4., 7.), ARROWHEAD_GAP);
                 let arrowheads = |window: &mut gpui::Window, right: bool| {
                     let mid = f32::from(bounds.top()) + h / 2.;
                     for k in 0..3 {
@@ -578,10 +588,10 @@ impl PlayerView {
                         }
                     }
                 };
-                if from < lo - 1.0 {
+                if more_left {
                     arrowheads(window, false);
                 }
-                if to > hi + 1.0 {
+                if hi < all_hi - 1.0 {
                     arrowheads(window, true);
                 }
                 // Midnights.
