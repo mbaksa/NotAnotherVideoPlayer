@@ -1392,6 +1392,9 @@ pub struct Settings {
     /// (or the share) deleted is kept this many days after NAVP first saw
     /// it missing (a rolling cache; `engine::rolling_cache`).
     pub surveillance_deleted_cache_days: u32,
+    /// How often a surveillance cameras' folder is read for new
+    /// recordings, in seconds; 0: every 5 s, every 30 s on a network share.
+    pub camera_folder_refresh_secs: u32,
     /// Their recordings still there follow rules of their own
     /// (`surveillance_cache_days`/`_mb`) rather than the general ones.
     pub surveillance_cache_own: bool,
@@ -1706,6 +1709,7 @@ impl Default for Settings {
             sync_cache_days: 30,
             thumbnail_cache_mb: 1024,
             surveillance_deleted_cache_days: 3,
+            camera_folder_refresh_secs: 0,
             surveillance_cache_own: false,
             surveillance_cache_days: 0,
             surveillance_cache_mb: 10240,

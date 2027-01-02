@@ -31,6 +31,13 @@ pub(super) struct CameraFolders {
 const LOCAL_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 const NETWORK_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The user's choice of how often cameras' folders are read (none:
+/// `LOCAL_EVERY`, or `NETWORK_EVERY` on a share).
+pub(super) fn chosen_refresh(settings: &crate::settings::Settings) -> Option<std::time::Duration> {
+    (settings.camera_folder_refresh_secs > 0)
+        .then(|| std::time::Duration::from_secs(u64::from(settings.camera_folder_refresh_secs)))
+}
+
 /// Every cameras' folder of the collection open (for the rolling cache).
 static ROOTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
@@ -156,7 +163,8 @@ impl PlayerView {
             self.camera_folders.watched = None;
             return;
         }
-        let every = if crate::playlist::live::is_network(&folder) { NETWORK_EVERY } else { LOCAL_EVERY };
+        let every = chosen_refresh(&self.settings)
+            .unwrap_or_else(|| if crate::playlist::live::is_network(&folder) { NETWORK_EVERY } else { LOCAL_EVERY });
         if self.camera_folders.watched.is_some_and(|at| at.elapsed() < every) {
             return;
         }
@@ -175,6 +183,26 @@ impl PlayerView {
             });
         })
         .detach();
+    }
+
+    /// Reads the cameras' folder now: the open sequence's, else the
+    /// playing playlist's (a linked folder of any kind).
+    pub(super) fn refresh_camera_folder_now(&mut self, cx: &mut Context<Self>) {
+        let open = self.sequence.as_ref().and_then(|s| s.source.clone());
+        let active = self.playlist_library.active_playlist_id();
+        let of_open = open.filter(|p| self.is_camera_folder_sequence(p)).and_then(|open| {
+            self.playlist_library.playlist_places().find_map(|(id, place)| {
+                let live = place.live.as_ref().filter(|l| l.cameras)?;
+                (sequence_file(&live.path) == open).then_some(id)
+            })
+        });
+        match of_open {
+            Some(id) if active != Some(id) => {
+                self.camera_folders.watched = None;
+                self.osd("Reading the cameras' folder", cx);
+            }
+            _ => self.refresh_linked_folder(cx),
+        }
     }
 
     fn keep_camera_sequence_of(

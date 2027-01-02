@@ -7286,6 +7286,31 @@ impl PlayerView {
                             .into_any_element(),
                     ))
                     .child(self.section("Surveillance cameras"))
+                    .child(self.row(
+                        "Look for new recordings",
+                        Some("How often a surveillance cameras' folder (a linked folder) is read while its playlist plays or its sequence is open. Automatic: every 5 seconds, every 30 seconds on a network share"),
+                        self.choice(
+                            "camera-refresh",
+                            [("Automatic", 0), ("Every 5 seconds", 5), ("Every 10 seconds", 10),
+                                ("Every 30 seconds", 30), ("Every minute", 60), ("Every 5 minutes", 300)]
+                                .into_iter().map(|(label, value)| (label.to_owned(), value)).collect(),
+                            s.camera_folder_refresh_secs,
+                            |t, v, cx| {
+                                t.settings.camera_folder_refresh_secs = v;
+                                t.settings.save();
+                                // The new pace from now on.
+                                t.live_watch = Default::default();
+                                cx.notify();
+                            },
+                            cx,
+                        ),
+                    ))
+                    .child(self.row(
+                        "Read the cameras' folder now", None,
+                        self.text_button("camera-refresh-now", "Read now", false, |t, _, _, cx| {
+                            t.refresh_camera_folder_now(cx);
+                        }, cx).into_any_element(),
+                    ))
                     .child(self.toggle_row(
                         "surveillance-sequence",
                         "Play recordings as sequences",

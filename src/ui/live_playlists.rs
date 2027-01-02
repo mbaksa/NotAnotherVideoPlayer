@@ -227,6 +227,7 @@ impl PlayerView {
         if self.live_watch.busy || !self.playlist_library.writable {
             return;
         }
+        let refresh = super::camera_folders::chosen_refresh(&self.settings);
         let watch = &mut self.live_watch;
         // The system's word that it changed reads it whatever its time says.
         let mut known = watch.stamp;
@@ -263,7 +264,12 @@ impl PlayerView {
                         // The watch sees the folder's own entries only: a
                         // flattened one is looked at every few seconds.
                         let native = if network || folder.flatten { None } else { FolderWatch::new(&path) };
-                        (if network { NETWORK_EVERY } else { LOCAL_EVERY }, native)
+                        let every = match refresh {
+                            Some(every) if folder.cameras => every,
+                            _ if network => NETWORK_EVERY,
+                            _ => LOCAL_EVERY,
+                        };
+                        (every, native)
                     });
                     // Flattened: a change in a subfolder leaves the folder's time.
                     if known.is_some() && !folder.flatten && live::changed_at(&path) == known {
@@ -539,6 +545,7 @@ impl PlayerView {
             M::action("Surveillance cameras: one sequence by time", move |this, _, cx| {
                 this.set_camera_folder(id, !cameras, cx)
             })
+            .icon(super::super::icons::Icon::SurveillanceCamera)
             .checked(cameras)
             .enabled(writable),
         );
