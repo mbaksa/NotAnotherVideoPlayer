@@ -427,6 +427,9 @@ const CLIP_END: f64 = 0.04;
 /// the wait is this long: shorter ones just hold the last picture, which
 /// distracts less.
 const DIM_AFTER: Duration = Duration::from_millis(200);
+/// The longest the grid's new layout waits for its streams' pictures
+/// (see `layout_wait`).
+const LAYOUT_WAIT_MAX: Duration = Duration::from_millis(700);
 /// The longest a jump waits for the cameras' pictures (see `hold`).
 const HOLD_MAX: Duration = Duration::from_secs(3);
 
@@ -600,6 +603,12 @@ pub(super) struct SequencePlayback {
     pub grid: bool,
     /// In the grid, the chosen camera large and the others small.
     pub focus: bool,
+    /// While the grid's new layout waits for the streams it asks for
+    /// (adaptive quality: a camera made small or large opens its other
+    /// stream): since when, and the camera large on screen meanwhile.
+    /// The old layout stays until every camera's first picture from its
+    /// new stream is there, so no cell shows the other stream's picture.
+    layout_wait: Option<(Instant, Option<usize>)>,
     /// Each camera's playback measured ("Show extended info").
     pub live: std::collections::HashMap<usize, super::live_info::LiveMeter>,
     /// In the grid, only the cameras recording now (`recording`, kept by
@@ -827,6 +836,7 @@ impl SequencePlayback {
             pointer_camera: None,
             grid: false,
             focus: false,
+            layout_wait: None,
             live: std::collections::HashMap::new(),
             recording_only: false,
             arrangements: Default::default(),
@@ -885,6 +895,20 @@ impl SequencePlayback {
     /// The camera the main picture shows.
     pub(super) fn shown_camera(&self) -> Option<usize> {
         self.shown
+    }
+
+    /// The camera the grid's layout makes large (focus key): asked for.
+    fn large_target(&self) -> Option<usize> {
+        (self.grid && self.focus).then_some(self.active)
+    }
+
+    /// The camera the grid shows large now: the one asked for, or while
+    /// its streams open, the one before (`layout_wait`).
+    fn large_shown(&self) -> Option<usize> {
+        match self.layout_wait {
+            Some((_, large)) => large,
+            None => self.large_target(),
+        }
     }
 
     fn low_for(&self, camera: Option<usize>) -> bool {
@@ -2681,6 +2705,40 @@ impl PlayerView {
 
     /// Starts playing after a jump (see `hold`) once every camera shows its
     /// picture there, or after [`HOLD_MAX`] (a file that brings none).
+    /// The grid's layout changed (`before`: the camera large on screen
+    /// until now): when that makes adaptive quality open other streams,
+    /// the old layout stays until their pictures come
+    /// (`sequence_release_layout`).
+    fn sequence_layout_changed(&mut self, before: Option<usize>, cx: &mut Context<Self>) {
+        let (quality, low_cells) = (self.settings.stream_quality, self.settings.adaptive_low_cells);
+        let Some(seq) = self.sequence.as_mut() else { return };
+        if seq.layout_wait.is_none()
+            && seq.grid
+            && before != seq.large_target()
+            && seq.quality_differs(quality, low_cells)
+        {
+            seq.layout_wait = Some((Instant::now(), before));
+        }
+        self.sequence_tick(cx);
+    }
+
+    /// The grid's new layout once every camera shows a picture from the
+    /// stream it asks for (or after `LAYOUT_WAIT_MAX`).
+    fn sequence_release_layout(&mut self, cx: &mut Context<Self>) {
+        let (quality, low_cells) = (self.settings.stream_quality, self.settings.adaptive_low_cells);
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some((since, _)) = seq.layout_wait else { return };
+        let ready = |lane: &Lane| lane.loaded.is_none() || lane.awaiting.is_none();
+        let all = !seq.quality_differs(quality, low_cells)
+            && ready(&seq.video)
+            && seq.tiles.iter().all(|tile| ready(&tile.lane));
+        if all || since.elapsed() > LAYOUT_WAIT_MAX || !seq.grid {
+            log::debug!("sequence: grid layout after {:.0} ms", since.elapsed().as_secs_f64() * 1000.0);
+            seq.layout_wait = None;
+            cx.notify();
+        }
+    }
+
     fn sequence_release_hold(&mut self) {
         let Some(seq) = self.sequence.as_ref() else { return };
         let Some(since) = seq.hold else { return };
@@ -2761,7 +2819,7 @@ impl PlayerView {
                 });
             }
         }
-        let focus = seq.focus.then(|| cell(seq.active)).flatten();
+        let focus = seq.large_shown().and_then(cell);
         Some(super::picture::Grid {
             cells: cameras.len(),
             tiles,
@@ -3017,8 +3075,18 @@ impl PlayerView {
 
     /// The grid's large cell, if the chosen camera is shown large.
     pub(super) fn sequence_grid_focus(&self) -> Option<usize> {
-        let seq = self.sequence.as_ref().filter(|s| s.grid && s.focus)?;
-        seq.grid_cameras().iter().position(|c| *c == seq.active)
+        let seq = self.sequence.as_ref().filter(|s| s.grid)?;
+        let large = seq.large_shown()?;
+        seq.grid_cameras().iter().position(|c| *c == large)
+    }
+
+    /// The grid's large cell as asked for: the cameras' pictures are made
+    /// for it while the old layout still shows (`layout_wait`), so the
+    /// first ones of the new layout fit their cells.
+    pub(super) fn sequence_grid_focus_target(&self) -> Option<usize> {
+        let seq = self.sequence.as_ref().filter(|s| s.grid)?;
+        let large = seq.large_target()?;
+        seq.grid_cameras().iter().position(|c| *c == large)
     }
 
     /// The chosen camera large, the others small in a corner (or back to equal cells).
@@ -3305,7 +3373,7 @@ impl PlayerView {
     /// arranged (not one large, nor only those recording).
     pub(super) fn sequence_grid_menu(&self, at: gpui::Point<Pixels>) -> Option<Vec<super::menu::MenuItem>> {
         use super::menu::MenuItem as M;
-        let seq = self.sequence.as_ref().filter(|s| s.grid && !s.focus && !s.recording_only)?;
+        let seq = self.sequence.as_ref().filter(|s| s.grid && s.large_shown().is_none() && !s.recording_only)?;
         let arranged = self.sequence_current_arrangement()?;
         let shape = (arranged.cols as usize, arranged.rows as usize);
         let cell = super::picture::cell_at(self.video_bounds.get(), shape, at)?;
@@ -3358,12 +3426,14 @@ impl PlayerView {
         if seq.cameras.get(seq.active).is_none_or(|c| c.video.is_none()) {
             return self.osd("The chosen track has no pictures", cx);
         }
+        let before = seq.large_shown();
         seq.focus = !(seq.grid && seq.focus);
         self.settings.sequence_grid_focus = seq.focus;
         let focus = seq.focus;
         if !seq.grid {
             return self.sequence_toggle_grid(cx);
         }
+        self.sequence_layout_changed(before, cx);
         self.osd(if focus { "Chosen camera large" } else { "All cameras alike" }, cx);
         cx.notify();
     }
@@ -3860,6 +3930,7 @@ impl PlayerView {
             self.program_camera_chosen(index, t, cx);
         }
         let Some(seq) = self.sequence.as_mut() else { return };
+        let before = seq.large_shown();
         seq.active = index;
         // Its lane in sight.
         let rows_h = Self::sequence_rows_h(seq, lane);
@@ -3873,6 +3944,7 @@ impl PlayerView {
             if !self.program_switching {
                 self.osd(format!("Camera {} · {name}{note}", index + 1), cx);
             }
+            self.sequence_layout_changed(before, cx);
             self.sequence_tick(cx);
             cx.notify();
             return;
@@ -4538,6 +4610,7 @@ impl PlayerView {
         {
             self.sequence_seek_exact(t, cx);
         }
+        self.sequence_release_layout(cx);
         self.sequence_release_hold();
         self.sequence_frame_tick();
         self.sequence_measure_live();

@@ -785,6 +785,7 @@ impl PlayerView {
         let chosen = self.sequence.as_ref().map(|s| s.active);
         let heard = self.sequence_heard_camera();
         let grid_focus = self.sequence_grid_focus();
+        let grid_focus_target = self.sequence_grid_focus_target();
         let full_single = self.settings.full_resolution_single;
         // Adaptive: only the cameras that may be shown large (the chosen one,
         // the one the pointer is on) are prepared at full resolution.
@@ -870,7 +871,15 @@ impl PlayerView {
                 if grid_n > 0 {
                     // Each camera of the grid is shown at its cell's size.
                     for (i, setter) in grid_setters.iter().enumerate() {
-                        let cell = device(super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i).size);
+                        // Made for the layout asked for, while the one before
+                        // still shows (`layout_wait`): the larger of the two
+                        // cells, so no picture is blown up in either.
+                        let cell = {
+                            let shown = device(super::picture::grid_cell(b, grid_n, grid_focus, grid_inset, i).size);
+                            let asked =
+                                device(super::picture::grid_cell(b, grid_n, grid_focus_target, grid_inset, i).size);
+                            if shown.0 * shown.1 > asked.0 * asked.1 { shown } else { asked }
+                        };
                         let k = grid_zooms.get(i).copied().unwrap_or(1.0);
                         let cell = ((cell.0 as f32 * k).round() as u32, (cell.1 as f32 * k).round() as u32);
                         if cell.0 > 16 && cell.1 > 16 {
