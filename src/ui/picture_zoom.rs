@@ -157,10 +157,15 @@ impl PlayerView {
         let was = self.zoom_of(target);
         match (target, self.sequence.as_mut()) {
             (Target::Camera(camera), Some(seq)) => {
-                if zoom == NONE {
-                    seq.zooms.remove(&camera);
-                } else {
-                    seq.zooms.insert(camera, zoom);
+                // Linked: every camera alike.
+                let cameras: Vec<usize> =
+                    if self.settings.link_camera_zoom { (0..seq.cameras.len()).collect() } else { vec![camera] };
+                for camera in cameras {
+                    if zoom == NONE {
+                        seq.zooms.remove(&camera);
+                    } else {
+                        seq.zooms.insert(camera, zoom);
+                    }
                 }
                 // A camera zoomed in plays its main stream (`low_for`):
                 // `sequence_tick` sees the stream differ and seeks it.
@@ -355,11 +360,49 @@ impl PlayerView {
     }
 
     /// The zoom button's label: the chosen picture's zoom, shown while any
-    /// picture on screen is zoomed (none while all are whole).
+    /// picture on screen is zoomed (none while all are whole), and always
+    /// in a multicam sequence.
     pub(super) fn zoom_label(&self) -> Option<String> {
-        let any = self.zoom_shown().into_iter().any(|t| (self.zoom_of(t).scale - 1.0).abs() > 0.001);
+        let any = self.sequence.is_some()
+            || self.zoom_shown().into_iter().any(|t| (self.zoom_of(t).scale - 1.0).abs() > 0.001);
         let own = self.zoom_of(self.zoom_target()).scale;
         any.then(|| format!("{:.0}%", own * 100.0))
+    }
+
+    /// The zoom button's menu (right-click): sizes for the chosen picture
+    /// (below 100% not for surveillance cameras), and in a sequence the
+    /// cameras zoomed together.
+    pub(super) fn zoom_menu(&self) -> Vec<super::menu::MenuItem> {
+        use super::menu::MenuItem as M;
+        let surveillance = self.sequence.as_ref().is_some_and(|s| s.surveillance());
+        let now = self.zoom_of(self.zoom_target()).scale;
+        let sizes: &[f32] = if surveillance { &[1.0, 1.5, 2.0, 3.0, 4.0] } else { &[0.25, 0.5, 1.0, 1.5, 2.0, 4.0] };
+        let mut items: Vec<M> = sizes
+            .iter()
+            .map(|&z| {
+                M::action(format!("{:.0}%", z * 100.0), move |this, _, cx| this.zoom_to(z, cx))
+                    .selected((now - z).abs() < 0.005)
+            })
+            .collect();
+        if self.sequence.is_some() {
+            let linked = self.settings.link_camera_zoom;
+            items.push(M::Separator);
+            items.push(M::action("Link cameras", move |this, _, cx| this.toggle_zoom_link(cx)).checked(linked));
+        }
+        items
+    }
+
+    /// Cameras zoomed together, or each on its own again; linking gives
+    /// every camera the chosen one's zoom.
+    fn toggle_zoom_link(&mut self, cx: &mut Context<Self>) {
+        self.settings.link_camera_zoom = !self.settings.link_camera_zoom;
+        self.settings.save();
+        if self.settings.link_camera_zoom {
+            let target = self.zoom_target();
+            let zoom = self.zoom_of(target);
+            self.set_zoom_of(target, zoom, cx);
+        }
+        cx.notify();
     }
 
     /// The zoom button: the chosen picture whole again; when it is, every

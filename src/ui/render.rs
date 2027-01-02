@@ -2688,8 +2688,13 @@ impl PlayerView {
                         }))
                         .into_any_element()
                 }
-                BarControl::Zoom => div()
+                BarControl::Zoom => {
+                    let place = Rc::new(Cell::new(Bounds::default()));
+                    let measured = place.clone();
+                    div()
                     .id("btn-zoom")
+                    .relative()
+                    .child(canvas(move |b, _, _| measured.set(b), |_, _, _, _| {}).absolute().size_full())
                     .flex()
                     .flex_none()
                     .items_center()
@@ -2707,13 +2712,26 @@ impl PlayerView {
                     .child(super::widgets::icon(Icon::PictureZoom, px(15.), t.accent))
                     .child(zoom_label.clone().unwrap_or_default())
                     .tooltip(tooltip(
-                        "The chosen picture's zoom · click: it whole (when whole, every picture) · Ctrl+wheel zooms around the pointer, dragging the \
+                        "The chosen picture's zoom · click: it whole (when whole, every picture) · right-click: sizes, link cameras · Ctrl+wheel zooms around the pointer, dragging the \
                          picture or its overview moves it"
                             .to_owned(),
                         t,
                     ))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_button(cx)))
-                    .into_any_element(),
+                    // Sizes, and linking the cameras: a menu above the button.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let b = place.get();
+                            this.open_menu(this.zoom_menu(), point(b.left(), b.top() - px(4.)), None, cx);
+                            if let Some(menu) = this.menu.as_mut() {
+                                menu.above = true;
+                            }
+                        }),
+                    )
+                    .into_any_element()
+                }
                 BarControl::Speed => div()
                     .id("speed")
                     .flex()

@@ -936,7 +936,7 @@ impl SequencePlayback {
     /// those of them recording now (the chosen camera alone when none is).
     /// A surveillance cameras' sequence (laid out by their clocks), not one
     /// synchronized by sound.
-    fn surveillance(&self) -> bool {
+    pub(super) fn surveillance(&self) -> bool {
         self.model.wall_clock.is_some() && self.model.reference.is_none()
     }
 

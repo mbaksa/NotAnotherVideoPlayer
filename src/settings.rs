@@ -1037,6 +1037,9 @@ pub struct Settings {
     pub scroll_action_silent: ScrollAction,
     /// The wheel over a multicam sequence (surveillance cameras too).
     pub scroll_action_multicam: ScrollAction,
+    /// A sequence's cameras zoomed together: the same zoom and place in
+    /// the picture (`ui/picture_zoom.rs`).
+    pub link_camera_zoom: bool,
     pub show_playlist: bool,
     /// The playlist (and the collection panel) in a window of its own.
     pub playlist_in_window: bool,
@@ -1540,6 +1543,7 @@ impl Default for Settings {
             scroll_action: ScrollAction::Volume,
             scroll_action_silent: ScrollAction::Zoom,
             scroll_action_multicam: ScrollAction::Zoom,
+            link_camera_zoom: false,
             show_playlist: false,
             playlist_in_window: false,
             playlist_window_size: None,
