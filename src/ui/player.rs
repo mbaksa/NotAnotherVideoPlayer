@@ -8329,9 +8329,9 @@ impl PlayerView {
         self.open_sources(sources, window, cx);
     }
 
-    /// Files dropped onto the picture: played in the "Recent" playlist,
-    /// never added to the playlist open (dropped onto the playlist, they
-    /// go into it).
+    /// Files dropped onto the picture or opened (Open File, Open Folder):
+    /// played in the "Recent" playlist, never added to the playlist open
+    /// (dropped onto the playlist, they go into it).
     pub(super) fn open_dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let subtitles = paths.len() == 1
             && self.player.is_active()
@@ -8345,6 +8345,15 @@ impl PlayerView {
             self.settings.last_dir = Some(d.to_path_buf());
         }
         let sources = playlist::expand_paths(&paths);
+        self.open_in_recent(sources, window, cx);
+    }
+
+    /// Media opened by hand (a file, folder, URL or disc): played in the
+    /// "Recent" playlist; whoever wants it in the playlist open adds it there.
+    pub(super) fn open_in_recent(&mut self, sources: Vec<MediaSource>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reject_pending_history_edit(cx) {
+            return;
+        }
         for src in &sources {
             self.settings.recent_places.remove(&src.key());
         }
@@ -9851,7 +9860,7 @@ impl PlayerView {
                         v.player.add_subtitle_file(&paths[0]);
                         v.remember_subtitles(true);
                     } else {
-                        v.open_paths(paths, window, cx);
+                        v.open_dropped(paths, window, cx);
                     }
                 });
             }

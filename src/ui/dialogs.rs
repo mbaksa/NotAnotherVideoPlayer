@@ -478,7 +478,7 @@ impl PlayerView {
                 let t = text.trim().to_string();
                 if !t.is_empty() {
                     self.close_dialog(window, cx);
-                    self.open_sources(vec![playlist::source_for_arg(&t)], window, cx);
+                    self.open_in_recent(vec![playlist::source_for_arg(&t)], window, cx);
                 }
             }
             "playlist_item_title" => {
@@ -8507,11 +8507,8 @@ impl PlayerView {
                             return;
                         }
                         this.close_dialog(w, cx);
-                        this.save_current_position();
-                        this.invalidate_untracked_playlist_edit();
-                        this.playlist.clear();
                         let sources = files.iter().map(|f| engine::MediaSource::File(f.clone())).collect();
-                        this.open_sources(sources, w, cx);
+                        this.open_in_recent(sources, w, cx);
                     },
                     cx,
                 ));

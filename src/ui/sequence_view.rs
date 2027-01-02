@@ -5585,6 +5585,10 @@ impl PlayerView {
                     .on_mouse_down(MouseButton::Right, {
                         let name = camera.name.clone();
                         let applause = camera.video.is_none() && camera.name.starts_with("Applause · ");
+                        // A track with sound (not applause, nor a surveillance
+                        // camera's: no audience) can have its applause found.
+                        let find_applause =
+                            !applause && camera.audio.is_some() && seq.source.is_some() && !seq.surveillance();
                         let reordered = !seq.track_order.is_empty();
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
@@ -5594,6 +5598,13 @@ impl PlayerView {
                                 })
                                 .enabled(reordered),
                             ];
+                            if find_applause {
+                                items.push(super::menu::MenuItem::Separator);
+                                items.push(super::menu::MenuItem::action(
+                                    "Make applause track",
+                                    move |this, window, cx| this.make_applause_track_from(i, None, window, cx),
+                                ));
+                            }
                             if applause {
                                 let name = name.clone();
                                 items.push(super::menu::MenuItem::Separator);
@@ -6481,22 +6492,12 @@ impl PlayerView {
     /// The sequence's tools menu (the "…" at the end of its header).
     pub(super) fn open_sequence_processes(&mut self, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let Some(seq) = self.sequence.as_ref() else { return };
-        let applause = seq.source.is_some() && seq.cameras.get(seq.active).is_some_and(|c| c.audio.is_some());
         let cameras_folder = seq.source.as_deref().is_some_and(|p| self.is_camera_folder_sequence(p));
         let mut items = Vec::new();
         if cameras_folder {
             items.push(super::menu::MenuItem::action("Read the cameras' folder now", |this, _, cx| {
                 this.refresh_camera_folder_now(cx)
             }));
-        }
-        // Surveillance cameras have no audience to hear.
-        if !seq.surveillance() {
-            items.push(
-                super::menu::MenuItem::action("Make applause track", |this, window, cx| {
-                    this.make_applause_track(window, cx)
-                })
-                .enabled(applause),
-            );
         }
         if items.is_empty() {
             return;

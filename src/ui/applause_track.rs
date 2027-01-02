@@ -33,11 +33,6 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn make_applause_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active) = self.sequence.as_ref().map(|s| s.active) else { return };
-        self.make_applause_track_from(active, None, window, cx);
-    }
-
     /// The applause in camera `index`'s sound, or in one channel of it
     /// (`channel`, with its label), as a track of its own.
     pub(super) fn make_applause_track_from(
