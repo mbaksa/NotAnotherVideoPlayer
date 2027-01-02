@@ -340,20 +340,21 @@ impl PlayerView {
         }
     }
 
-    /// The zoom button's label: the chosen picture's zoom, else the
-    /// furthest any picture on screen is zoomed (none while all are whole).
+    /// The zoom button's label: the chosen picture's zoom, shown while any
+    /// picture on screen is zoomed (none while all are whole).
     pub(super) fn zoom_label(&self) -> Option<String> {
+        let any = self.zoom_shown().into_iter().any(|t| (self.zoom_of(t).scale - 1.0).abs() > 0.001);
         let own = self.zoom_of(self.zoom_target()).scale;
-        let scale = if (own - 1.0).abs() > 0.001 {
-            own
-        } else {
-            self.zoom_shown().into_iter().map(|t| self.zoom_of(t).scale).fold(1.0, f32::max)
-        };
-        ((scale - 1.0).abs() > 0.001).then(|| format!("{:.0}%", scale * 100.0))
+        any.then(|| format!("{:.0}%", own * 100.0))
     }
 
-    /// The zoom button: every picture on screen whole again.
-    pub(super) fn zoom_reset_shown(&mut self, cx: &mut Context<Self>) {
+    /// The zoom button: the chosen picture whole again; when it is, every
+    /// picture on screen.
+    pub(super) fn zoom_button(&mut self, cx: &mut Context<Self>) {
+        let target = self.zoom_target();
+        if (self.zoom_of(target).scale - 1.0).abs() > 0.001 {
+            return self.set_zoom_of(target, NONE, cx);
+        }
         for target in self.zoom_shown() {
             self.set_zoom_of(target, NONE, cx);
         }

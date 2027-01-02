@@ -30,6 +30,8 @@ pub const VOLUME_TEXT: f32 = 44.0;
 /// The time to the frame (`time_readout.rs`): room for
 /// `hh:mm:ss:ff [1234567]`.
 pub const TIME: f32 = 150.0;
+/// The zoom button: its icon and the zoom ("1600%").
+pub const ZOOM: f32 = 66.0;
 /// Narrowest window allowed even with hardly any controls.
 const MIN_WINDOW_WIDTH: f32 = 420.0;
 
@@ -38,6 +40,7 @@ pub fn width(c: BarControl) -> f32 {
     match c {
         BarControl::Speed => SPEED_LABEL + SPEED_SLIDER,
         BarControl::Time => TIME,
+        BarControl::Zoom => ZOOM,
         BarControl::Volume => VOLUME_LEAD + BUTTON + GAP + VOLUME_SLIDER + GAP + VOLUME_TEXT_LEAD + VOLUME_TEXT,
         _ => BUTTON,
     }

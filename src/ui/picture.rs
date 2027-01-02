@@ -515,8 +515,10 @@ fn paint_frame(
 
 /// A zoomed picture's overview (`picture_zoom::overview_rect`): the whole
 /// picture, small, with the part shown outlined.
+#[allow(clippy::too_many_arguments)]
 fn paint_overview(
     window: &mut Window,
+    cx: &mut gpui::App,
     b: Bounds<Pixels>,
     img: Arc<RenderImage>,
     (fsize, shape): ((u32, u32), f64),
@@ -557,6 +559,23 @@ fn paint_overview(
     let mut edge = gpui::outline(frame, gpui::rgba(0xffffff40), gpui::BorderStyle::Solid);
     edge.border_widths = (1.).into();
     window.paint_quad(edge);
+    // How far in, under it at its right.
+    let label = format!("{:.0}%", zoom.scale * 100.0);
+    let font = gpui::Font { weight: gpui::FontWeight::SEMIBOLD, ..gpui::font(".SystemUIFont") };
+    let run = gpui::TextRun {
+        len: label.len(),
+        font,
+        color: gpui::white(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let (text_size, h) = (px(11.), px(16.));
+    let line = window.text_system().shape_line(label.into(), text_size, &[run], None);
+    let w = line.width + px(8.);
+    let at = Bounds::new(point(frame.right() - w, frame.bottom() + px(3.)), size(w, h));
+    window.paint_quad(gpui::fill(at, gpui::rgba(0x000000a6)).corner_radii(px(3.)));
+    let _ = line.paint(point(at.left() + px(4.), at.top()), h, window, cx);
 }
 
 impl Render for Picture {
@@ -577,7 +596,7 @@ impl Render for Picture {
         let dimmed = self.dimmed;
         canvas(
             |_, _, _| (),
-            move |_, _, window, _| {
+            move |_, _, window, cx| {
                 let b = area.get();
                 if b.size.width <= px(0.) || b.size.height <= px(0.) {
                     return;
@@ -601,7 +620,7 @@ impl Render for Picture {
                             let under = tile.backdrop.map(|b| (b, checker.as_ref()));
                             let zoom = tile.zoom;
                             paint_frame(window, cell, frame.clone(), size, pad, (Aspect::Auto, zoom), under, tile.look);
-                            paint_overview(window, cell, frame, size, pad, (Aspect::Auto, zoom), tile.look);
+                            paint_overview(window, cx, cell, frame, size, pad, (Aspect::Auto, zoom), tile.look);
                             if let Some(glass) = tile.glass.clone() {
                                 let scale = window.scale_factor();
                                 let r = picture_rect(
@@ -643,7 +662,7 @@ impl Render for Picture {
                 let Some(img) = frame else { return };
                 let under = backdrop.map(|b| (b, checker.as_ref()));
                 paint_frame(window, b, img.clone(), (fsize, shape), pad, (aspect, zoom), under, look);
-                paint_overview(window, b, img, (fsize, shape), pad, (aspect, zoom), look);
+                paint_overview(window, cx, b, img, (fsize, shape), pad, (aspect, zoom), look);
                 if let Some(glass) = glass {
                     let r = picture_rect(b, fsize, shape, aspect, zoom, window.scale_factor());
                     paint_glass(window, (r, b), glass, streaks.as_ref(), glass_area.get(), darken);

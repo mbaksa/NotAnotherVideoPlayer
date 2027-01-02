@@ -2692,8 +2692,7 @@ impl PlayerView {
                     .items_center()
                     .justify_center()
                     .h(px(super::bar::BUTTON))
-                    .min_w(px(super::bar::BUTTON))
-                    .px_1()
+                    .w(px(super::bar::ZOOM))
                     .rounded(px(7.))
                     .cursor_pointer()
                     .text_size(px(11.))
@@ -2701,14 +2700,16 @@ impl PlayerView {
                     .text_color(t.accent)
                     .hover(|s| s.bg(t.hover))
                     .active(|s| s.bg(t.pressed))
+                    .gap(px(3.))
+                    .child(super::widgets::icon(Icon::PictureZoom, px(15.), t.accent))
                     .child(zoom_label.clone().unwrap_or_default())
                     .tooltip(tooltip(
-                        "Zoomed in · click: every picture whole · Ctrl+wheel zooms around the pointer, dragging the \
+                        "The chosen picture's zoom · click: it whole (when whole, every picture) · Ctrl+wheel zooms around the pointer, dragging the \
                          picture or its overview moves it"
                             .to_owned(),
                         t,
                     ))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_reset_shown(cx)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_button(cx)))
                     .into_any_element(),
                 BarControl::Speed => div()
                     .id("speed")
@@ -6644,14 +6645,21 @@ impl PlayerView {
                     .when(!single, |d| {
                         d.on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
+                            cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                                 // Keys go to the player, not a playlist focused before.
                                 window.focus(&this.focus);
                                 cx.stop_propagation();
+                                // A zoomed camera is dragged (or its overview pointed).
+                                this.zoom_hold = None;
+                                this.zoom_press(ev.position, window, cx);
                             }),
                         )
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             cx.stop_propagation();
+                            // Dragged, not clicked.
+                            if this.zoom_release() {
+                                return;
+                            }
                             if ev.click_count() > 1 {
                                 // A double click goes to and from fullscreen, as on any picture.
                                 if this.settings.double_click_fullscreen {
