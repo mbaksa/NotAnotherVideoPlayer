@@ -723,6 +723,11 @@ pub fn run_decoder(ctx: Arc<SessionCtx>, mut dec: Decoder, info: StreamInfo, sto
             settings_gen = now_gen;
             cfg = config();
         }
+        if cfg_check.is_multiple_of(30) && cfg.upscaler.needs_libplacebo() {
+            // A picture that may be enlarged any moment (a grid camera made
+            // large): the device stays, as opening it stalls it 0.5 s.
+            super::upscale::keep_alive();
+        }
         let adj = geometry.with_picture(&cfg.picture);
         saw_interlaced |= frame.raw().flags & ff::AV_FRAME_FLAG_INTERLACED as c_int != 0;
         let t = ctx.controls.decode_size();

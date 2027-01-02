@@ -594,12 +594,32 @@ unsafe fn without_queue_sync(buf: *mut ff::AVBufferRef) -> *mut ff::AVBufferRef 
     }
 }
 
-/// Closes the Vulkan device once no filter has held it for `idle` (call it
-/// every second or so). It is tens of MB of driver memory.
+/// When a video last played that a GPU upscaler may enlarge (ms since
+/// `EPOCH`, 0: none yet).
+static WANTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EPOCH: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+
+/// A video is playing that a GPU upscaler may enlarge whenever its size
+/// grows (a grid camera shown large, a zoom): the device is kept open (and
+/// made, if it isn't), since opening it when the picture grows stalls that
+/// picture half a second.
+pub fn keep_alive() {
+    let ms = EPOCH.elapsed().as_millis() as u64;
+    WANTED_AT.store(ms.max(1), std::sync::atomic::Ordering::Relaxed);
+    if matches!(DEVICE.try_lock().as_deref(), Some(Slot::Untried)) {
+        prewarm_device();
+    }
+}
+
+/// Closes the Vulkan device once no filter has held it, nor a video wanted
+/// it, for `idle` (call it every second or so). It is tens of MB of driver
+/// memory.
 pub fn release_idle(idle: std::time::Duration) {
     let Some(mut slot) = DEVICE.try_lock() else { return };
     let Slot::Ready(d, used) = &mut *slot else { return };
-    if unsafe { ff::av_buffer_get_ref_count(d.0) } > 1 {
+    let wanted = WANTED_AT.load(std::sync::atomic::Ordering::Relaxed);
+    let wanted_lately = wanted != 0 && EPOCH.elapsed().as_millis() as u64 - wanted < 5_000;
+    if wanted_lately || unsafe { ff::av_buffer_get_ref_count(d.0) } > 1 {
         *used = std::time::Instant::now();
     } else if used.elapsed() >= idle {
         log::debug!("upscale: closing the idle Vulkan device");
