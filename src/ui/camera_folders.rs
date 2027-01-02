@@ -134,7 +134,19 @@ impl PlayerView {
     /// the one playing (opened from elsewhere, another playlist chosen
     /// since): its folder is read now and then all the same, so the open
     /// sequence takes in new recordings whatever plays (from `tick`).
+    /// The pictures the open sequence shows now (at the playhead, in the
+    /// timeline's view) go before the rest of the queue: a cameras'
+    /// folder's new recordings queue all their pictures at once.
+    pub(super) fn sequence_thumbnails_first(&mut self) {
+        let Some(at) = self.sequence_position() else { return };
+        let Some(seq) = self.sequence.as_ref() else { return };
+        let wanted = seq.looked_at(at);
+        self.playlist_previews.put_first(&wanted);
+    }
+
     pub(super) fn camera_sequence_tick(&mut self, cx: &mut Context<Self>) {
+        // Also for what was queued before the view moved.
+        self.sequence_thumbnails_first();
         let mut roots: Vec<PathBuf> = self
             .playlist_library
             .playlist_places()

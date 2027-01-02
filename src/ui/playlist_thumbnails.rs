@@ -739,6 +739,22 @@ impl PlaylistPreviews {
     pub fn generate_representative(&mut self, path: PathBuf, stream: Option<usize>, policy: ThumbnailPolicy) {
         self.enqueue(path, stream, true, true, policy);
     }
+    /// Queued work for `paths` moves to the front, in their order (what is
+    /// looked at now before a whole folder's pictures); the rest keeps its
+    /// order.
+    pub(super) fn put_first(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() || self.manual.len() < 2 {
+            return;
+        }
+        let rank: std::collections::HashMap<&std::path::Path, usize> =
+            paths.iter().enumerate().map(|(i, p)| (p.as_path(), i)).collect();
+        if !self.manual.iter().any(|r| rank.contains_key(r.0.as_path())) {
+            return;
+        }
+        let mut queued: Vec<_> = self.manual.drain(..).collect();
+        queued.sort_by_key(|r| rank.get(r.0.as_path()).copied().unwrap_or(usize::MAX));
+        self.manual = queued.into();
+    }
     /// The playlist thumbnail made again, also where one exists.
     pub fn regenerate_representative(&mut self, path: PathBuf, stream: Option<usize>, policy: ThumbnailPolicy) {
         self.enqueue(path, stream, true, false, policy);

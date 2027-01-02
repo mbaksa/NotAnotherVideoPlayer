@@ -712,6 +712,31 @@ impl SequencePlayback {
     /// Lets go of what was read for files with no clip in `from..to`
     /// (pictures and sound envelopes of the lanes; players are opened only
     /// at the playhead anyway).
+    /// The files looked at now, most wanted first: each camera's clip at
+    /// the playhead, then the clips in the timeline's view, nearest the
+    /// playhead first.
+    pub(super) fn looked_at(&self, at: f64) -> Vec<std::path::PathBuf> {
+        let (lo, hi) = self.view;
+        let mut clips: Vec<(f64, &std::path::Path)> = self
+            .model
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter(|c| c.start < hi && c.end() > lo)
+            .map(|c| {
+                let away = if (c.start..=c.end()).contains(&at) {
+                    -1.0
+                } else {
+                    (c.start - at).abs().min((c.end() - at).abs())
+                };
+                (away, c.path.as_path())
+            })
+            .collect();
+        clips.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut seen = std::collections::HashSet::new();
+        clips.into_iter().filter(|(_, p)| seen.insert(*p)).map(|(_, p)| p.to_path_buf()).collect()
+    }
+
     pub(super) fn let_go_outside(&mut self, from: f64, to: f64) {
         let model = self.model.clone();
         let keep: std::collections::HashSet<&std::path::Path> = model
