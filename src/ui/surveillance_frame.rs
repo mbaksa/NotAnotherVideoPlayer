@@ -16,6 +16,7 @@ use gpui::{
 };
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::time::Instant;
 
 const DAY: f64 = 86_400.0;
 /// Columns of the overview's coverage.
@@ -136,6 +137,49 @@ pub struct Calendar {
 /// opens above it.
 pub(super) static CALENDAR_BUTTON: std::sync::Mutex<Option<Bounds<Pixels>>> = std::sync::Mutex::new(None);
 
+/// The narrowest a day is drawn on the overview strip: with more days
+/// than fit, the strip shows a stretch of them and is dragged along
+/// (kinetic), instead of squeezing them.
+const DAY_PX_MIN: f64 = 120.0;
+/// How quickly a glide of the strip dies down (time constant, seconds).
+const STRIP_GLIDE_TAU: f64 = 0.35;
+
+/// The overview strip's view when not every day fits (`DAY_PX_MIN`).
+pub struct StripView {
+    /// Where it starts (sequence time); none: not yet placed.
+    from: Option<f64>,
+    /// It keeps the time frame in sight (as the frame moves); a drag of
+    /// the strip itself stops that until the frame moves again.
+    pub follow: bool,
+    /// How long a stretch it showed last (for the wheel).
+    span: f64,
+    /// Every day fits: nothing to drag the strip along.
+    pub fits: bool,
+    /// A press on the strip beside the frame: a drag moves the strip, a
+    /// click brings the frame there.
+    pan: Option<StripPan>,
+    /// Gliding on after a drag: speed (seconds of time a second), since.
+    glide: Option<(f64, Instant)>,
+}
+
+impl Default for StripView {
+    fn default() -> Self {
+        StripView { from: None, follow: true, span: 0.0, fits: true, pan: None, glide: None }
+    }
+}
+
+struct StripPan {
+    /// Where the pointer went down (x) and the strip's start then.
+    x0: f32,
+    from0: f64,
+    /// The time pressed on (for a click).
+    at: f64,
+    moved: bool,
+    /// The last move (x, when) and the speed so far.
+    last: (f32, Instant),
+    speed: f64,
+}
+
 /// The calendar's width (seven days of 32 px, padding and border).
 const CALENDAR_W: f32 = 7. * 32. + 18.;
 
@@ -190,6 +234,48 @@ impl SequencePlayback {
         true
     }
 
+    /// The stretch of the overview shown (`lo`–`hi` is all of it): all of
+    /// it while a day is at least `DAY_PX_MIN` wide, else as wide a
+    /// stretch as gives a day that, where it was dragged or gliding, or
+    /// following the frame.
+    fn strip_view(&mut self, lo: f64, hi: f64, (from, to): (f64, f64)) -> (f64, f64) {
+        let w = f64::from(f32::from(self.view_width())).max(1.0);
+        let most = w / DAY_PX_MIN * DAY;
+        if hi - lo <= most {
+            self.strip.span = hi - lo;
+            self.strip.fits = true;
+            self.strip.from = None;
+            self.strip.glide = None;
+            return (lo, hi);
+        }
+        self.strip.fits = false;
+        let span = most;
+        self.strip.span = span;
+        let mut start = self.strip.from.unwrap_or(to - span * 0.75);
+        if let Some((speed, since)) = self.strip.glide {
+            let dt = since.elapsed().as_secs_f64();
+            start += speed * dt;
+            let speed = speed * (-dt / STRIP_GLIDE_TAU).exp();
+            let stopped = speed.abs() * w / span < 20.0 || start <= lo || start >= hi - span;
+            self.strip.glide = (!stopped).then(|| (speed, Instant::now()));
+        }
+        if self.strip.follow {
+            // The frame in sight, the strip moving as little as it can
+            // (a frame longer than it: its end).
+            let margin = span * 0.05;
+            if to - from > span - 2.0 * margin {
+                start = to + margin - span;
+            } else if from < start + margin {
+                start = from - margin;
+            } else if to > start + span - margin {
+                start = to + margin - span;
+            }
+        }
+        let start = start.clamp(lo, hi - span);
+        self.strip.from = Some(start);
+        (start, start + span)
+    }
+
     /// The overview's range as drawn: gliding from the one before while
     /// new recordings come in.
     fn strip_range(&self, o: &Overview) -> (f64, f64) {
@@ -205,6 +291,7 @@ impl SequencePlayback {
         if self.window.is_none() {
             return;
         }
+        self.strip.follow = true;
         let lo = self.midnight_before(self.first_start());
         let last = self.model.duration();
         let to = to.min(last).max(lo + SHORTEST);
@@ -236,6 +323,7 @@ impl SequencePlayback {
     /// place in it.
     pub(super) fn set_frame_end(&mut self, end: f64) {
         let Some(span) = self.window else { return };
+        self.strip.follow = true;
         let last = self.model.duration();
         let lo = self.midnight_before(self.first_start());
         if last - lo <= span {
@@ -321,8 +409,11 @@ impl PlayerView {
         let clock = seq.model.wall_clock.is_some();
         let (from, to) = seq.frame()?;
         let data = seq.overview_data();
-        let (lo, hi) = seq.strip_range(&data);
+        let (all_lo, all_hi) = seq.strip_range(&data);
+        let (lo, hi) = seq.strip_view(all_lo, all_hi, (from, to));
         let whole = (hi - lo).max(1.0);
+        let gliding = seq.strip.glide.is_some();
+        let panning = seq.strip.pan.is_some();
         let held = seq.frame_held.is_some();
         let grip = seq.frame_grip;
         let wall = seq.model.wall_clock.unwrap_or(0) as f64;
@@ -340,8 +431,11 @@ impl PlayerView {
         };
         let labels: Vec<AnyElement> = (first_day..=last_day)
             .filter(|d| clock && (d - first_day) % every == 0)
-            .map(|d| {
+            .filter_map(|d| {
                 let x = ((d as f64 * DAY - wall - lo) / whole).max(0.0) as f32;
+                if x >= 1.0 {
+                    return None;
+                }
                 let (_, m, day) = civil_from_days(d);
                 const MONTHS: [&str; 12] =
                     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -355,6 +449,7 @@ impl PlayerView {
                     .whitespace_nowrap()
                     .child(format!("{day} {}", MONTHS[(m - 1) as usize]))
                     .into_any_element()
+                    .into()
             })
             .collect();
         // While the frame is dragged or resized: its start and end as
@@ -410,8 +505,12 @@ impl PlayerView {
             move |bounds: Bounds<Pixels>, window, _| {
                 let w = f32::from(bounds.size.width).max(1.);
                 let x_of = |time: f64| bounds.left() + px(((time - lo) / whole) as f32 * w);
+                // (Only where the edge is on the strip: it may be dragged
+                // out of sight.)
                 let mut edge = |x: Pixels| {
-                    let zone = Bounds::new(point(x - px(4.), bounds.top()), size(px(8.), bounds.size.height));
+                    let x = x.clamp(bounds.left() - px(8.), bounds.right() + px(8.));
+                    let zone = Bounds::new(point(x - px(4.), bounds.top()), size(px(8.), bounds.size.height))
+                        .intersect(&bounds);
                     window.insert_hitbox(zone, gpui::HitboxBehavior::Normal)
                 };
                 (edge(x_of(from)), edge(x_of(to)))
@@ -441,12 +540,8 @@ impl PlayerView {
                                 marks.push((midnight + DAY / 2., crate::icons::Icon::Sun));
                             }
                             for (at, icon) in marks {
-                                // The moon just before midnight (the date's label
-                                // starts at it), the sun centred on noon.
-                                let x = match icon {
-                                    crate::icons::Icon::Moon => x_of(at) - side / 2. - px(2.),
-                                    _ => x_of(at),
-                                };
+                                // Centred on midnight and noon.
+                                let x = x_of(at);
                                 let spot = Bounds::new(
                                     point(x - side / 2., bounds.top() + (bounds.size.height - side) / 2.),
                                     size(side, side),
@@ -480,6 +575,10 @@ impl PlayerView {
                     if x >= bounds.right() {
                         break;
                     }
+                    if x + px(col.max(1.)) <= bounds.left() {
+                        continue;
+                    }
+                    let x = x.max(bounds.left());
                     let bh = (n / top).sqrt() * band;
                     let bar = Bounds::new(
                         point(x, bounds.bottom() - px(bh.max(1.))),
@@ -488,7 +587,10 @@ impl PlayerView {
                     window.paint_quad(fill(bar, t.text_dim.opacity(0.7)));
                 }
                 // The time frame over them.
-                let (fx0, fx1) = (x_of(from), x_of(to));
+                let (fx0, fx1) = (
+                    x_of(from).clamp(bounds.left() - px(2.), bounds.right() + px(2.)),
+                    x_of(to).clamp(bounds.left() - px(2.), bounds.right() + px(2.)),
+                );
                 let frame = Bounds::new(point(fx0, bounds.top()), size((fx1 - fx0).max(px(4.)), bounds.size.height));
                 window.paint_quad(
                     fill(frame, t.accent.opacity(if held { 0.3 } else { 0.18 }))
@@ -496,7 +598,7 @@ impl PlayerView {
                         .border_widths(px(1.))
                         .border_color(t.accent.opacity(0.9)),
                 );
-                if let Some(p) = playhead {
+                if let Some(p) = playhead.filter(|p| (lo..=hi).contains(p)) {
                     let line = Bounds::new(point(x_of(p), bounds.top()), size(px(1.), bounds.size.height));
                     window.paint_quad(fill(line, t.text));
                 }
@@ -517,12 +619,43 @@ impl PlayerView {
                     } else {
                         Grip::Move
                     };
+                    let x = f32::from(ev.position.x);
                     let _ = down.update(cx, |this, cx| {
                         window.focus(&this.focus);
-                        this.sequence_frame_press(at, ev.click_count, grip, window, cx);
+                        // (Every day fitting, a press beside brings the frame
+                        // there and holds it, as the strip has nowhere to go.)
+                        let beside = this
+                            .sequence
+                            .as_ref()
+                            .filter(|s| !s.strip.fits)
+                            .and_then(|s| s.frame())
+                            .is_some_and(|(a, b)| !(a..=b).contains(&at));
+                        if grip == Grip::Move && ev.click_count == 1 && beside {
+                            this.strip_press(x, at, cx);
+                        } else {
+                            this.sequence_frame_press(at, ev.click_count, grip, window, cx);
+                        }
                     });
                     cx.stop_propagation();
                 });
+                if gliding {
+                    window.request_animation_frame();
+                }
+                if panning {
+                    let moved = weak.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            let x = f32::from(ev.position.x);
+                            let _ = moved.update(cx, |this, cx| this.strip_drag(x, w, cx));
+                        }
+                    });
+                    let up = weak.clone();
+                    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Bubble {
+                            let _ = up.update(cx, |this, cx| this.strip_release(window, cx));
+                        }
+                    });
+                }
                 if held {
                     let moved = weak.clone();
                     window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
@@ -547,7 +680,7 @@ impl PlayerView {
                 .relative()
                 .h(px(STRIP_H))
                 .mt(px(3.))
-                .cursor(if held { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand })
+                .cursor(if held || panning { gpui::CursorStyle::ClosedHand } else { gpui::CursorStyle::OpenHand })
                 .child(strip)
                 .children(labels)
                 .children(bubbles)
@@ -558,15 +691,62 @@ impl PlayerView {
                     let moved = if dx.abs() > dy.abs() { -dx } else { -dy };
                     let Some(seq) = this.sequence.as_mut() else { return };
                     let Some((_, to)) = seq.frame() else { return };
-                    let Some(o) = seq.overview.clone() else { return };
                     let w = f32::from(seq.view_width()).max(1.);
-                    seq.set_frame_end(to + f64::from(moved / w) * (o.hi - o.lo));
+                    let span = seq.strip.span;
+                    seq.strip.glide = None;
+                    seq.set_frame_end(to + f64::from(moved / w) * span);
                     seq.panned = Some(std::time::Instant::now());
                     cx.stop_propagation();
                     cx.notify();
                 }))
                 .into_any_element(),
         )
+    }
+
+    /// A press on the strip beside the frame: a drag moves the strip
+    /// (where not every day fits), a click brings the frame there.
+    fn strip_press(&mut self, x: f32, at: f64, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        seq.strip.glide = None;
+        let from0 = seq.strip.from.unwrap_or(0.0);
+        seq.strip.pan = Some(StripPan { x0: x, from0, at, moved: false, last: (x, Instant::now()), speed: 0.0 });
+        cx.notify();
+    }
+
+    fn strip_drag(&mut self, x: f32, w: f32, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let span = seq.strip.span;
+        let Some(pan) = seq.strip.pan.as_mut() else { return };
+        if !pan.moved && (x - pan.x0).abs() < 4. {
+            return;
+        }
+        pan.moved = true;
+        let per_px = span / f64::from(w.max(1.));
+        let now = Instant::now();
+        let dt = now.duration_since(pan.last.1).as_secs_f64().max(0.001);
+        let speed = -f64::from(x - pan.last.0) * per_px / dt;
+        pan.speed = pan.speed * 0.3 + speed * 0.7;
+        pan.last = (x, now);
+        let from = pan.from0 - f64::from(x - pan.x0) * per_px;
+        seq.strip.follow = false;
+        seq.strip.from = Some(from);
+        cx.notify();
+    }
+
+    fn strip_release(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(seq) = self.sequence.as_mut() else { return };
+        let Some(pan) = seq.strip.pan.take() else { return };
+        if !pan.moved {
+            // A click: the frame comes there.
+            self.sequence_frame_press(pan.at, 1, Grip::Move, window, cx);
+            self.sequence_frame_release(cx);
+            return;
+        }
+        // Let go while moving: it glides on.
+        if pan.last.1.elapsed().as_secs_f64() < 0.08 && pan.speed.abs() > 0.0 {
+            seq.strip.glide = Some((pan.speed, Instant::now()));
+        }
+        cx.notify();
     }
 
     /// A press on the overview: on the frame it takes hold of it; beside

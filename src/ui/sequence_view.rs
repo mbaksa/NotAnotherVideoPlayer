@@ -630,6 +630,8 @@ pub(super) struct SequencePlayback {
     /// What of the frame is held: all of it, or an edge (`frame_held` is
     /// then the other edge, which stays).
     pub frame_grip: super::surveillance_frame::Grip,
+    /// The overview strip's own view, when its days would be too narrow.
+    pub strip: super::surveillance_frame::StripView,
     /// The frame moved: what was read for clips outside it is let go once
     /// it is let go of (`sequence_frame_tick`).
     pub frame_moved: bool,
@@ -844,6 +846,7 @@ impl SequencePlayback {
             window_end: None,
             frame_held: None,
             frame_grip: Default::default(),
+            strip: Default::default(),
             frame_moved: false,
             overview: None,
             refresh_glide: None,
