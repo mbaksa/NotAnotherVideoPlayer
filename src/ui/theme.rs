@@ -108,3 +108,9 @@ pub fn overlay_theme(base: &Theme) -> Theme {
     t.chrome = rgba(0x00000000).into();
     t
 }
+
+/// The chosen camera of a sequence's grid (its frame, its label): the
+/// icon's purple, so the grid isn't all the cyan accent.
+pub fn chosen_camera(alpha: f32) -> gpui::Hsla {
+    gpui::Hsla::from(gpui::rgb(0xa548a5)).opacity(alpha)
+}

@@ -6548,7 +6548,11 @@ impl PlayerView {
                                         .items_center()
                                         .gap(px(if small { 3. } else { 5. }))
                                         .min_w_0()
-                                        .bg(gpui::rgba(if picked { 0xe8803acc } else { 0x000000a0 }))
+                                        .bg(if picked {
+                                            super::theme::chosen_camera(0.8)
+                                        } else {
+                                            gpui::rgba(0x000000a0).into()
+                                        })
                                         .text_size(px(if small { 10. } else { 12. }))
                                         .text_color(gpui::white())
                                         // The camera heard now.

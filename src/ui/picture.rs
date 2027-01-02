@@ -640,7 +640,7 @@ impl Render for Picture {
                     }
                     if let Some(i) = grid.highlight.filter(|i| Some(*i) != grid.focus) {
                         let cell = grid_cell(b, grid.cells, grid.focus, grid.inset, i);
-                        let mut frame = gpui::outline(cell, gpui::rgb(0xe8803a), gpui::BorderStyle::Solid);
+                        let mut frame = gpui::outline(cell, super::theme::chosen_camera(1.0), gpui::BorderStyle::Solid);
                         frame.border_widths = (2.).into();
                         window.paint_quad(frame);
                     }
