@@ -313,13 +313,14 @@ impl PlayerView {
             .iter()
             .map(|r| {
                 let src = r.clone();
-                M::action(src.display_name(), move |this, w, cx| this.open_sources(vec![src.clone()], w, cx))
+                M::action(src.display_name(), move |this, w, cx| this.open_recent(src.clone(), w, cx))
             })
             .collect();
         if !recent.is_empty() {
             recent.push(M::Separator);
             recent.push(M::action("Clear Recent", |this, _, _| {
                 this.settings.recent.clear();
+                this.settings.recent_places.clear();
                 this.settings.save();
             }));
         }

@@ -580,13 +580,10 @@ impl PlayerView {
                 // Valid values were already applied by on_input_changed.
                 cx.notify();
             }
-            "playlist_filter" if self.searching_all(cx) => self.open_all_search_hit(window, cx),
-            "playlist_filter" => {
-                if !self.visible_playlist_indices(cx).is_empty() {
-                    self.playlist_focus_list(window, cx);
-                    self.playlist_key_play(window, cx);
-                }
-            }
+            "playlist_filter" if self.searching_all(cx) => self.go_to_all_search_hit(window, cx),
+            // As in the wider searches: to the item chosen, in the whole
+            // playlist (the filter closed), nothing started.
+            "playlist_filter" => self.go_to_filtered_item(window, cx),
             "collection_filter" if self.searching_all_collections(cx) => {
                 self.open_collections_search_hit(window, cx);
                 cx.notify();

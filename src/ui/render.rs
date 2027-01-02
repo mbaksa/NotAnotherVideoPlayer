@@ -1606,7 +1606,7 @@ impl PlayerView {
                     .occlude()
                     .child(icon(ic, px(16.), ot.text_dim))
                     .child(div().flex_1().truncate().text_size(px(13.)).text_color(ot.text).child(r.display_name()))
-                    .on_click(cx.listener(move |this, _, w, cx| this.open_sources(vec![src.clone()], w, cx))),
+                    .on_click(cx.listener(move |this, _, w, cx| this.open_recent(src.clone(), w, cx))),
             );
         }
         div()
@@ -6208,7 +6208,7 @@ impl PlayerView {
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                     this.dropping = false;
                     let p = paths.paths().to_vec();
-                    this.open_paths(p, window, cx);
+                    this.open_dropped(p, window, cx);
                 }))
                 .drag_over::<ExternalPaths>(|s, _, _, _| s)
                 .on_hover(cx.listener(|this, h: &bool, window, cx| {

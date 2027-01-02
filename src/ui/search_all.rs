@@ -481,17 +481,21 @@ impl PlayerView {
                     cx.notify();
                 }
             }));
+        let play = self.result_play(r, i, selected, cx);
         div()
             .id(("all-search-row", r))
+            .group(SharedString::from(format!("all-search-{r}")))
             .h(px(FULL_ROW_HEIGHT))
             .w_full()
-            .px_2()
+            .pl_1()
+            .pr_2()
             .flex()
             .items_center()
             .gap_2()
             .rounded(px(5.))
             .when(selected, |d| d.bg(t.accent_soft))
             .hover(|s| s.bg(t.hover))
+            .child(play)
             .child(thumb)
             .child(
                 div()
@@ -509,7 +513,7 @@ impl PlayerView {
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                 this.all_search.selected = i;
                 if ev.click_count() >= 2 {
-                    this.open_all_search_hit(window, cx);
+                    this.go_to_all_search_hit(window, cx);
                 }
                 cx.notify();
             }))
@@ -545,27 +549,104 @@ impl PlayerView {
         true
     }
 
+    /// The Play button at a result's left (as a playlist row's): shown
+    /// while the row is under the pointer or chosen, a click plays it.
+    fn result_play(&self, r: usize, i: usize, selected: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = self.theme;
+        let group = SharedString::from(format!("all-search-{r}"));
+        div()
+            .size(px(22.))
+            .flex_none()
+            .when(!selected, |d| d.invisible().group_hover(group, |s| s.visible()))
+            .child(
+                self.icon_button(
+                    ("all-search-play", r),
+                    Icon::Play,
+                    "Play",
+                    t,
+                    move |this, ev, window, cx| {
+                        if ev.is_right_click() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        this.all_search.selected = i;
+                        this.open_all_search_hit(window, cx);
+                    },
+                    cx,
+                )
+                .size(px(22.))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            )
+            .into_any_element()
+    }
+
     /// Plays the chosen result, making its playlist the playing one.
     pub(super) fn open_all_search_hit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(hit) = self.all_search.hits.get(self.all_search.selected).cloned() else { return };
+        if let Some(i) = self.enter_all_search_hit(window, cx) {
+            self.playlist_selection.single(self.playlist.items[i].id);
+            self.play_index(i, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes to the chosen result in its playlist (double click, Enter):
+    /// the playlist opened, the search closed, the item chosen and in
+    /// view; nothing starts playing.
+    pub(super) fn go_to_all_search_hit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.enter_all_search_hit(window, cx) else { return };
+        let id = self.playlist.items[i].id;
+        self.playlist_filter_open = false;
+        self.playlist_selection.single(id);
+        window.focus(&self.playlist_focus);
+        if let Some(place) = self.visible_playlist_indices(cx).iter().position(|&v| v == i) {
+            let row = self.playlist_list_row(place, cx);
+            self.pl_scroll.scroll_to_item(row, gpui::ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    /// Enter in the playlist's own filter: the item chosen (or the first
+    /// found) in the whole playlist, the filter closed.
+    pub(super) fn go_to_filtered_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let visible = self.visible_playlist_indices(cx);
+        let chosen = visible
+            .iter()
+            .copied()
+            .find(|&i| self.playlist_selection.contains(self.playlist.items[i].id))
+            .or(visible.first().copied());
+        let Some(i) = chosen else { return };
+        let id = self.playlist.items[i].id;
+        self.playlist_filter_open = false;
+        if !self.playlist_selection.contains(id) {
+            self.playlist_selection.single(id);
+        }
+        window.focus(&self.playlist_focus);
+        if let Some(place) = self.visible_playlist_indices(cx).iter().position(|&v| v == i) {
+            let row = self.playlist_list_row(place, cx);
+            self.pl_scroll.scroll_to_item(row, gpui::ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    /// Opens the chosen result's collection and playlist: the item's index
+    /// there (none: a question about unsaved playlists came first, or the
+    /// item is gone).
+    fn enter_all_search_hit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        let hit = self.all_search.hits.get(self.all_search.selected).cloned()?;
         if let Some(collection) = hit.collection {
             // Another collection: opened first (it may ask about unsaved
             // playlists, and then nothing more happens).
             self.switch_collection_workspace(collection, window, cx);
             if self.playlist_library.collection_id() != Some(collection) {
-                return;
+                return None;
             }
         }
         if self.playlist_library.active_playlist_id() != Some(hit.playlist) {
-            let Some(index) = self.playlist_library.playlist_index(hit.playlist) else { return };
+            let index = self.playlist_library.playlist_index(hit.playlist)?;
             self.switch_playlist_workspace(index, window, cx);
             self.collection_panel.selected = Some(hit.playlist);
         }
-        if let Some(i) = self.playlist.items.iter().position(|item| item.persistent_id == hit.item) {
-            self.playlist_selection.single(self.playlist.items[i].id);
-            self.play_index(i, window, cx);
-        }
-        cx.notify();
+        self.playlist.items.iter().position(|item| item.persistent_id == hit.item)
     }
 
     /// The results in place of the playlist's items.
@@ -672,13 +753,18 @@ impl PlayerView {
                                 .into_any_element(),
                             Row::Hit(i) => {
                                 let title = this.all_search.hits.get(i).map(|h| h.title.clone()).unwrap_or_default();
+                                let play = this.result_play(r, i, i == selected, cx);
                                 div()
                                     .id(("all-search-row", r))
+                                    .group(SharedString::from(format!("all-search-{r}")))
                                     .h(px(ROW_HEIGHT))
                                     .w_full()
-                                    .px_3()
+                                    .pl_1()
+                                    .pr_3()
                                     .flex()
                                     .items_center()
+                                    .gap_1()
+                                    .child(play)
                                     .rounded(px(4.))
                                     .text_size(px(13.))
                                     .when(i == selected, |d| d.bg(t.accent_soft))
@@ -687,7 +773,7 @@ impl PlayerView {
                                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                                         this.all_search.selected = i;
                                         if ev.click_count() >= 2 {
-                                            this.open_all_search_hit(window, cx);
+                                            this.go_to_all_search_hit(window, cx);
                                         }
                                         cx.notify();
                                     }))

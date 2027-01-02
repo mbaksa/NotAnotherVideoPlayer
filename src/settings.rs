@@ -962,6 +962,14 @@ impl Default for AskNames {
     }
 }
 
+/// The playlist a recent media was played in.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RecentPlace {
+    pub collection: crate::playlist::collections::CollectionId,
+    pub playlist: crate::playlist::collections::PlaylistId,
+    pub item: crate::playlist::collections::PlaylistItemId,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -1470,6 +1478,12 @@ pub struct Settings {
     /// top-left corners), where no compositor puts them back (not Wayland).
     pub window_places: std::collections::BTreeMap<String, (f32, f32)>,
     pub recent: Vec<MediaSource>,
+    /// Where each recent media was played (by `MediaSource::key`): opened
+    /// from Recent, it plays there again, not in whatever playlist is open.
+    pub(crate) recent_places: HashMap<String, RecentPlace>,
+    /// Each collection's "Recent" playlist (collection id → playlist): the
+    /// recent media that belong to no playlist play there, refilled each time.
+    pub(crate) recent_playlists: HashMap<String, crate::playlist::collections::PlaylistId>,
     pub last_dir: Option<PathBuf>,
     /// Which defaults this file was written with (see `Settings::from_value`).
     pub config_version: u32,
@@ -1764,6 +1778,8 @@ impl Default for Settings {
             window_session: None,
             window_places: Default::default(),
             recent: Vec::new(),
+            recent_places: HashMap::new(),
+            recent_playlists: HashMap::new(),
             last_dir: None,
             config_version: CONFIG_VERSION,
         }
@@ -1972,6 +1988,8 @@ impl Settings {
         self.recent.retain(|r| r != src);
         self.recent.insert(0, src.clone());
         self.recent.truncate(15);
+        let kept: std::collections::HashSet<String> = self.recent.iter().map(|r| r.key()).collect();
+        self.recent_places.retain(|key, _| kept.contains(key));
     }
 
     pub fn timeline_visualization(&self, fullscreen: bool) -> TimelineVisualization {

@@ -77,6 +77,9 @@ impl PlayerView {
             let rows = (0..base.len()).map(PlRow::Item).collect();
             return (base, rows);
         }
+        // Pinned items (a cameras' folder's sequence) stand above every
+        // group, in none.
+        let (pinned, base): (Vec<usize>, Vec<usize>) = base.into_iter().partition(|&i| self.pinned_first(i));
         let mut groups: Vec<(GroupOf, Vec<usize>)> = Vec::new();
         let mut at: HashMap<String, usize> = HashMap::new();
         let of = self.groups_of(&base, mode);
@@ -91,13 +94,13 @@ impl PlayerView {
         }
         // One group (a folder's videos, most often) is no grouping: no header.
         if groups.len() <= 1 {
-            let shown: Vec<usize> = groups.into_iter().flat_map(|(_, items)| items).collect();
+            let shown: Vec<usize> = pinned.into_iter().chain(groups.into_iter().flat_map(|(_, items)| items)).collect();
             let rows = (0..shown.len()).map(PlRow::Item).collect();
             return (shown, rows);
         }
         groups.sort_by(|a, b| a.0.order.cmp(&b.0.order).then_with(|| a.0.label.cmp(&b.0.label)));
-        let mut shown = Vec::new();
-        let mut rows = Vec::new();
+        let mut rows: Vec<PlRow> = (0..pinned.len()).map(PlRow::Item).collect();
+        let mut shown = pinned;
         for (group, items) in groups {
             let key = fold_key(mode, &group.key);
             let folded = self.settings.playlist_groups_folded.contains(&key);

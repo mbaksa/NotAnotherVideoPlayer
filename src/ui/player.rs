@@ -2029,7 +2029,7 @@ impl PlayerView {
             self.ab_loop = (None, None);
             self.sub_delay = 0.0;
             self.load_counter += 1;
-            self.settings.add_recent(&src);
+            self.add_recent(&src);
             if let Some(it) = idx.and_then(|i| self.playlist.items.get(i)) {
                 self.set_player_title(&super::media_window_title(it.display_title()), window, cx);
             }
@@ -3633,7 +3633,7 @@ impl PlayerView {
             String::new()
         };
         let mut cache = self.playlist_filter_cache.borrow_mut();
-        if self.settings.playlist_item_sort == crate::settings::PlaylistItemSort::Manual {
+        let shown = if self.settings.playlist_item_sort == crate::settings::PlaylistItemSort::Manual {
             cache.visible_indices(&self.playlist.items, &query)
         } else {
             cache.sorted_visible_indices(
@@ -3642,7 +3642,17 @@ impl PlayerView {
                 self.settings.playlist_item_sort,
                 self.settings.playlist_sort_descending,
             )
-        }
+        };
+        // A cameras' folder's sequence is what the playlist is there for (the
+        // recordings are its material): first, whatever the order.
+        let (mut first, rest): (Vec<usize>, Vec<usize>) = shown.into_iter().partition(|&i| self.pinned_first(i));
+        first.extend(rest);
+        first
+    }
+
+    /// An item kept at the top of the playlist, above any order or group.
+    pub(super) fn pinned_first(&self, i: usize) -> bool {
+        matches!(&self.playlist.items[i].source, MediaSource::File(path) if self.is_camera_folder_sequence(path))
     }
 
     pub(super) fn playlist_can_reorder(&self, cx: &App) -> bool {
@@ -3752,7 +3762,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn playlist_page_step(&self) -> isize {
+    pub(super) fn playlist_page_step(&self) -> isize {
         let height = f32::from(self.pl_scroll.0.borrow().base_handle.bounds().size.height);
         (height / self.playlist_row_height()).floor().max(1.0) as isize
     }
@@ -3878,7 +3888,7 @@ impl PlayerView {
         .detach();
     }
 
-    fn playlist_key_move(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+    pub(super) fn playlist_key_move(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
         self.stop_playlist_pan();
         let visible = self.visible_playlist_indices(cx);
         let count = visible.len();
@@ -3935,6 +3945,23 @@ impl PlayerView {
             && self.inputs.get("playlist_filter").is_some_and(|i| i.focus_handle(cx).is_focused(window))
             && self.all_search_key(&key, cx)
         {
+            cx.stop_propagation();
+            return true;
+        }
+        // Typing in the playlist's filter over the playlist itself: the keys
+        // move through the items it leaves (Shift extends the selection).
+        if matches!(key.as_str(), "up" | "down" | "pageup" | "pagedown")
+            && !self.searching_all(cx)
+            && self.inputs.get("playlist_filter").is_some_and(|i| i.focus_handle(cx).is_focused(window))
+        {
+            let page = self.playlist_page_step();
+            let delta = match key.as_str() {
+                "up" => -1,
+                "down" => 1,
+                "pageup" => -page,
+                _ => page,
+            };
+            self.playlist_key_move(delta, m.shift, cx);
             cx.stop_propagation();
             return true;
         }
@@ -7966,7 +7993,7 @@ impl PlayerView {
                 it.duration = Some(end - start);
                 it.failed = false;
             }
-            self.settings.add_recent(&item.source);
+            self.add_recent(&item.source);
             self.set_player_title(&super::media_window_title(item.display_title()), window, cx);
             cx.notify();
             return;
@@ -7990,7 +8017,7 @@ impl PlayerView {
                 if let Some(t) = resume {
                     self.sequence_seek(t, cx);
                 }
-                self.settings.add_recent(&item.source);
+                self.add_recent(&item.source);
             } else if let Some(it) = self.playlist.items.get_mut(idx) {
                 it.failed = true;
             }
@@ -8006,7 +8033,7 @@ impl PlayerView {
             self.load_counter += 1;
             self.armed = None;
             if self.open_sequence_model(model, path.display().to_string(), None, paused, cx) {
-                self.settings.add_recent(&item.source);
+                self.add_recent(&item.source);
                 if let Some(it) = self.playlist.items.get_mut(idx) {
                     it.failed = false;
                 }
@@ -8027,10 +8054,8 @@ impl PlayerView {
         }
         match &item.source {
             // One entry for the whole disc, not one per track.
-            MediaSource::Cd { device, .. } => {
-                self.settings.add_recent(&MediaSource::Cd { device: device.clone(), track: 0 })
-            }
-            src => self.settings.add_recent(src),
+            MediaSource::Cd { device, .. } => self.add_recent(&MediaSource::Cd { device: device.clone(), track: 0 }),
+            src => self.add_recent(src),
         }
         self.set_player_title(&super::media_window_title(item.display_title()), window, cx);
         // The title list (for the DVD Titles menu); a disc played with its
@@ -8059,6 +8084,150 @@ impl PlayerView {
         self.player
             .load(src, LoadOptions { start_at: Some(pos), dvd_title, start_paused: paused, ..Default::default() });
         cx.notify();
+    }
+
+    /// Notes media played now as recent, and the playlist it plays in (so
+    /// Recent opens it there again; none in a temporary collection or in
+    /// the "Recent" playlist itself).
+    pub(super) fn add_recent(&mut self, src: &MediaSource) {
+        self.settings.add_recent(src);
+        let (collection, playlist) =
+            (self.playlist_library.collection_id(), self.playlist_library.active_playlist_id());
+        let in_recent = collection
+            .zip(playlist)
+            .is_some_and(|(c, p)| self.settings.recent_playlists.get(&c.to_string()) == Some(&p));
+        if in_recent {
+            return;
+        }
+        let item = self
+            .playlist
+            .items
+            .iter()
+            .find(|item| item.source == *src)
+            .or_else(|| self.playlist.current.and_then(|i| self.playlist.items.get(i)))
+            .map(|item| item.persistent_id);
+        let key = src.key();
+        match (collection, playlist, item) {
+            (Some(collection), Some(playlist), Some(item)) => {
+                self.settings.recent_places.insert(key, crate::settings::RecentPlace { collection, playlist, item });
+            }
+            _ => {
+                self.settings.recent_places.remove(&key);
+            }
+        }
+    }
+
+    /// Opens recent media: in the playlist it was played in, or, belonging
+    /// to none (any more), in the collection's "Recent" playlist, refilled
+    /// with the recent media that belong to no playlist. Never added to
+    /// whatever playlist is open.
+    pub(super) fn open_recent(&mut self, src: MediaSource, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reject_pending_history_edit(cx) {
+            return;
+        }
+        if let Some(place) = self.settings.recent_places.get(&src.key()).copied() {
+            if self.open_recent_at(place, &src, window, cx) {
+                return;
+            }
+            // A question about unsaved playlists before another collection
+            // opens: nothing more now.
+            if self.dialog.is_some() {
+                return;
+            }
+            self.settings.recent_places.remove(&src.key());
+        }
+        self.open_in_recent_playlist(vec![src], window, cx);
+    }
+
+    fn open_recent_at(
+        &mut self,
+        place: crate::settings::RecentPlace,
+        src: &MediaSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.playlist_library.collection_id() != Some(place.collection) {
+            let known = PlaylistLibrary::list_collections(&crate::data_dir::data_dir())
+                .is_ok_and(|list| list.iter().any(|c| c.id == place.collection));
+            if !known {
+                return false;
+            }
+            self.switch_collection_workspace(place.collection, window, cx);
+            if self.playlist_library.collection_id() != Some(place.collection) {
+                return false;
+            }
+        }
+        if self.playlist_library.active_playlist_id() != Some(place.playlist) {
+            let Some(index) = self.playlist_library.playlist_index(place.playlist) else { return false };
+            self.switch_playlist_workspace(index, window, cx);
+            self.collection_panel.selected = Some(place.playlist);
+        }
+        let items = &self.playlist.items;
+        let Some(i) = items
+            .iter()
+            .position(|item| item.persistent_id == place.item)
+            .or_else(|| items.iter().position(|item| item.source == *src))
+        else {
+            return false;
+        };
+        self.playlist_selection.single(self.playlist.items[i].id);
+        self.play_index(i, window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Plays `first` (its first) in the collection's "Recent" playlist,
+    /// refilled with them and then the recent media that belong to no
+    /// playlist.
+    fn open_in_recent_playlist(&mut self, first: Vec<MediaSource>, window: &mut Window, cx: &mut Context<Self>) {
+        if first.is_empty() {
+            self.osd("No playable files found", cx);
+            return;
+        }
+        // A temporary collection keeps nothing: as any opened file.
+        let Some(collection) = self.playlist_library.collection_id().filter(|_| self.playlist_library.writable) else {
+            return self.open_sources(first, window, cx);
+        };
+        let key = collection.to_string();
+        let index = self.settings.recent_playlists.get(&key).and_then(|id| self.playlist_library.playlist_index(*id));
+        match index {
+            Some(index) => self.switch_playlist_workspace(index, window, cx),
+            None => {
+                self.stop(window, cx);
+                self.park_active_playlist_history();
+                let name = self.playlist_library.suggested_name("Recent");
+                let made = self.playlist_library.create_recorded(name);
+                self.restore_playlist_workspace_with_target(None, window, cx);
+                if let Err(err) = made {
+                    self.osd(format!("Could not make the Recent playlist - {err}"), cx);
+                    return;
+                }
+                let Some(id) = self.playlist_library.active_playlist_id() else { return };
+                self.settings.recent_playlists.insert(key, id);
+                self.settings.save();
+            }
+        }
+        if let Some(id) = self.playlist_library.active_playlist_id() {
+            self.collection_panel.selected = Some(id);
+        }
+        // Then the recent media that belong to no playlist, newest first.
+        let mut sources = first;
+        let rest: Vec<MediaSource> = self
+            .settings
+            .recent
+            .iter()
+            .filter(|r| !sources.contains(r) && !self.settings.recent_places.contains_key(&r.key()))
+            .cloned()
+            .collect();
+        sources.extend(rest);
+        let at = 0;
+        self.save_current_position();
+        self.invalidate_untracked_playlist_edit();
+        self.playlist.clear();
+        let range = self.playlist.add(sources);
+        self.enforce_history_budget();
+        self.probe_playlist_import(range.clone(), cx);
+        self.play_index(range.start + at, window, cx);
     }
 
     pub fn open_sources(&mut self, sources: Vec<MediaSource>, window: &mut Window, cx: &mut Context<Self>) {
@@ -8158,6 +8327,28 @@ impl PlayerView {
         }
         let sources = playlist::expand_paths(&paths);
         self.open_sources(sources, window, cx);
+    }
+
+    /// Files dropped onto the picture: played in the "Recent" playlist,
+    /// never added to the playlist open (dropped onto the playlist, they
+    /// go into it).
+    pub(super) fn open_dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let subtitles = paths.len() == 1
+            && self.player.is_active()
+            && engine_sub_ext(
+                &paths[0].extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default(),
+            );
+        if subtitles || self.reject_pending_history_edit(cx) {
+            return self.open_paths(paths, window, cx);
+        }
+        if let Some(d) = paths.first().and_then(|p| p.parent()) {
+            self.settings.last_dir = Some(d.to_path_buf());
+        }
+        let sources = playlist::expand_paths(&paths);
+        for src in &sources {
+            self.settings.recent_places.remove(&src.key());
+        }
+        self.open_in_recent_playlist(sources, window, cx);
     }
 
     /// Remember the destination separately from the source-level generation queue.
@@ -9868,7 +10059,7 @@ impl PlayerView {
                 let start_at = if self.settings.resume_playback { self.resume.get(&src.key()) } else { None };
                 let start_paused = self.settings.start_paused;
                 self.player.load(src.clone(), LoadOptions { start_at, start_paused, ..Default::default() });
-                self.settings.add_recent(&src);
+                self.add_recent(&src);
                 self.load_counter += 1;
                 self.set_player_title(&super::media_window_title(self.playlist.items[i].display_title()), window, cx);
             }
