@@ -415,7 +415,9 @@ impl PlayerView {
                 let day_w = (DAY / whole) as f32 * w;
                 if day_w >= 16. {
                     let side = px((h - 2.).max(8.));
-                    let mark = t.text_dim.opacity(0.25);
+                    // Faintly colored: a blue moon, a yellow sun.
+                    let moon = gpui::Hsla::from(gpui::rgb(0x5b8fe0)).opacity(0.5);
+                    let sun = gpui::Hsla::from(gpui::rgb(0xe8b82a)).opacity(0.55);
                     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                         for d in first_day..=last_day + 1 {
                             let midnight = d as f64 * DAY - wall;
@@ -435,6 +437,7 @@ impl PlayerView {
                                     size(side, side),
                                 );
                                 if spot.right() > bounds.left() && spot.left() < bounds.right() {
+                                    let mark = if icon == crate::icons::Icon::Moon { moon } else { sun };
                                     let _ = window.paint_svg(spot, icon.path(), Default::default(), mark, cx);
                                 }
                             }
