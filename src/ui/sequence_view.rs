@@ -624,6 +624,9 @@ pub(super) struct SequencePlayback {
     /// The recordings' coverage for the overview strip and the days with
     /// recordings, worked out once per model (by its address).
     pub overview: Option<std::rc::Rc<super::surveillance_frame::Overview>>,
+    /// New recordings came in (a cameras' folder's sequence made again):
+    /// the frame, the view and the overview glide to their new places.
+    pub refresh_glide: Option<super::surveillance_frame::RefreshGlide>,
     /// The calendar open over the timeline.
     pub calendar: Option<super::surveillance_frame::Calendar>,
     /// The clips' badges, worked out once per settings generation and model.
@@ -802,6 +805,7 @@ impl SequencePlayback {
             frame_held: None,
             frame_moved: false,
             overview: None,
+            refresh_glide: None,
             calendar: None,
             clip_badges: None,
             row_channels: Vec::new(),
@@ -1892,17 +1896,48 @@ impl PlayerView {
         let was_latest = seq.window.is_some() && seq.window_end.is_none();
         let (a, b) = seq.view;
         let end_before = seq.model.duration();
+        // Where everything stood, for the glide to the new places.
+        let frame_before = seq.frame();
+        let strip_before = seq.overview.as_ref().map(|o| (o.lo, o.hi));
         seq.cameras = cameras;
         seq.model = Arc::new(model);
         seq.set_rows();
         // A view at the latest recordings moves on with the new ones.
         let grown = seq.model.duration() - end_before;
-        seq.view = if was_latest && b >= end_before - 1.0 {
+        let target = if was_latest && b >= end_before - 1.0 {
             seq.clamp_view((a + grown, b + grown))
         } else {
             seq.clamp_view((a, b))
         };
+        let glide =
+            super::surveillance_frame::RefreshGlide::new(frame_before, seq.frame(), (a, b), target, strip_before);
+        seq.refresh_glide = Some(glide);
+        // From where it was (the frame still stands there).
+        seq.view = seq.clamp_view((a, b));
+        if let Some(g) = seq.refresh_glide.as_mut() {
+            g.shown = seq.view;
+        }
+        self.sequence_refresh_frames(cx);
         cx.notify();
+    }
+
+    /// Steps the glide after new recordings came in, once per frame.
+    fn sequence_refresh_frames(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let going = this.update(cx, |view, cx| {
+                    let Some(seq) = view.sequence.as_mut() else { return false };
+                    let going = seq.refresh_glide_step();
+                    cx.notify();
+                    going
+                });
+                if !matches!(going, Ok(true)) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Redraws the timeline each frame while clips slide (`sequence_reopen_placed`).

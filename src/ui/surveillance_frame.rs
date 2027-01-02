@@ -37,6 +37,51 @@ pub struct Overview {
     pub days: BTreeSet<i64>,
 }
 
+/// How long the frame, the view and the overview take to glide to their
+/// new places when new recordings come in.
+const GLIDE: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// The glide after new recordings came in (`sequence_reload_in_place`):
+/// the sequence is read again every few seconds while cameras upload, and
+/// jumps every time were tiring to watch.
+pub struct RefreshGlide {
+    begin: std::time::Instant,
+    /// How far it has gone (0 to 1, eased).
+    done: f64,
+    /// The frame's end: from, to, now (none: the frame doesn't move).
+    end: Option<(f64, f64, f64)>,
+    view: ((f64, f64), (f64, f64)),
+    /// The view as the glide last set it: a view changed by hand since
+    /// is left where the user put it.
+    pub shown: (f64, f64),
+    /// The overview's range before.
+    strip: Option<(f64, f64)>,
+}
+
+impl RefreshGlide {
+    pub fn new(
+        frame_before: Option<(f64, f64)>,
+        frame_after: Option<(f64, f64)>,
+        view_before: (f64, f64),
+        view_after: (f64, f64),
+        strip_before: Option<(f64, f64)>,
+    ) -> Self {
+        let end = frame_before.zip(frame_after).map(|((_, a), (_, b))| (a, b, a));
+        RefreshGlide {
+            begin: std::time::Instant::now(),
+            done: 0.0,
+            end,
+            view: (view_before, view_after),
+            shown: view_before,
+            strip: strip_before,
+        }
+    }
+}
+
+fn lerp(a: f64, b: f64, k: f64) -> f64 {
+    a + (b - a) * k
+}
+
 /// The calendar over the timeline: the month shown.
 pub struct Calendar {
     pub year: i64,
@@ -56,8 +101,51 @@ impl SequencePlayback {
         if last - lo <= span {
             return Some((lo, lo + span));
         }
-        let end = self.window_end.unwrap_or(last).clamp(lo + span, last);
+        let end = match (self.window_end, self.refresh_glide.as_ref().and_then(|g| g.end)) {
+            (None, Some((_, _, now))) => now,
+            (end, _) => end.unwrap_or(last),
+        };
+        let end = end.clamp(lo + span, last);
         Some((end - span, end))
+    }
+
+    /// One step of the glide after new recordings came in; false once it
+    /// has arrived.
+    pub(super) fn refresh_glide_step(&mut self) -> bool {
+        let Some(g) = self.refresh_glide.as_mut() else { return false };
+        let t = (g.begin.elapsed().as_secs_f64() / GLIDE.as_secs_f64()).min(1.0);
+        // Eased out: it sets off briskly and settles.
+        let k = 1.0 - (1.0 - t).powi(3);
+        g.done = k;
+        if let Some((from, to, now)) = g.end.as_mut() {
+            *now = lerp(*from, *to, k);
+        }
+        let ((a0, b0), (a1, b1)) = g.view;
+        let by_hand = self.view != g.shown;
+        if !by_hand {
+            let view = self.clamp_view((lerp(a0, a1, k), lerp(b0, b1, k)));
+            self.view = view;
+            if let Some(g) = self.refresh_glide.as_mut() {
+                g.shown = view;
+            }
+        }
+        if t >= 1.0 {
+            self.refresh_glide = None;
+            if !by_hand {
+                self.view = self.clamp_view((a1, b1));
+            }
+            return false;
+        }
+        true
+    }
+
+    /// The overview's range as drawn: gliding from the one before while
+    /// new recordings come in.
+    fn strip_range(&self, o: &Overview) -> (f64, f64) {
+        match self.refresh_glide.as_ref().and_then(|g| g.strip.map(|s| (s, g.done))) {
+            Some(((lo, hi), k)) => (lerp(lo, o.lo, k), lerp(hi, o.hi, k)),
+            None => (o.lo, o.hi),
+        }
     }
 
     /// The midnight (cameras' clock) at or before timeline time `t`.
@@ -155,7 +243,7 @@ impl PlayerView {
         let seq = self.sequence.as_mut().filter(|s| s.window.is_some() && s.model.wall_clock.is_some())?;
         let (from, to) = seq.frame()?;
         let data = seq.overview_data();
-        let (lo, hi) = (data.lo, data.hi);
+        let (lo, hi) = seq.strip_range(&data);
         let whole = (hi - lo).max(1.0);
         let held = seq.frame_held.is_some();
         let latest = seq.window_end.is_none();
@@ -206,17 +294,24 @@ impl PlayerView {
                     window.paint_quad(fill(line, t.text_dim.opacity(0.25)));
                 }
                 // Recordings: how many cameras record, as the bars' height.
+                // (Placed by time: the range drawn glides while new
+                // recordings come in.)
                 let top = data.bins.iter().copied().fold(1f32, f32::max);
-                let col = w / BINS as f32;
+                let bin_time = (data.hi - data.lo) / BINS as f64;
+                let col = (bin_time / whole) as f32 * w;
                 let band = h - 12.;
                 for (i, &n) in data.bins.iter().enumerate() {
                     if n <= 0.0 {
                         continue;
                     }
+                    let x = x_of(data.lo + i as f64 * bin_time);
+                    if x >= bounds.right() {
+                        break;
+                    }
                     let bh = (n / top).sqrt() * band;
                     let bar = Bounds::new(
-                        point(bounds.left() + px(i as f32 * col), bounds.bottom() - px(bh.max(1.))),
-                        size(px(col.max(1.)), px(bh.max(1.))),
+                        point(x, bounds.bottom() - px(bh.max(1.))),
+                        size(px(col.max(1.)).min(bounds.right() - x), px(bh.max(1.))),
                     );
                     window.paint_quad(fill(bar, t.text_dim.opacity(0.7)));
                 }
