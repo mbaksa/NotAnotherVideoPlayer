@@ -154,6 +154,8 @@ pub enum Icon {
     SurveillanceCamera,
     /// A panel folded to its title bar (NAVP's own: a bar over the top).
     FoldPanel,
+    /// Clearing a search field (NAVP's own: a backspace key's shape).
+    ClearField,
 }
 
 impl Icon {
@@ -261,6 +263,7 @@ impl Icon {
             PictureAdjust => "navp-picture-adjust",
             SurveillanceCamera => "navp-surveillance-camera",
             FoldPanel => "navp-fold-panel",
+            ClearField => "navp-clear-field",
             Copy => "edit-copy",
         }
     }
@@ -427,6 +430,7 @@ const ALL: &[Icon] = &[
     Icon::PictureAdjust,
     Icon::SurveillanceCamera,
     Icon::FoldPanel,
+    Icon::ClearField,
     Icon::Detach,
 ];
 
@@ -683,6 +687,10 @@ impl AssetSource for Assets {
             if name == "navp-fold-panel" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 6h14"/></svg>"#)));
             }
+            // A backspace key: a tag pointing left with a cross in it.
+            if name == "navp-clear-field" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 5H20a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 20 19H8.5L2 12z"/><path d="M11 9l6 6M17 9l-6 6"/></svg>"#)));
+            }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
@@ -790,6 +798,7 @@ impl AssetSource for Assets {
             "navp-picture-adjust",
             "navp-surveillance-camera",
             "navp-fold-panel",
+            "navp-clear-field",
             "navp-sync-target",
             "navp-clock-target",
             "navp-grid-recording",

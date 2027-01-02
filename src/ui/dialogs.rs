@@ -2057,6 +2057,46 @@ impl PlayerView {
         self.input_box_width(key, 220.)
     }
 
+    /// The text field `input` as a search field fills its box: a button
+    /// inside it at its right end (a backspace key) clears it while it
+    /// holds text. Every search field is made so.
+    pub(super) fn search_field(
+        &self,
+        key: &'static str,
+        input: gpui::Entity<super::text_input::TextInput>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let t = self.theme;
+        let filled = !input.read(cx).text().is_empty();
+        let field = input.clone();
+        div().flex_1().min_w_0().flex().items_center().gap_1().child(div().flex_1().min_w_0().child(input)).when(
+            filled,
+            |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("{key}-clear")))
+                        .flex_none()
+                        .size(px(18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.hover))
+                        .child(super::widgets::icon(Icon::ClearField, px(14.), t.text_dim))
+                        .tooltip(super::widgets::tooltip("Clear", t))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            field.update(cx, |i, cx| i.set_text(String::new(), cx));
+                            window.focus(&field.focus_handle(cx));
+                            this.on_input_changed(key, cx);
+                            cx.notify();
+                        })),
+                )
+            },
+        )
+    }
+
     /// A text field as wide as its parent.
     pub(super) fn input_box_fill(&self, key: &'static str) -> AnyElement {
         let t = self.theme;
@@ -2518,22 +2558,21 @@ impl PlayerView {
             format!("{selected_count} selected")
         };
 
-        let mut search =
-            div().flex().flex_wrap().items_center().gap_2().child(self.input_box_width("trash_filter", 320.));
-        if !filter.is_empty() {
-            search = search.child(self.text_button(
-                "trash-clear-filter",
-                "Clear",
-                false,
-                |this, _, w, cx| {
-                    let input = this.input("trash_filter", "Search deleted playlists and items…", w, cx);
-                    input.update(cx, |input, cx| input.set_text(String::new(), cx));
-                    w.focus(&input.focus_handle(cx));
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
+        let trash_box = self.inputs.get("trash_filter").cloned().map(|e| {
+            let t = self.theme;
+            div()
+                .w(px(320.))
+                .h(px(30.))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .bg(t.surface_alt)
+                .border_1()
+                .border_color(t.border)
+                .child(self.search_field("trash_filter", e, cx))
+        });
+        let mut search = div().flex().flex_wrap().items_center().gap_2().children(trash_box);
         search = search
             .child(self.trash_toolbar_button(
                 "trash-select-all",
@@ -4777,7 +4816,12 @@ impl PlayerView {
                     .bg(t.surface_alt)
                     .border_1()
                     .border_color(t.border)
-                    .children(self.inputs.get("shortcut_search").cloned().map(|e| div().flex_1().child(e))),
+                    .children(
+                        self.inputs
+                            .get("shortcut_search")
+                            .cloned()
+                            .map(|e| self.search_field("shortcut_search", e, cx)),
+                    ),
             )
             .when(!overrides.is_empty(), |d| {
                 d.child(self.text_button(

@@ -3261,7 +3261,7 @@ impl PlayerView {
                         .bg(t.surface_alt)
                         .border_1()
                         .border_color(t.border)
-                        .child(input),
+                        .child(self.search_field("playlist_filter", input, cx)),
                 )
                 .child(
                     self.scope_group(

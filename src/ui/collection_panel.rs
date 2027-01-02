@@ -2463,7 +2463,7 @@ impl PlayerView {
                                 .bg(t.surface_alt)
                                 .border_1()
                                 .border_color(t.border)
-                                .child(input),
+                                .child(self.search_field("collection_filter", input, cx)),
                         )
                         .child(scope_row),
                 )
