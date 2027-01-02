@@ -11535,6 +11535,8 @@ impl PlayerView {
             PlaylistPageDown => |this, _w, cx| this.playlist_key_move(this.playlist_page_step(), false, cx),
             PlaylistExtendUp => |this, _w, cx| this.playlist_key_move(-1, true, cx),
             PlaylistExtendDown => |this, _w, cx| this.playlist_key_move(1, true, cx),
+            PlaylistHome => |this, _w, cx| this.playlist_key_move(isize::MIN, false, cx),
+            PlaylistEnd => |this, _w, cx| this.playlist_key_move(isize::MAX, false, cx),
             PlaylistExtendHome => |this, _w, cx| this.playlist_key_move(isize::MIN, true, cx),
             PlaylistExtendEnd => |this, _w, cx| this.playlist_key_move(isize::MAX, true, cx),
             PlaylistExtendGroupHome => |this, _w, cx| this.playlist_extend_group(false, cx),
