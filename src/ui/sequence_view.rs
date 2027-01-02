@@ -618,6 +618,9 @@ pub(super) struct SequencePlayback {
     /// The frame held on the overview strip: the pointer's time minus the
     /// frame's end when it was grabbed.
     pub frame_held: Option<f64>,
+    /// What of the frame is held: all of it, or an edge (`frame_held` is
+    /// then the other edge, which stays).
+    pub frame_grip: super::surveillance_frame::Grip,
     /// The frame moved: what was read for clips outside it is let go once
     /// it is let go of (`sequence_frame_tick`).
     pub frame_moved: bool,
@@ -803,6 +806,7 @@ impl SequencePlayback {
             window: None,
             window_end: None,
             frame_held: None,
+            frame_grip: Default::default(),
             frame_moved: false,
             overview: None,
             refresh_glide: None,
@@ -3736,7 +3740,10 @@ impl PlayerView {
         let has_video = has_video || seq.tiles.iter().any(|tile| tile.lane.loaded.is_some());
         if !has_video && !has_sound {
             if seq.skip_gaps
-                && let Some(next) = model.next_recording(&seq.playing_tracks(), t).filter(|next| *next > t)
+                // (Only within the bounds: one past them would be brought
+                // back to the same place, for ever.)
+                && let Some(next) =
+                    model.next_recording(&seq.playing_tracks(), t).filter(|next| *next > t && *next <= hi)
             {
                 return self.sequence_seek(next, cx);
             }
@@ -6527,6 +6534,23 @@ impl PlayerView {
             M::action(label, move |this, _, cx| this.sequence_set_window(Some(span), cx)).checked(now == Some(span))
         })
         .collect();
+        // A frame of its own (edges dragged, dates typed in): its dates.
+        let presets = [1., 6., 12., 24., 48., 168.].map(|h| h * hour);
+        let custom = now.is_some_and(|span| !presets.contains(&span));
+        let stamps = self.sequence.as_ref().and_then(|s| s.frame_stamps());
+        let label = match stamps.filter(|_| custom) {
+            Some((a, b)) => format!(
+                "Custom: {} – {}…",
+                super::surveillance_frame::format_stamp(a),
+                super::surveillance_frame::format_stamp(b)
+            ),
+            None => "Custom…".to_owned(),
+        };
+        items.push(
+            M::action(label, |this, window, cx| this.show_dialog(super::dialogs::Dialog::TimeFrame, window, cx))
+                .checked(custom)
+                .enabled(stamps.is_some()),
+        );
         items.push(M::Separator);
         items.push(
             M::action("Every recording", |this, _, cx| this.sequence_set_window(None, cx)).checked(now.is_none()),

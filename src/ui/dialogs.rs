@@ -72,6 +72,8 @@ pub enum Dialog {
     NewName,
     /// A folder of LUTs' name in the looks window (`lut_folder_renamed`).
     RenameLutFolder,
+    /// A surveillance sequence's time frame typed in (from, to).
+    TimeFrame,
     /// A new name for playlist item's file, one of NAVP's own (`renaming.rs`).
     RenameFile(u64),
     /// A new sync group's name, or a group renamed (`PlayerView::sync_group_edit`).
@@ -289,6 +291,23 @@ impl PlayerView {
                 input.update(cx, |i, cx| i.set_text(name, cx));
                 window.focus(&input.focus_handle(cx));
             }
+            Dialog::TimeFrame => {
+                let (from, to) = self
+                    .sequence
+                    .as_ref()
+                    .and_then(|s| s.frame_stamps())
+                    .map(|(a, b)| {
+                        (super::surveillance_frame::format_stamp(a), super::surveillance_frame::format_stamp(b))
+                    })
+                    .unwrap_or_default();
+                for (key, text) in [("frame_from", from), ("frame_to", to)] {
+                    let input = self.input(key, "YYYY-MM-DD hh:mm", window, cx);
+                    input.update(cx, |i, cx| i.set_text(text, cx));
+                }
+                if let Some(input) = self.inputs.get("frame_from") {
+                    window.focus(&input.focus_handle(cx));
+                }
+            }
             Dialog::RenameLutFolder => {
                 let input = self.input("lut_folder_name", "Name", window, cx);
                 let name = self
@@ -497,6 +516,28 @@ impl PlayerView {
             "new_name" => {
                 self.close_dialog(window, cx);
                 self.named_new(text, window, cx);
+            }
+            "frame_from" | "frame_to" => {
+                let read = |key: &str| {
+                    self.inputs.get(key).and_then(|i| super::surveillance_frame::parse_stamp(&i.read(cx).text()))
+                };
+                let (from, to) = (read("frame_from"), read("frame_to"));
+                let Some(seq) = self.sequence.as_mut() else { return };
+                let Some(wall) = seq.model.wall_clock.map(|w| w as f64) else { return };
+                match from.zip(to).filter(|(a, b)| b > a) {
+                    Some((a, b)) => {
+                        seq.set_frame(a - wall, b - wall);
+                        if let Some(span) = seq.window {
+                            self.settings.surveillance_windows.insert(seq.key.clone(), span);
+                            self.settings.save();
+                        }
+                        self.close_dialog(window, cx);
+                        // The playhead comes into it (or the frame would
+                        // follow the playhead back).
+                        self.sequence_frame_release(cx);
+                    }
+                    None => self.osd("From and To: YYYY-MM-DD hh:mm, To after From", cx),
+                }
             }
             "lut_folder_name" => {
                 self.close_dialog(window, cx);
@@ -4372,6 +4413,35 @@ impl PlayerView {
                     "Rename sync group"
                 };
                 self.modal(title, 420., body, Some(footer), cx)
+            }
+            Dialog::TimeFrame => {
+                let t = self.theme;
+                let field = |label: &'static str, key: &'static str| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().w(px(44.)).text_color(t.text_dim).child(label))
+                        .child(self.input_box_width(key, 220.))
+                };
+                let body = div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(field("From", "frame_from"))
+                    .child(field("To", "frame_to"))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(t.text_dim)
+                            .child("By the cameras' clock: YYYY-MM-DD hh:mm"),
+                    )
+                    .into_any_element();
+                let footer = self
+                    .text_button("frame-ok", "Set", true, |this, _, w, cx| this.on_input_submit("frame_to", w, cx), cx)
+                    .into_any_element();
+                self.modal("Time frame", 360., body, Some(footer), cx)
             }
             Dialog::RenameLutFolder => {
                 let body = div().p_4().child(self.input_box_width("lut_folder_name", 340.)).into_any_element();

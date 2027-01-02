@@ -37,6 +37,44 @@ pub struct Overview {
     pub days: BTreeSet<i64>,
 }
 
+/// What of the time frame is held on the overview strip.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Grip {
+    #[default]
+    Move,
+    Start,
+    End,
+}
+
+/// The shortest time frame the edges can make.
+const SHORTEST: f64 = 600.0;
+
+/// `YYYY-MM-DD hh:mm[:ss]` in the cameras' clock as seconds since 1970.
+pub(super) fn parse_stamp(text: &str) -> Option<f64> {
+    let text = text.trim().replace('T', " ");
+    let (date, time) = text.split_once(' ').unwrap_or((&text, "00:00"));
+    let mut d = date.split(['-', '.', '/']).map(|p| p.trim().parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut t = time.trim().split(':').map(|p| p.trim().parse::<i64>().ok());
+    let (h, min) = (t.next()??, t.next().flatten().unwrap_or(0));
+    let s = t.next().flatten().unwrap_or(0);
+    if !(0..24).contains(&h) || !(0..60).contains(&min) || !(0..60).contains(&s) {
+        return None;
+    }
+    Some((days_from_civil(y, m, day) * 86_400 + h * 3600 + min * 60 + s) as f64)
+}
+
+/// Seconds since 1970 (cameras' clock) as `YYYY-MM-DD hh:mm`.
+pub(super) fn format_stamp(at: f64) -> String {
+    let at = at.round() as i64;
+    let (y, m, d) = civil_from_days(at.div_euclid(86_400));
+    let s = at.rem_euclid(86_400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", s / 3600, s / 60 % 60)
+}
+
 /// How long the frame, the view and the overview take to glide to their
 /// new places when new recordings come in.
 const GLIDE: std::time::Duration = std::time::Duration::from_millis(600);
@@ -148,6 +186,30 @@ impl SequencePlayback {
         }
     }
 
+    /// Makes the time frame `from`–`to` (its edges dragged, or typed in):
+    /// kept within the recordings, at least `SHORTEST` long.
+    pub(super) fn set_frame(&mut self, from: f64, to: f64) {
+        if self.window.is_none() {
+            return;
+        }
+        let lo = self.midnight_before(self.first_start());
+        let last = self.model.duration();
+        let to = to.min(last).max(lo + SHORTEST);
+        let from = from.max(lo).min(to - SHORTEST);
+        self.window = Some(to - from);
+        self.window_end = None;
+        self.set_frame_end(to);
+        self.view = self.clamp_view(self.view);
+        self.frame_moved = true;
+    }
+
+    /// The frame as the cameras' clock reads it, for the menu and the
+    /// dialog (none: no clock).
+    pub(super) fn frame_stamps(&self) -> Option<(f64, f64)> {
+        let wall = self.model.wall_clock? as f64;
+        self.frame().map(|(from, to)| (wall + from, wall + to))
+    }
+
     /// The midnight (cameras' clock) at or before timeline time `t`.
     fn midnight_before(&self, t: f64) -> f64 {
         match self.model.wall_clock {
@@ -246,6 +308,7 @@ impl PlayerView {
         let (lo, hi) = seq.strip_range(&data);
         let whole = (hi - lo).max(1.0);
         let held = seq.frame_held.is_some();
+        let grip = seq.frame_grip;
         let latest = seq.window_end.is_none();
         let wall = seq.model.wall_clock.unwrap_or(0) as f64;
         let playhead = seq.scrub.or(playhead);
@@ -281,11 +344,25 @@ impl PlayerView {
             .collect();
         let weak = cx.entity().downgrade();
         let strip = canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<Pixels>, _, window, _| {
+            // The frame's edges take hold of them (to make it longer or
+            // shorter): strips of their own with a resizing pointer.
+            move |bounds: Bounds<Pixels>, window, _| {
+                let w = f32::from(bounds.size.width).max(1.);
+                let x_of = |time: f64| bounds.left() + px(((time - lo) / whole) as f32 * w);
+                let mut edge = |x: Pixels| {
+                    let zone = Bounds::new(point(x - px(4.), bounds.top()), size(px(8.), bounds.size.height));
+                    window.insert_hitbox(zone, gpui::HitboxBehavior::Normal)
+                };
+                (edge(x_of(from)), edge(x_of(to)))
+            },
+            move |bounds: Bounds<Pixels>, (start_edge, end_edge), window, _| {
                 let w = f32::from(bounds.size.width).max(1.);
                 let h = f32::from(bounds.size.height);
                 let x_of = |time: f64| bounds.left() + px(((time - lo) / whole) as f32 * w);
+                if !held || grip != Grip::Move {
+                    window.set_cursor_style(gpui::CursorStyle::ResizeLeftRight, &start_edge);
+                    window.set_cursor_style(gpui::CursorStyle::ResizeLeftRight, &end_edge);
+                }
                 window.paint_quad(fill(bounds, t.track.opacity(0.35)).corner_radii(px(3.)));
                 // Midnights.
                 for d in first_day + 1..=last_day {
@@ -338,9 +415,16 @@ impl PlayerView {
                         return;
                     }
                     let at = time_at(ev.position.x);
+                    let grip = if start_edge.is_hovered(window) {
+                        Grip::Start
+                    } else if end_edge.is_hovered(window) {
+                        Grip::End
+                    } else {
+                        Grip::Move
+                    };
                     let _ = down.update(cx, |this, cx| {
                         window.focus(&this.focus);
-                        this.sequence_frame_press(at, ev.click_count, cx);
+                        this.sequence_frame_press(at, ev.click_count, grip, window, cx);
                     });
                     cx.stop_propagation();
                 });
@@ -398,9 +482,30 @@ impl PlayerView {
     /// A press on the overview: on the frame it takes hold of it; beside
     /// it, the frame comes there (centred) and is held. A double click
     /// brings it back to the latest recordings.
-    fn sequence_frame_press(&mut self, at: f64, clicks: usize, cx: &mut Context<Self>) {
+    fn sequence_frame_press(
+        &mut self,
+        at: f64,
+        clicks: usize,
+        grip: Grip,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(seq) = self.sequence.as_mut() else { return };
         let Some((from, to)) = seq.frame() else { return };
+        // A double click on the frame: its dates and times typed in.
+        if clicks > 1 && (from..=to).contains(&at) {
+            seq.frame_held = None;
+            seq.frame_grip = Grip::Move;
+            self.show_dialog(super::dialogs::Dialog::TimeFrame, window, cx);
+            return;
+        }
+        if grip != Grip::Move && clicks == 1 {
+            seq.frame_grip = grip;
+            seq.frame_held = Some(if grip == Grip::Start { to } else { from });
+            seq.panned = Some(std::time::Instant::now());
+            cx.notify();
+            return;
+        }
         if clicks > 1 {
             seq.frame_held = None;
             seq.set_frame_end(f64::INFINITY);
@@ -420,7 +525,11 @@ impl PlayerView {
     fn sequence_frame_drag(&mut self, at: f64, cx: &mut Context<Self>) {
         let Some(seq) = self.sequence.as_mut() else { return };
         let Some(grab) = seq.frame_held else { return };
-        seq.set_frame_end(at - grab);
+        match seq.frame_grip {
+            Grip::Move => seq.set_frame_end(at - grab),
+            Grip::Start => seq.set_frame(at, grab),
+            Grip::End => seq.set_frame(grab, at),
+        }
         seq.panned = Some(std::time::Instant::now());
         cx.notify();
     }
@@ -428,10 +537,18 @@ impl PlayerView {
     /// The frame let go of: the playhead comes into it if it was left
     /// outside (at its first recording), or the frame would follow the
     /// playhead straight back.
-    fn sequence_frame_release(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sequence_frame_release(&mut self, cx: &mut Context<Self>) {
         let playhead = self.sequence_position();
         let Some(seq) = self.sequence.as_mut() else { return };
         seq.frame_held = None;
+        // A frame made longer or shorter is kept for the sequence.
+        if std::mem::take(&mut seq.frame_grip) != Grip::Move
+            && let Some(span) = seq.window
+        {
+            self.settings.surveillance_windows.insert(seq.key.clone(), span);
+            self.settings.save();
+        }
+        let Some(seq) = self.sequence.as_mut() else { return };
         let Some((from, to)) = seq.frame() else { return };
         cx.notify();
         if playhead.is_some_and(|p| (from..=to).contains(&p)) {
@@ -640,5 +757,20 @@ impl PlayerView {
                 .child(panel)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_stamp, parse_stamp};
+
+    #[test]
+    fn stamps_read_and_written() {
+        let at = parse_stamp("2026-07-05 14:07").unwrap();
+        assert_eq!(format_stamp(at), "2026-07-05 14:07");
+        assert_eq!(parse_stamp("2026-07-05T14:07:30"), Some(at + 30.0));
+        assert_eq!(parse_stamp("2026-07-05"), parse_stamp("2026-07-05 00:00"));
+        assert_eq!(parse_stamp("2026-13-05 14:07"), None);
+        assert_eq!(parse_stamp("yesterday"), None);
     }
 }
