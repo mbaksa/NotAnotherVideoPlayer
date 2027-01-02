@@ -5216,6 +5216,20 @@ impl PlayerView {
                             this.open_lane_thumbnails_menu(ev.position, cx);
                         }),
                     )
+            })
+            // The chosen camera's picture adjustments (the looks window's
+            // Picture tab), lit while it shows.
+            .child({
+                use super::looks_window::Tab;
+                let on = self.looks.as_ref().is_some_and(|w| w.tab == Tab::Picture);
+                self.sequence_icon_chip(
+                    "seq-picture-adjust",
+                    Icon::PictureAdjust,
+                    on,
+                    "Picture adjustments of the chosen camera",
+                    cx,
+                    |this, cx| this.show_looks_tab(Tab::Picture, cx),
+                )
             });
         // What the event colors mean: a click hides or shows a kind; moved
         // sideways far enough, it swaps places with its neighbour (the one
@@ -6436,12 +6450,25 @@ impl PlayerView {
     pub(super) fn open_sequence_processes(&mut self, pos: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let Some(seq) = self.sequence.as_ref() else { return };
         let applause = seq.source.is_some() && seq.cameras.get(seq.active).is_some_and(|c| c.audio.is_some());
-        let items = vec![
-            super::menu::MenuItem::action("Make applause track", |this, window, cx| {
-                this.make_applause_track(window, cx)
-            })
-            .enabled(applause),
-        ];
+        let cameras_folder = seq.source.as_deref().is_some_and(|p| self.is_camera_folder_sequence(p));
+        let mut items = Vec::new();
+        if cameras_folder {
+            items.push(super::menu::MenuItem::action("Read the cameras' folder now", |this, _, cx| {
+                this.refresh_camera_folder_now(cx)
+            }));
+        }
+        // Surveillance cameras have no audience to hear.
+        if !seq.surveillance() {
+            items.push(
+                super::menu::MenuItem::action("Make applause track", |this, window, cx| {
+                    this.make_applause_track(window, cx)
+                })
+                .enabled(applause),
+            );
+        }
+        if items.is_empty() {
+            return;
+        }
         // Above the button (its bottom left corner given), its right edge at
         // the pointer's: it opens over the picture, not over the controls.
         // (A control bar in a window of its own would want it below.)

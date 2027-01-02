@@ -148,6 +148,12 @@ pub enum Icon {
     /// clips laid out with gaps): NAVP's own.
     Join,
     JoinByTime,
+    /// Picture adjustments (NAVP's own: sliders in a frame).
+    PictureAdjust,
+    /// A surveillance cameras' folder (NAVP's own: a camera on a wall mount).
+    SurveillanceCamera,
+    /// A panel folded to its title bar (NAVP's own: a bar over the top).
+    FoldPanel,
 }
 
 impl Icon {
@@ -252,6 +258,9 @@ impl Icon {
             AudioSync => "navp-audio-sync",
             Join => "navp-join",
             JoinByTime => "navp-join-by-time",
+            PictureAdjust => "navp-picture-adjust",
+            SurveillanceCamera => "navp-surveillance-camera",
+            FoldPanel => "navp-fold-panel",
             Copy => "edit-copy",
         }
     }
@@ -415,6 +424,9 @@ const ALL: &[Icon] = &[
     Icon::AudioSync,
     Icon::Join,
     Icon::JoinByTime,
+    Icon::PictureAdjust,
+    Icon::SurveillanceCamera,
+    Icon::FoldPanel,
     Icon::Detach,
 ];
 
@@ -659,6 +671,18 @@ impl AssetSource for Assets {
             if name == "navp-join-by-time" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="6"/><path d="M12 5.5V9l2.5 1.5"/><path d="M2 20h5M9.5 20h5M17 20h5"/></svg>"#)));
             }
+            // Three sliders, their knobs at different places.
+            if name == "navp-picture-adjust" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18" stroke-width="1.4"/><circle cx="8" cy="6" r="2.2" fill="currentColor"/><circle cx="15.5" cy="12" r="2.2" fill="currentColor"/><circle cx="10.5" cy="18" r="2.2" fill="currentColor"/></svg>"#)));
+            }
+            // A surveillance camera on its wall mount.
+            if name == "navp-surveillance-camera" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.5l14 4.5-2 5.5-14-4.5z"/><path d="M17.5 10l3 1-1.2 3.3-3-1"/><path d="M9 13.5L8 18H3.5M3.5 15.5v5"/></svg>"#)));
+            }
+            // Folded to its title bar: a thick bar along the top.
+            if name == "navp-fold-panel" {
+                return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 6h14"/></svg>"#)));
+            }
             if name == "navp-skip-gaps" {
                 return Ok(Some(Cow::Borrowed(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><rect x="16.5" y="15" width="6" height="6" rx="1" fill="currentColor"/><path d="M4.5 12.5C4.5 4.5 19.5 4.5 19.5 11.5"/><path d="M16.5 9l3 3 3-3"/></svg>"#)));
             }
@@ -763,6 +787,9 @@ impl AssetSource for Assets {
             "navp-audio-sync",
             "navp-join",
             "navp-join-by-time",
+            "navp-picture-adjust",
+            "navp-surveillance-camera",
+            "navp-fold-panel",
             "navp-sync-target",
             "navp-clock-target",
             "navp-grid-recording",

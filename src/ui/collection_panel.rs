@@ -1908,6 +1908,17 @@ impl PlayerView {
                         let row_at = row_of.get(&i).copied().unwrap_or(usize::MAX);
                         let collapsed = !filtering && this.settings.collection_collapsed.contains(&id.to_string());
                         let live = this.playlist_library.playlist_place(id).is_some_and(|place| place.live.is_some());
+                        // A surveillance cameras' folder shows a camera.
+                        let live_icon = if this
+                            .playlist_library
+                            .playlist_place(id)
+                            .and_then(|place| place.live.as_ref())
+                            .is_some_and(|l| l.cameras)
+                        {
+                            Icon::SurveillanceCamera
+                        } else {
+                            Icon::LinkedFolder
+                        };
                         let drop_into = this.collection_panel.drop_into == Some(i);
                         let active = Some(id) == this.playlist_library.active_playlist_id();
                         let selected = Some(id) == this.collection_panel.selected;
@@ -2033,12 +2044,12 @@ impl PlayerView {
                                 .when_some(artwork, |d, image| d.child(image))
                                 .when(!show_artwork, |d| {
                                     d.child(icon(
-                                        if live { Icon::LinkedFolder } else { Icon::Playlist },
+                                        if live { live_icon } else { Icon::Playlist },
                                         px(if compact { 14. } else { 18. }),
                                         if active { t.accent } else { t.text_dim },
                                     ))
                                 })
-                                .when(show_artwork && live, |d| d.child(icon(Icon::LinkedFolder, px(14.), t.text_dim)))
+                                .when(show_artwork && live, |d| d.child(icon(live_icon, px(14.), t.text_dim)))
                                 .when(drop_into, |d| d.border_2().border_color(t.accent))
                                 .child(if compact {
                                     div()

@@ -2995,7 +2995,7 @@ impl PlayerView {
             .active_playlist_id()
             .and_then(|id| self.playlist_library.playlist_place(id))
             .and_then(|place| place.live.as_ref())
-            .map(|live| live.path.display().to_string());
+            .map(|live| (live.path.display().to_string(), live.cameras));
         if !cx.has_active_drag() {
             self.folder_drag = false;
         }
@@ -3107,12 +3107,17 @@ impl PlayerView {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover))
-                    .when_some(linked_folder, |d, path| {
+                    .when_some(linked_folder, |d, (path, cameras)| {
+                        let (glyph, what) = if cameras {
+                            (Icon::SurveillanceCamera, "Surveillance cameras' folder")
+                        } else {
+                            (Icon::LinkedFolder, "Linked folder")
+                        };
                         d.child(
                             div()
                                 .id("playlist-linked-folder")
-                                .child(icon(Icon::LinkedFolder, px(18.), t.accent))
-                                .tooltip(super::widgets::tooltip(format!("Linked folder: {path}"), t)),
+                                .child(icon(glyph, px(18.), t.accent))
+                                .tooltip(super::widgets::tooltip(format!("{what}: {path}"), t)),
                         )
                     })
                     .child(

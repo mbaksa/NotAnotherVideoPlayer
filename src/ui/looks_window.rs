@@ -97,6 +97,9 @@ pub(super) struct LooksWindow {
     /// LUT files read, by path.
     tables: std::collections::HashMap<PathBuf, Option<Arc<CpuLut>>>,
     scroll: ScrollHandle,
+    /// Folded to its tabs' row (the bar button left of ✕), the picture
+    /// free beneath it.
+    folded: bool,
 }
 
 impl Default for LooksWindow {
@@ -115,6 +118,7 @@ impl Default for LooksWindow {
             retired: Vec::new(),
             tables: Default::default(),
             scroll: ScrollHandle::new(),
+            folded: false,
         }
     }
 }
@@ -805,6 +809,7 @@ impl PlayerView {
         };
         let height = wanted.min((bottom - menubar).max(200.));
         let current = self.looks.as_ref().map_or(Tab::Looks, |w| w.tab);
+        let folded = self.looks.as_ref().is_some_and(|w| w.folded);
         let tab = |id: &'static str, label: &'static str, which: Tab| {
             let on = current == which;
             div()
@@ -819,8 +824,10 @@ impl PlayerView {
                 .when(!on, |d| d.hover(|d| d.bg(t.hover).text_color(t.text)))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    // A tab opens a folded window too.
                     if let Some(w) = this.looks.as_mut() {
                         w.tab = which;
+                        w.folded = false;
                     }
                     this.looks_tick(cx);
                     cx.notify();
@@ -833,7 +840,8 @@ impl PlayerView {
                 .top(px(menubar))
                 .right(px(8.))
                 .w(px(PANEL_W))
-                .h(px(height))
+                .when(!folded, |d| d.h(px(height)))
+                .when(folded, |d| d.pb_2())
                 .flex()
                 .flex_col()
                 .bg(t.popup)
@@ -864,6 +872,26 @@ impl PlayerView {
                         .child(div().flex_1())
                         .child(
                             div()
+                                .id("looks-fold")
+                                .size(px(24.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|d| d.bg(t.hover))
+                                .when(folded, |d| d.bg(t.accent_soft))
+                                .child(super::widgets::icon(crate::icons::Icon::FoldPanel, px(14.), t.text_dim))
+                                .tooltip(super::widgets::tooltip(if folded { "Unfold" } else { "Fold to the tabs" }, t))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(w) = this.looks.as_mut() {
+                                        w.folded = !w.folded;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
                                 .id("looks-close")
                                 .px_2()
                                 .rounded_md()
@@ -873,7 +901,7 @@ impl PlayerView {
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_looks_window(cx))),
                         ),
                 )
-                .children(content),
+                .when(!folded, |d| d.children(content)),
         )
         .with_priority(1)
         .into_any_element()
